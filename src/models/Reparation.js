@@ -458,7 +458,10 @@ reparationSchema.pre('validate', async function () {
       const Boutique = mongoose.model('Boutique');
       const boutique = await Boutique.findById(this.boutique).select('code').lean();
       const prefix = boutique?.code ? `${boutique.code}-` : '';
-      const seq = await Counter.next(`reparation:${this.boutique}:${year}`, () => 0);
+      // Compteur absent (1re réparation de l'année ou base mise à jour) → continue la suite existante
+      const seq = await Counter.next(`reparation:${this.boutique}:${year}`, () =>
+        Counter.maxExisting(this.constructor.collection, { boutique: this.boutique }, 'numero', Counter.regexReparation(year))
+      );
       const padded = String(seq).padStart(4, '0');
       this.numero = `${prefix}R${year}${padded}`;
     } catch (error) {

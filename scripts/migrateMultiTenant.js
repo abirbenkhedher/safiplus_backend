@@ -35,6 +35,8 @@ const ORG_MODELS = [
 const BOUTIQUE_MODELS = [
   'Reparation', 'Stock', 'MouvementStock', 'Depense', 'History', 'TeamMessage',
 ];
+// Modèles où boutique = null n'est jamais valide (les autres : null = document global voulu)
+const REQUIRED_BOUTIQUE_MODELS = ['Reparation', 'Stock', 'MouvementStock'];
 
 // Rémunération : contrats, règles, paiements, écritures = niveau SOCIÉTÉ ; commissions = par boutique
 const ATELIER_MODELS = ['ContratReparateur', 'RegleCommission', 'PaiementReparateur', 'EcritureRemuneration', 'Commission'];
@@ -83,9 +85,20 @@ const migrate = async () => {
   }
   for (const name of BOUTIQUE_MODELS) {
     const col = mongoose.model(name).collection;
+    // Anciens documents (ni organisation ni boutique) → boutique par défaut
+    const r0 = await col.updateMany(
+      { $and: [missing('organisation'), missing('boutique')] },
+      { $set: { boutique: boutique._id } }
+    );
     const r1 = await col.updateMany(missing('organisation'), { $set: { organisation: org._id } });
-    // Documents sans boutique → 1re boutique de LEUR organisation
-    let r2 = 0;
+    // Boutique facultative (dépenses administratives, historique/messages généraux :
+    // boutique = null VOULU) → on ne touche à rien de plus, même en relançant le script
+    let r2 = r0.modifiedCount;
+    if (!REQUIRED_BOUTIQUE_MODELS.includes(name)) {
+      console.log(`   ${name.padEnd(15)} → organisation : ${r1.modifiedCount}, boutique : ${r2}`);
+      continue;
+    }
+    // Boutique obligatoire : documents sans boutique → 1re boutique de LEUR organisation
     const orgIds = await col.distinct('organisation', missing('boutique'));
     for (const orgId of orgIds) {
       const first = await Boutique.findOne({ organisation: orgId }).sort({ createdAt: 1 }).select('_id').lean();
@@ -209,6 +222,27 @@ const migrate = async () => {
     desactivees += 1;
   }
   if (desactivees) console.log(`📐 Règles en double désactivées : ${desactivees}`);
+
+  // ----------------------------------------------------------
+  // 6. Compteurs : jamais en dessous du plus grand numéro existant
+  //    ($max : un compteur ne baisse jamais ; idempotent)
+  // ----------------------------------------------------------
+  const Counter = mongoose.model('Counter');
+  const year = new Date().getFullYear();
+  const numerotations = [
+    { prefix: 'reparation', model: 'Reparation', regex: Counter.regexReparation(year) },
+    { prefix: 'depense', model: 'Depense', regex: Counter.regexDepense(year) },
+  ];
+  for (const b of await Boutique.find().select('_id code').lean()) {
+    for (const n of numerotations) {
+      const max = await Counter.maxExisting(mongoose.model(n.model).collection, { boutique: b._id }, 'numero', n.regex);
+      if (!max) continue;
+      const key = `${n.prefix}:${b._id}:${year}`;
+      const before = (await Counter.findById(key).lean())?.seq ?? 0;
+      await Counter.updateOne({ _id: key }, { $max: { seq: max } }, { upsert: true });
+      if (before < max) console.log(`🔢 Compteur ${n.prefix} ${b.code || b._id} ${year} : ${before} → ${max}`);
+    }
+  }
 
   // ----------------------------------------------------------
   console.log('🔧 Reconstruction des index...');

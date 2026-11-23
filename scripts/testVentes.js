@@ -573,7 +573,10 @@ async function main() {
     check('Remises : TVA par taux exacte (19 % : 136,134 / 25,866 ; 7 % : 37,850 / 2,650)',
       JSON.stringify(faR?.tvaParTaux) === JSON.stringify([{ taux: 7, base: 37.85, montant: 2.65 }, { taux: 19, base: 136.134, montant: 25.866 }]), faR?.tvaParTaux);
     // ✅ Même résultat avec le calcul de l'interface (components/commercial/calculs.js)
-    const front = await import(require('url').pathToFileURL(require('path').join(BACK, '../safiplus_frontend/src/components/commercial/calculs.js')).href);
+    // Dossier du frontend : "safiplus_frontend" ou "frontend" selon le poste
+    const frontDir = ['safiplus_frontend', 'frontend'].map((d) => require('path').join(BACK, '..', d))
+      .find((d) => require('fs').existsSync(require('path').join(d, 'src/components/commercial/calculs.js')));
+    const front = await import(require('url').pathToFileURL(require('path').join(frontDir, 'src/components/commercial/calculs.js')).href);
     const tf = front.calcTotaux(lignesRem, 'TTC', 1, { type: 'pct', valeur: 10 });
     check('Interface = serveur (HT, TVA, net, remise)', tf.ht === 173.984 && tf.tva === 28.516 && tf.net === 203.5 && tf.remise === 22.5, tf);
     r = await api('PUT', `/ventes/${faR._id}`, o({ body: { remiseGlobaleType: 'montant', remiseGlobaleValeur: 300 } }));

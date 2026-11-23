@@ -188,8 +188,9 @@ depenseSchema.pre('validate', async function () {
       this.numero = `ADM-${year}-${String(seq).padStart(4, '0')}`;
       return;
     }
+    // Plus grand numéro existant (pas le nombre : les anciens numéros peuvent avoir des trous)
     const seq = await Counter.next(`depense:${boutiqueId}:${year}`, () =>
-      this.constructor.countDocuments({ boutique: boutiqueId, numero: new RegExp(`^DEP-${year}-`) })
+      Counter.maxExisting(this.constructor.collection, { boutique: boutiqueId }, 'numero', Counter.regexDepense(year))
     );
     const padded = String(seq).padStart(4, '0');
     this.numero = `DEP-${year}-${padded}`;

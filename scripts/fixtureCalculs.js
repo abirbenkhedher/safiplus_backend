@@ -14,7 +14,10 @@ const DocumentVente = require('../src/models/DocumentVente');
 
 const SORTIE = process.argv[2]
   ? path.resolve(process.argv[2])
-  : path.resolve(__dirname, '..', '..', 'safiplus_frontend', 'src', 'components', 'commercial', 'calculs.cas-serveur.json');
+  // Dossier du frontend : "safiplus_frontend" ou "frontend" selon le poste
+  : path.resolve(
+    ['safiplus_frontend', 'frontend'].map((d) => path.resolve(__dirname, '..', '..', d)).find((d) => fs.existsSync(d)) || '',
+    'src', 'components', 'commercial', 'calculs.cas-serveur.json');
 
 // Générateur pseudo-aléatoire déterministe (mêmes cas à chaque exécution)
 let graine = 20261119;
