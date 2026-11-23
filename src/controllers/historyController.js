@@ -1,5 +1,6 @@
 const History = require('../models/History');
 const logger = require('../config/logger');
+const { contient, egalSansCasse } = require('../utils/regex');
 
 // GET - Liste de l'historique avec filtres
 exports.getAll = async (req, res) => {
@@ -35,8 +36,8 @@ exports.getAll = async (req, res) => {
 
     if (search) {
       query.$or = [
-        { comment: { $regex: search, $options: 'i' } },
-        { entityType: { $regex: search, $options: 'i' } }
+        { comment: contient(search) },
+        { entityType: contient(search) }
       ];
     }
 

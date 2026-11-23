@@ -6,6 +6,7 @@ const User = require('../models/User');
 const History = require('../models/History');
 const excelService = require('../services/excelService');
 const logger = require('../config/logger');
+const { contient, egalSansCasse } = require('../utils/regex');
 
 // ============================================================
 // GET - Export Excel des réparations (filtres serveur)
@@ -27,7 +28,7 @@ exports.exportReparations = async (req, res) => {
 
     if (zone && zone.trim() !== '') {
       const clientsWithZone = await Client.find({
-        zone: { $regex: `^${zone}$`, $options: 'i' },
+        zone: egalSansCasse(zone),
       }).select('_id');
 
       const clientIds = clientsWithZone.map((c) => c._id);
@@ -44,9 +45,9 @@ exports.exportReparations = async (req, res) => {
 
     if (search) {
       query.$or = [
-        { numero: { $regex: search, $options: 'i' } },
-        { problemeDeclare: { $regex: search, $options: 'i' } },
-        { panneType: { $regex: search, $options: 'i' } },
+        { numero: contient(search) },
+        { problemeDeclare: contient(search) },
+        { panneType: contient(search) },
       ];
     }
 

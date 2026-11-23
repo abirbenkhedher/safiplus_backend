@@ -182,9 +182,23 @@ const userSchema = new mongoose.Schema({
   lastActivity: {
     type: Date,
   },
+  // Ancien jeton unique (avant les sessions par appareil) : migré au premier renouvellement
   refreshToken: {
     type: String,
     select: false,
+  },
+  // ✅ Une session par appareil connecté (empreinte SHA-256 du jeton, jamais le jeton lui-même)
+  sessions: {
+    type: [{
+      _id: false,
+      hash: { type: String, required: true },
+      createdAt: { type: Date, default: Date.now },
+      lastUsed: { type: Date, default: Date.now },
+      appareil: { type: String, default: '' },
+      ip: { type: String, default: '' },
+    }],
+    select: false,
+    default: undefined,
   },
 }, {
   timestamps: true,

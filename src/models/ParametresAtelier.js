@@ -59,7 +59,9 @@ const parametresSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 parametresSchema.plugin(tenantPlugin, { scope: 'boutique', requireBoutique: true });
-parametresSchema.index({ boutique: 1 }, { unique: true });
+// Nom explicite : sans lui, l'index entre en conflit avec l'index simple « boutique_1 » du
+// tenantPlugin (même nom généré) et n'est jamais créé.
+parametresSchema.index({ boutique: 1 }, { unique: true, name: 'parametres_boutique_unique' });
 
 const ParametresAtelier = mongoose.model('ParametresAtelier', parametresSchema);
 ParametresAtelier.MODES_STOCK = MODES_STOCK;

@@ -56,6 +56,10 @@ const stockSchema = new mongoose.Schema({
   // ✅ FICHE ARTICLE (cahier des charges §4.1) — champs additionnels
   // ============================================================
   code: { type: String, trim: true, uppercase: true, default: null },
+  // ✅ Nom libre du produit (« Chargeur Samsung 25W »). null = nom construit
+  //    Type + Marque + Modèle (pièces de réparation, articles existants).
+  //    '' est ramené à null : l'index d'unicité traite « absent » et null pareil.
+  designation: { type: String, trim: true, default: null, set: (v) => (v === undefined || v === null || String(v).trim() === '' ? null : String(v).trim()) },
   unite: { type: String, trim: true, default: 'pièce' },
   cmp: { type: Number, default: null, min: 0 },             // coût moyen pondéré courant
   cmpQuantiteBase: { type: Number, default: 0, min: 0 },    // Q de référence en mode stock désactivé
@@ -83,9 +87,12 @@ stockSchema.statics.prixVenteDe = (st) => (st?.prixVente !== null && st?.prixVen
   ? Number(st.prixVente) : Number(st?.prixIndicatif) || 0);
 
 // ⚠️ Unicité par combinaison complète
+//    + désignation : deux produits de même type sans marque (« Chargeur 25W », « Chargeur 65W »)
+//    peuvent coexister ; sans désignation, la règle d'avant s'applique.
+const INDEX_COMBINAISON_ANCIEN = 'boutique_1_categorie_1_objet_1_typeArticle_1_marque_1_modele_1';
 stockSchema.index(
-  { boutique: 1, categorie: 1, objet: 1, typeArticle: 1, marque: 1, modele: 1 },
-  { unique: true }
+  { boutique: 1, categorie: 1, objet: 1, typeArticle: 1, marque: 1, modele: 1, designation: 1 },
+  { unique: true, name: 'stock_combinaison_unique' }
 );
 // ✅ Code article unique dans la boutique (si renseigné)
 stockSchema.index(
@@ -96,8 +103,24 @@ stockSchema.index({ quantite: 1 });
 stockSchema.index({ categorie: 1 });
 stockSchema.index({ typeArticle: 1 });
 
+const nomRef = (x) => (x && typeof x === 'object' ? x.nom || '' : '');
+/** Nom affiché d'un article : désignation libre, sinon Type + Marque + Modèle. */
+stockSchema.statics.nomDe = (st) => (st?.designation
+  || [nomRef(st?.typeArticle), nomRef(st?.marque), nomRef(st?.modele)].filter(Boolean).join(' ')
+  || st?.code || 'Article');
+
 const Stock = mongoose.model('Stock', stockSchema);
 Stock.USAGES = USAGES;
+/** Démarrage : remplace l'ancien index d'unicité (sans désignation) par le nouveau. */
+Stock.migrerIndex = async () => {
+  try {
+    const idx = await Stock.collection.indexes();
+    if (idx.some((i) => i.name === INDEX_COMBINAISON_ANCIEN)) await Stock.collection.dropIndex(INDEX_COMBINAISON_ANCIEN);
+  } catch (e) {
+    if (e.codeName !== 'NamespaceNotFound') throw e;
+  }
+  await Stock.init();
+};
 /** Filtre Mongo : articles utilisables en réparation / vendables (null = ancien article = réparation). */
 Stock.filtreUsage = (cible) => {
   if (cible === 'reparation') return { usage: { $in: ['reparation', 'mixte', null] } };

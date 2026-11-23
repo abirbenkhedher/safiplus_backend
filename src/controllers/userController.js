@@ -1,6 +1,21 @@
 const User = require('../models/User');
 const Reparation = require('../models/Reparation');
+const Organisation = require('../models/Organisation');
 const logger = require('../config/logger');
+
+// ✅ Abonnement : nombre maximum d'utilisateurs actifs (0 = illimité)
+const limiteUtilisateursAtteinte = async (organisationId) => {
+  if (!organisationId) return false;
+  const org = await Organisation.findById(organisationId).select('maxUtilisateurs').lean();
+  const max = Number(org?.maxUtilisateurs) || 0;
+  if (!max) return false;
+  const actifs = await User.countDocuments({ organisation: organisationId, isActive: true, role: { $ne: 'SUPER_ADMIN' } });
+  return actifs >= max;
+};
+const refusLimite = (res) => res.status(403).json({
+  success: false, code: 'LIMITE_ABONNEMENT',
+  message: "Nombre maximum d'utilisateurs actifs atteint pour votre abonnement. Désactivez un compte ou faites évoluer l'abonnement.",
+});
 const {
   userScopeFilter,
   sanitizeBoutiques,
@@ -123,6 +138,8 @@ exports.create = async (req, res) => {
     if (role === 'ADMIN' && !isAdminUser(req)) {
       return res.status(403).json({ success: false, message: 'Seul un administrateur peut créer un compte administrateur' });
     }
+    // ✅ Limite d'utilisateurs actifs de l'abonnement
+    if (isActive !== false && (await limiteUtilisateursAtteinte(req.tenant?.organisation))) return refusLimite(res);
 
     const orFilters = [{ username }];
     if (email) orFilters.push({ email });
@@ -223,6 +240,8 @@ exports.update = async (req, res) => {
       user.permissions = resolvePermissions(req, DEFAULT_PERMISSIONS[role] || [], user.permissions || []);
     }
 
+    // ✅ Mot de passe changé ou compte désactivé : tous les appareils devront se reconnecter
+    const fermerSessions = (password && password.trim() !== '') || isActive === false || isActive === 'false';
     if (password && password.trim() !== '') {
       user.password = password;
     }
@@ -242,6 +261,9 @@ exports.update = async (req, res) => {
     }
 
     await user.save();
+    if (fermerSessions) {
+      await User.updateOne({ _id: user._id }, { $unset: { refreshToken: 1 }, $set: { sessions: [] } });
+    }
 
     const userData = user.toObject();
     delete userData.password;
@@ -304,8 +326,12 @@ exports.toggleStatus = async (req, res) => {
       }
     }
 
+    if (!user.isActive && (await limiteUtilisateursAtteinte(user.organisation))) return refusLimite(res);
     user.isActive = !user.isActive;
     await user.save();
+    if (!user.isActive) {
+      await User.updateOne({ _id: user._id }, { $unset: { refreshToken: 1 }, $set: { sessions: [] } });
+    }
 
     logger.info(`Statut modifié: ${user.username} -> ${user.isActive ? 'Actif' : 'Inactif'}`);
     res.json({

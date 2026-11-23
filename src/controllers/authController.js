@@ -1,8 +1,10 @@
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const { validateLogin } = require('../utils/validators');
 const logger = require('../config/logger');
 const { getUserBoutiques, getUserOrganisation } = require('../services/tenantService');
+const { estInactif } = require('../middleware/auth');
 
 // ✅ Multi-tenant : organisation + boutiques accessibles
 const attachTenantInfo = async (user, userData) => {
@@ -23,16 +25,43 @@ const generateTokens = (user) => {
   const accessToken = jwt.sign(
     payload,
     process.env.JWT_SECRET,
-    { expiresIn: process.env.JWT_EXPIRES_IN || '7d' }
+    { expiresIn: process.env.JWT_EXPIRES_IN || '15m' }
   );
 
   const refreshToken = jwt.sign(
-    { id: user._id },
+    // jti : rend chaque jeton unique (deux connexions dans la même seconde)
+    { id: user._id, jti: crypto.randomBytes(12).toString('hex') },
     process.env.JWT_REFRESH_SECRET,
     { expiresIn: process.env.JWT_REFRESH_EXPIRES_IN || '30d' }
   );
 
   return { accessToken, refreshToken };
+};
+
+const signAccessToken = (user) => generateTokens(user).accessToken;
+
+// ============================================================
+// ✅ Sessions par appareil : seule l'empreinte du jeton de renouvellement est stockée.
+//    Le jeton n'est pas renouvelé à chaque rafraîchissement : plusieurs onglets
+//    peuvent rafraîchir en même temps sans se déconnecter l'un l'autre.
+// ============================================================
+const MAX_SESSIONS = 10;
+const empreinte = (token) => crypto.createHash('sha256').update(String(token)).digest('hex');
+
+const ouvrirSession = async (userId, refreshToken, req) => {
+  await User.updateOne({ _id: userId }, {
+    $unset: { refreshToken: 1 },
+    $push: {
+      sessions: {
+        $each: [{
+          hash: empreinte(refreshToken), createdAt: new Date(), lastUsed: new Date(),
+          appareil: String(req.get('user-agent') || '').slice(0, 200), ip: String(req.ip || ''),
+        }],
+        $sort: { lastUsed: 1 },
+        $slice: -MAX_SESSIONS, // garde les 10 plus récentes
+      },
+    },
+  });
 };
 
 // Login
@@ -110,8 +139,8 @@ const login = async (req, res) => {
 
     const { accessToken, refreshToken } = generateTokens(user);
 
-    user.refreshToken = refreshToken;
     await user.save();
+    await ouvrirSession(user._id, refreshToken, req);
 
     const userData = user.toObject();
     delete userData.password;
@@ -145,36 +174,49 @@ const refreshToken = async (req, res) => {
       return res.status(401).json({ success: false, message: 'Refresh token manquant' });
     }
 
-    const decoded = jwt.verify(refreshToken, process.env.JWT_REFRESH_SECRET);
-    const user = await User.findById(decoded.id).select('+refreshToken');
+    const decoded = jwt.verify(String(refreshToken), process.env.JWT_REFRESH_SECRET);
+    const user = await User.findById(decoded.id).select('+refreshToken +sessions');
+    const hash = empreinte(refreshToken);
+    const session = (user?.sessions || []).find((s) => s.hash === hash);
+    // Ancien jeton unique (connexion faite avant la mise à jour) : accepté une fois puis migré
+    const ancien = !session && !!user?.refreshToken && user.refreshToken === refreshToken;
 
-    if (!user || user.refreshToken !== refreshToken) {
-      return res.status(401).json({ success: false, message: 'Refresh token invalide' });
+    if (!user || (!session && !ancien)) {
+      return res.status(401).json({ success: false, code: 'SESSION_INVALIDE', message: 'Session fermée. Veuillez vous reconnecter.' });
+    }
+    if (!user.isActive) {
+      return res.status(403).json({ success: false, message: 'Compte désactivé.' });
+    }
+    // ✅ La déconnexion pour inactivité ne doit pas être contournée par le renouvellement
+    if (estInactif(user)) {
+      await User.updateOne({ _id: user._id }, { $unset: { refreshToken: 1 }, $set: { sessions: [], lastActivity: new Date() } });
+      return res.status(401).json({ success: false, code: 'INACTIVITY_TIMEOUT', message: 'Session expirée pour inactivité. Veuillez vous reconnecter.' });
     }
 
-    // ✅ Mettre à jour lastActivity lors du refresh
-    user.lastActivity = new Date();
+    const now = new Date();
+    if (ancien) await ouvrirSession(user._id, refreshToken, req);
+    else await User.updateOne({ _id: user._id, 'sessions.hash': hash }, { $set: { 'sessions.$.lastUsed': now, lastActivity: now } });
 
-    const tokens = generateTokens(user);
-    user.refreshToken = tokens.refreshToken;
-    await user.save();
-
-    res.json({ success: true, message: 'Token rafraîchi', data: tokens });
+    res.json({ success: true, message: 'Session renouvelée', data: { accessToken: signAccessToken(user), refreshToken } });
   } catch (error) {
-    logger.error('Erreur refresh token:', error);
-    res.status(401).json({ success: false, message: 'Refresh token invalide ou expiré' });
+    if (!['JsonWebTokenError', 'TokenExpiredError'].includes(error.name)) logger.error('Erreur refresh token:', error);
+    res.status(401).json({ success: false, code: 'SESSION_INVALIDE', message: 'Session expirée. Veuillez vous reconnecter.' });
   }
 };
 
 // Logout
 const logout = async (req, res) => {
   try {
-    const user = await User.findById(req.user.id);
-    if (user) {
-      user.refreshToken = null;
-      // ⚠️ NE PAS toucher à isActive, NE PAS désactiver le compte
-      await user.save();
-    }
+    // ✅ Ferme la session de cet appareil (les autres appareils restent connectés).
+    //    Sans jeton fourni (ancien frontend) : ferme toutes les sessions.
+    //    ⚠️ NE PAS toucher à isActive, NE PAS désactiver le compte
+    const { refreshToken } = req.body || {};
+    await User.updateOne(
+      { _id: req.user.id },
+      refreshToken
+        ? { $unset: { refreshToken: 1 }, $pull: { sessions: { hash: empreinte(refreshToken) } } }
+        : { $unset: { refreshToken: 1 }, $set: { sessions: [] } }
+    );
 
     logger.info(`Utilisateur déconnecté: ${req.user.username}`);
     res.json({ success: true, message: 'Déconnexion réussie' });

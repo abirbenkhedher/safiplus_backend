@@ -28,8 +28,12 @@ const getUserBoutiques = async (user) => {
 /** Organisation de l'utilisateur (document léger). */
 const getUserOrganisation = async (user) => {
   if (!user || !user.organisation) return null;
-  const org = await Organisation.findById(user.organisation).select('nom isActive modules').lean();
-  if (org) org.modules = { commercial: org.modules?.commercial !== false };
+  const org = await Organisation.findById(user.organisation).select('nom isActive modules abonnement.offre abonnement.dateFin').lean();
+  if (org) {
+    org.modules = require('../middleware/modules').modulesOf(org);
+    // ✅ État de l'abonnement (bandeau d'avertissement / lecture seule côté interface)
+    org.abonnement = require('../utils/abonnement').etatAbonnement(org);
+  }
   return org;
 };
 

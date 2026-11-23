@@ -24,6 +24,9 @@ ventes.get('/parametres', requireAnyPermission(['ventes', 'ventes:read', 'reglem
 ventes.get('/a-facturer', write, c.aFacturer);
 ventes.get('/reparation/:id', requireAnyPermission(['ventes', 'ventes:read', 'reglements', 'reparations']), c.parReparation);
 ventes.post('/depuis', write, c.depuis);
+// ✅ Retour client rapide (comptoir) et brouillons à valider (badge)
+ventes.post('/retour', requireAnyPermission(['ventes', 'comptoir']), idempotent, c.retourRapide);
+ventes.get('/a-valider/nombre', read, c.nombreAValider);
 ventes.get('/', read, c.list);
 ventes.get('/:id', read, c.getOne);
 ventes.post('/', write, c.create);
@@ -34,6 +37,7 @@ ventes.post('/:id/statut', write, c.statutDevis);
 ventes.post('/:id/annuler', write, idempotent, c.annuler);
 ventes.post('/:id/transformer', write, c.transformer);
 ventes.post('/:id/avoir', write, c.avoir);
+ventes.post('/:id/avoir-rapide', write, idempotent, c.avoirRapide);
 
 const reglements = express.Router();
 reglements.use(requireAuth, requireModule('commercial'));
@@ -46,7 +50,7 @@ reglements.get('/creances', rRead, c.creances);
 reglements.get('/journal', rRead, c.journal);
 reglements.get('/synthese', rRead, c.synthese);
 reglements.get('/releve/:clientId', rRead, c.releve);
-reglements.get('/solde/:clientId', rRead, c.solde);
+reglements.get('/solde/:clientId', requireAnyPermission(['reglements', 'ventes', 'ventes:read', 'comptoir']), c.solde);
 reglements.post('/', rWrite, idempotent, c.createReglement);
 reglements.post('/:id/affecter', rWrite, idempotent, c.affecterReglement);
 reglements.post('/:id/cheque', rWrite, idempotent, c.etatCheque);

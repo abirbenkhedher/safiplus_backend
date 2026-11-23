@@ -1,5 +1,6 @@
 const TypeArticle = require('../models/TypeArticle');
 const logger = require('../config/logger');
+const { contient, egalSansCasse } = require('../utils/regex');
 
 // GET — Liste des types d'articles
 exports.getAll = async (req, res) => {
@@ -9,7 +10,7 @@ exports.getAll = async (req, res) => {
     const query = {};
     if (includeInactive !== 'true') query.isActive = true;
     if (search) {
-      query.nom = { $regex: search, $options: 'i' };
+      query.nom = contient(search);
     }
 
     const types = await TypeArticle.find(query)

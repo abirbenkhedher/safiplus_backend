@@ -76,7 +76,7 @@ const parseLignes = async (lignes) => {
     if (l.stock) {
       const st = await Stock.findById(l.stock).populate('typeArticle marque modele', 'nom').lean();
       if (!st) throw new AppError('Article introuvable sur une ligne');
-      if (!designation) designation = [st.typeArticle?.nom, st.marque?.nom, st.modele?.nom].filter(Boolean).join(' ');
+      if (!designation) designation = st.designation || [st.typeArticle?.nom, st.marque?.nom, st.modele?.nom].filter(Boolean).join(' ');
     } else if (!designation) {
       throw new AppError('Désignation obligatoire pour une ligne libre');
     }

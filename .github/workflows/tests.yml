@@ -1,0 +1,37 @@
+# ✅ Tests automatiques à chaque envoi (push) et demande de fusion (pull request)
+# Base MongoDB jetable démarrée dans le runner (jamais la base de production).
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NODE_ENV: test
+      # Secrets factices : uniquement pour la base de test
+      JWT_SECRET: ci-secret-acces
+      JWT_REFRESH_SECRET: ci-secret-renouvellement
+      BACKUP_AUTO: "false"
+      MONGO_DEJA_LANCE: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Démarrer MongoDB (replica set, port 27999)
+        run: |
+          docker run -d --name mongo --network host mongo:8.0 mongod --replSet rs0 --port 27999 --bind_ip 127.0.0.1
+          for i in $(seq 1 30); do (echo > /dev/tcp/127.0.0.1/27999) 2>/dev/null && break; sleep 1; done
+
+      - name: Installer
+        run: npm ci
+
+      - name: Tests (sécurité, atelier, ventes)
+        run: npm test

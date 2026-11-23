@@ -30,6 +30,19 @@ function escapeRegex(str) {
   return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+// ✅ Code secret du lien de suivi : créé à la demande pour les dossiers antérieurs
+async function assurerSuiviToken(rep) {
+  if (!rep || rep.suiviToken) return;
+  const token = require('crypto').randomBytes(12).toString('base64url');
+  await Reparation.updateOne({ _id: rep._id, suiviToken: { $exists: false } }, { $set: { suiviToken: token } });
+  const r = await Reparation.findById(rep._id).select('suiviToken').lean();
+  rep.suiviToken = r?.suiviToken;
+}
+
+// ✅ Mode de paiement d'un acompte (espèces par défaut)
+const MODES_ACOMPTE = ['ESPECES', 'CHEQUE', 'TRAITE', 'VIREMENT', 'CARTE', 'AUTRE'];
+const modeAcompteValide = (m) => (MODES_ACOMPTE.includes(m) ? m : 'ESPECES');
+
 function parseMultiValue(val) {
   if (val === undefined || val === null) return [];
   const str = String(val).trim();
@@ -262,21 +275,29 @@ async function restaurerStockPourReparation(reparation, userId, motif) {
 // Liste légère (quelques champs) : l'ancien chargement complet des réparations
 // en cours pesait des dizaines de Mo avec beaucoup de dossiers.
 // ============================================================
+// ✅ Définition UNIQUE d'une réparation « en retard » (cloche ET liste « Réparations en retard ») :
+//    statut contenant « cours » et reçue (ou créée, sans date de réception) depuis plus de N heures.
+const heuresRetard = (v) => Math.min(Math.max(parseInt(v, 10) || 48, 1), 24 * 365);
+const critereRetard = async (heures) => {
+  const limite = new Date(Date.now() - heures * 3600 * 1000);
+  const statuts = await Status.find({ label: /cours/i }).select('_id').lean();
+  if (statuts.length === 0) return null; // aucun statut « en cours » : aucune réparation en retard
+  return {
+    status: { $in: statuts.map((s) => s._id) },
+    $or: [
+      { dateReception: { $lte: limite } },
+      { dateReception: null, createdAt: { $lte: limite } },
+    ],
+  };
+};
+
 exports.getEnRetard = async (req, res) => {
   try {
-    const heures = Math.min(Math.max(parseInt(req.query.heures, 10) || 48, 1), 24 * 365);
-    const limite = new Date(Date.now() - heures * 3600 * 1000);
-    const statuts = await Status.find({ label: /cours/i }).select('_id').lean();
-    if (statuts.length === 0) return res.json({ success: true, data: [], total: 0 });
+    const heures = heuresRetard(req.query.heures);
+    const critere = await critereRetard(heures);
+    if (!critere) return res.json({ success: true, data: [], total: 0, heures });
 
-    const query = {
-      isDeleted: false,
-      status: { $in: statuts.map((s) => s._id) },
-      $or: [
-        { dateReception: { $lte: limite } },
-        { dateReception: null, createdAt: { $lte: limite } },
-      ],
-    };
+    const query = { isDeleted: false, ...critere };
     const [data, total] = await Promise.all([
       Reparation.find(query)
         .select('numero client marque modele status dateReception createdAt')
@@ -487,6 +508,13 @@ exports.getAll = async (req, res) => {
       }
     }
 
+    // ✅ Mode « Réparations en retard » : filtré ici, sur TOUTES les réparations (et pas seulement
+    //    sur la page affichée), avec la même règle que la cloche → mêmes résultats, pagination juste.
+    if (String(req.query.retard) === '1') {
+      const critere = await critereRetard(heuresRetard(req.query.heures));
+      query.$and = [...(query.$and || []), critere || { _id: null }];
+    }
+
     const allowedSortFields = ['createdAt', 'updatedAt', 'dateCloture', 'numero', 'prix', 'acompte'];
     let safeSort = '-createdAt';
     if (sort && typeof sort === 'string' && sort.trim()) {
@@ -543,6 +571,7 @@ exports.getOne = async (req, res) => {
     if (!reparation || reparation.isDeleted) {
       return res.status(404).json({ success: false, message: 'Réparation non trouvée' });
     }
+    await assurerSuiviToken(reparation); // ✅ anciens dossiers : code de suivi créé à la demande
 
     res.json({
       success: true,
@@ -560,87 +589,90 @@ exports.getOne = async (req, res) => {
 // ============================================================
 // GET - Route PUBLIQUE
 // ============================================================
+const POPULATE_PUBLIC = [
+  ['client', 'nom phone'], ['status', 'label color'], ['categorie', 'nom'], ['objet', 'nom'],
+  ['marque', 'nom'], ['modele', 'nom'], ['boutique', 'nom telephone adresse'],
+];
+const chargerPublic = (filtre) => {
+  let q = Reparation.findOne({ ...filtre, isDeleted: false });
+  POPULATE_PUBLIC.forEach(([p, s]) => { q = q.populate(p, s); });
+  return q.lean();
+};
+/** Téléphone masqué : seuls les 2 derniers chiffres restent visibles. */
+const masquerTel = (t) => {
+  const d = String(t || '').replace(/[^0-9]/g, '');
+  return d.length >= 4 ? `${'•'.repeat(d.length - 2)}${d.slice(-2)}` : null;
+};
+
+/**
+ * Données publiques d'un dossier.
+ * complet = lien secret (/s/<code>) : état, appareil, dates, montants, prénom/nom du client, téléphone masqué.
+ * sinon (ancien QR code par numéro, devinable) : état et appareil seulement, aucune donnée personnelle ni montant.
+ */
+const donneesPubliques = (reparation, complet) => {
+  const base = {
+    numero: reparation.numero,
+    restreint: !complet,
+    boutique: reparation.boutique
+      ? { nom: reparation.boutique.nom, telephone: reparation.boutique.telephone, adresse: reparation.boutique.adresse }
+      : null,
+    objet: reparation.objet?.nom,
+    categorie: reparation.categorie?.nom,
+    marque: reparation.marque?.nom || null,
+    modele: reparation.modele?.nom || null,
+    status: { label: reparation.status?.label, color: reparation.status?.color },
+    dateReception: reparation.dateReception || reparation.createdAt,
+    datePrevisionnelle: reparation.datePrevisionnelle,
+    dateCloture: reparation.dateCloture || null,
+    isReparable: reparation.isReparable,
+    updatedAt: reparation.updatedAt,
+  };
+  if (!complet) return base;
+  const imprevus = reparation.diagnosticImprevus?.imprevus || [];
+  const imprevusAcceptes = imprevus.filter((i) => i.accepte === true);
+  const totalImprevusAcceptes = imprevusAcceptes.reduce((sum, i) => sum + (Number(i.prixSupplementaire) || 0), 0);
+  const prixTotal = (reparation.prix || 0) + totalImprevusAcceptes;
+  return {
+    ...base,
+    client: { nom: reparation.client?.nom || '', phoneMasque: masquerTel(reparation.client?.phone) },
+    panneType: reparation.panneType || [],
+    problemeDeclare: reparation.problemeDeclare,
+    dateFinReelle: reparation.dateFinReelle,
+    dateLivraison: reparation.dateLivraison,
+    prix: reparation.prix,
+    acompte: reparation.acompte,
+    prixTotal,
+    reste: Math.max(0, prixTotal - (reparation.acompte || 0)),
+    imprevusAcceptes: imprevusAcceptes.map((i) => ({ description: i.description, prix: i.prixSupplementaire })),
+    imprevusEnAttente: imprevus.filter((i) => i.accepte === null || i.accepte === undefined).length,
+    createdAt: reparation.createdAt,
+  };
+};
+
+// ✅ Lien secret de suivi (/s/<code>) : suivi complet
+exports.getPublicBySuivi = async (req, res) => {
+  try {
+    const token = String(req.params.token || '');
+    if (!/^[A-Za-z0-9_-]{16,64}$/.test(token)) {
+      return res.status(404).json({ success: false, message: 'Lien de suivi invalide' });
+    }
+    const reparation = await chargerPublic({ suiviToken: token });
+    if (!reparation) return res.status(404).json({ success: false, message: 'Lien de suivi invalide ou expiré' });
+    res.json({ success: true, data: donneesPubliques(reparation, true) });
+  } catch (error) {
+    logger.error('Erreur getPublicBySuivi:', error);
+    res.status(500).json({ success: false, message: 'Erreur lors de la récupération' });
+  }
+};
+
+// ✅ Ancien QR code (/suivi/<numéro>) : le numéro se devine → état seulement, aucune donnée personnelle
 exports.getPublicByNumero = async (req, res) => {
   try {
     const { numero } = req.params;
-
-    if (!numero) {
-      return res.status(400).json({ success: false, message: 'Numéro de réparation requis' });
-    }
-
-    const reparation = await Reparation.findOne({ numero, isDeleted: false })
-      .populate('client', 'nom phone phone2 codeFidelite adresse')
-      .populate('status', 'label color')
-      .populate('categorie', 'nom')
-      .populate('objet', 'nom')
-      .populate('marque', 'nom')
-      .populate('modele', 'nom')
-      .populate('reparateur', 'firstName lastName')
-      .populate('boutique', 'nom telephone adresse')
-      .lean();
-
-    if (!reparation) {
-      return res.status(404).json({ success: false, message: 'Réparation non trouvée' });
-    }
-
-    const imprevusAcceptes = (reparation.diagnosticImprevus?.imprevus || [])
-      .filter((i) => i.accepte === true);
-
-    const imprevusEnAttente = (reparation.diagnosticImprevus?.imprevus || [])
-      .filter((i) => i.accepte === null || i.accepte === undefined);
-
-    const totalImprevusAcceptes = imprevusAcceptes
-      .reduce((sum, i) => sum + (Number(i.prixSupplementaire) || 0), 0);
-
-    const prixTotal = (reparation.prix || 0) + totalImprevusAcceptes;
-    const reste = Math.max(0, prixTotal - (reparation.acompte || 0));
-
-    res.json({
-      success: true,
-      data: {
-        numero: reparation.numero,
-        boutique: reparation.boutique
-          ? { nom: reparation.boutique.nom, telephone: reparation.boutique.telephone, adresse: reparation.boutique.adresse }
-          : null,
-        client: {
-          nom: reparation.client?.nom || 'N/A',
-          phone: reparation.client?.phone,
-          phone2: reparation.client?.phone2,
-          codeFidelite: reparation.client?.codeFidelite,
-          adresse: reparation.client?.adresse,
-        },
-        objet: reparation.objet?.nom,
-        categorie: reparation.categorie?.nom,
-        marque: reparation.marque?.nom || null,
-        modele: reparation.modele?.nom || null,
-        panneType: reparation.panneType || [],
-        problemeDeclare: reparation.problemeDeclare,
-        status: {
-          label: reparation.status?.label,
-          color: reparation.status?.color,
-        },
-        reparateur: reparation.reparateur
-          ? { firstName: reparation.reparateur.firstName, lastName: reparation.reparateur.lastName }
-          : null,
-        dateReception: reparation.dateReception || reparation.createdAt,
-        datePrevisionnelle: reparation.datePrevisionnelle,
-        dateFinReelle: reparation.dateFinReelle,
-        dateLivraison: reparation.dateLivraison,
-        dateCloture: reparation.dateCloture || null,
-        prix: reparation.prix,
-        acompte: reparation.acompte,
-        prixTotal,
-        reste,
-        imprevusAcceptes: imprevusAcceptes.map((i) => ({
-          description: i.description,
-          prix: i.prixSupplementaire,
-        })),
-        imprevusEnAttente: imprevusEnAttente.length,
-        isReparable: reparation.isReparable,
-        createdAt: reparation.createdAt,
-        updatedAt: reparation.updatedAt,
-      },
-    });
+    if (!numero) return res.status(400).json({ success: false, message: 'Numéro de réparation requis' });
+    const reparation = await chargerPublic({ numero: String(numero) });
+    if (!reparation) return res.status(404).json({ success: false, message: 'Réparation non trouvée' });
+    res.json({ success: true, data: donneesPubliques(reparation, false) });
   } catch (error) {
     logger.error('Erreur getPublicByNumero:', error);
     res.status(500).json({ success: false, message: 'Erreur lors de la récupération' });
@@ -737,6 +769,7 @@ exports.create = async (req, res) => {
       travauxEffectues, piecesUtilisees,
       prix: finalPrix,
       acompte: finalAcompte,
+      modeAcompte: modeAcompteValide(req.body.modePaiementAcompte),
       paymentType: finalPaymentType,
       status,
       createdBy: req.user.id,
@@ -1149,6 +1182,8 @@ exports.update = async (req, res) => {
           newValue: newVal,
           modifiedBy: req.user.id,
           modifiedAt: new Date(),
+          // ✅ Acompte : mode de paiement du versement (caisse : seules les espèces comptent)
+          ...(field === 'acompte' ? { modePaiement: modeAcompteValide(req.body.modePaiementAcompte) } : {}),
         });
       }
     });
@@ -1517,6 +1552,7 @@ exports.generatePDF = async (req, res) => {
     if (!reparation || reparation.isDeleted) {
       return res.status(404).json({ success: false, message: 'Réparation non trouvée' });
     }
+    await assurerSuiviToken(reparation); // ✅ anciens dossiers : code de suivi créé à la demande
 
     const options = {
       boutiqueName: process.env.BOUTIQUE_NAME || 'ATELIER PRO',
@@ -1549,6 +1585,7 @@ exports.getTicketHTML = async (req, res) => {
     if (!reparation || reparation.isDeleted) {
       return res.status(404).json({ success: false, message: 'Réparation non trouvée' });
     }
+    await assurerSuiviToken(reparation); // ✅ anciens dossiers : code de suivi créé à la demande
 
     const options = {
       boutiqueName: process.env.BOUTIQUE_NAME || 'ATELIER PRO',

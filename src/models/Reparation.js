@@ -10,6 +10,8 @@ const reparationSchema = new mongoose.Schema({
     sparse: true,
     default: null
   },
+  // ✅ Code secret du lien de suivi client (/s/<code>) : impossible à deviner, contrairement au numéro
+  suiviToken: { type: String, unique: true, sparse: true },
   client: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Client',
@@ -370,7 +372,11 @@ const reparationSchema = new mongoose.Schema({
     modifiedAt: { type: Date, default: Date.now },
     // ✅ 'reglement' = acompte reporté par un règlement (déjà compté en caisse)
     source: { type: String, default: null },
+    // ✅ Acompte : mode de paiement de ce versement (null = ancien dossier → espèces)
+    modePaiement: { type: String, default: null },
   }],
+  // ✅ Mode de paiement de l'acompte versé à la création du dossier (espèces par défaut)
+  modeAcompte: { type: String, enum: ['ESPECES', 'CHEQUE', 'TRAITE', 'VIREMENT', 'CARTE', 'AUTRE'], default: 'ESPECES' },
 }, {
   timestamps: true,
   toJSON: { virtuals: true },
@@ -436,6 +442,13 @@ reparationSchema.virtual('totalPiecesConsommees').get(function () {
 // ============================================================
 // MIDDLEWARE : Génération du numéro de réparation
 // ============================================================
+/** Code de suivi aléatoire (96 bits, 16 caractères utilisables dans une URL). */
+const nouveauSuiviToken = () => require('crypto').randomBytes(12).toString('base64url');
+
+reparationSchema.pre('validate', function () {
+  if (!this.suiviToken) this.suiviToken = nouveauSuiviToken();
+});
+
 reparationSchema.pre('validate', async function () {
   if (this.isNew && !this.numero) {
     try {
@@ -530,7 +543,7 @@ reparationSchema.index({ panneType: 1, isDeleted: 1 });
 
 // ✅ Index pièces stock
 reparationSchema.index({ 'piecesStock.stock': 1 });
-reparationSchema.index({ 'piecesStock.statut': 1 });
+// (piecesStock.statut : index déjà déclaré dans le schéma, index: true)
 
 // ✅ Index SAV
 reparationSchema.index({ isSAV: 1, savOrigine: 1 });

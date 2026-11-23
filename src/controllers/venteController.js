@@ -25,7 +25,7 @@ const log = (req, doc, action, comment) => logAction({
 const avecClient = (doc) => doc.populate('client', 'code nom phone matriculeFiscal');
 
 const populateDoc = (q) => q
-  .populate('client', 'code nom phone email adresse matriculeFiscal')
+  .populate('client', 'code nom phone email adresse matriculeFiscal comptoir')
   .populate('createdBy', 'username firstName lastName')
   .populate('validePar', 'username firstName lastName')
   .populate('origines', 'type numero statut')
@@ -212,11 +212,11 @@ exports.articlesComptoir = async (req, res) => {
   const boutique = requireBoutiqueId();
   const q = { boutique, isActive: { $ne: false }, ...Stock.filtreUsage('vente') };
   const list = await Stock.find(q)
-    .select('code quantite prixIndicatif prixVente unite typeArticle marque modele categorie tauxTVA')
+    .select('code designation quantite prixIndicatif prixVente unite typeArticle marque modele categorie tauxTVA')
     .populate('typeArticle marque modele categorie', 'nom')
     .lean();
   const s = String(req.query.search || '').trim().toLowerCase();
-  const label = (a) => [a.typeArticle?.nom, a.marque?.nom, a.modele?.nom].filter(Boolean).join(' ');
+  const label = (a) => Stock.nomDe(a);
   const data = list
     .map((a) => ({ _id: a._id, code: a.code || '', designation: label(a) || a.code || 'Article', categorie: a.categorie?.nom || '', quantite: a.quantite, prix: Stock.prixVenteDe(a), unite: a.unite || '', tauxTVA: a.tauxTVA ?? null }))
     .filter((a) => !s || a.code.toLowerCase() === s || `${a.code} ${a.designation} ${a.categorie}`.toLowerCase().includes(s))
@@ -332,7 +332,48 @@ exports.releve = async (req, res) => {
 
 // GET /api/reglements/solde/:clientId
 exports.solde = async (req, res) => {
-  res.json({ success: true, data: await svc.soldeClient(oid(req.params.clientId, 'Client')) });
+  const id = oid(req.params.clientId, 'Client');
+  const [s, credit] = await Promise.all([svc.soldeClient(id), svc.creditDisponible(id)]);
+  res.json({ success: true, data: { ...s, creditDisponible: credit } });
+};
+
+// ============================================================
+// ✅ AVOIRS / RETOURS RAPIDES (créés et validés en une fois)
+// ============================================================
+const repAvoirs = async (req, res, avoirs) => {
+  const total = avoirs.reduce((s, d) => s + Math.round(Number(d.netAPayer) * 1000), 0) / 1000;
+  const rembourse = avoirs.reduce((s, d) => s + Math.round(Number(d.$locals?.rembourse || 0) * 1000), 0) / 1000;
+  for (const d of avoirs) await log(req, d, 'VALIDATE', `${d.nature === 'retour' ? 'Bon de retour' : 'Avoir'} ${d.numero} validé — ${d.netAPayer} DT`);
+  const docs = await populateDoc(DocumentVente.find({ _id: { $in: avoirs.map((d) => d._id) } })).lean();
+  const garde = Math.round((total - rembourse) * 1000) / 1000;
+  res.status(201).json({
+    success: true,
+    message: `${avoirs.map((d) => d.numero).join(', ')} validé(s) — ${total} DT`
+      + (rembourse > 0 ? ` · ${rembourse} DT remboursé(s)` : '')
+      + (garde > 0 ? ` · ${garde} DT ${req.body?.remboursement?.mode ? 'déduit(s) du reste à payer' : 'en crédit client ou déduit(s) du reste à payer'}` : ''),
+    data: docs, total, rembourse,
+  });
+};
+
+// POST /api/ventes/:id/avoir-rapide  { nature, lignes?: [{ index, quantite }], remboursement?: { mode } }
+exports.avoirRapide = async (req, res) => {
+  const avoirs = await svc.avoirRapide(oid(req.params.id), req.body || {}, req.user._id);
+  await repAvoirs(req, res, avoirs);
+};
+
+// POST /api/ventes/retour  { client?, numero?, nature, lignes: [{ stock, quantite }], remboursement?: { mode } }
+exports.retourRapide = async (req, res) => {
+  const body = { ...req.body };
+  if (body.client) body.client = oid(body.client, 'Client');
+  const avoirs = await svc.retourRapide(body, req.user._id);
+  await repAvoirs(req, res, avoirs);
+};
+
+// GET /api/ventes/a-valider/nombre → brouillons en attente (badge du menu)
+exports.nombreAValider = async (req, res) => {
+  // data = total (badge du menu) ; parType = brouillons par onglet (FACTURE, DEVIS…)
+  const { total, parType } = await svc.nombreBrouillons();
+  res.json({ success: true, data: total, parType });
 };
 
 // GET /api/reglements/creances

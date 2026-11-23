@@ -4,6 +4,33 @@ const Boutique = require('../models/Boutique');
 const User = require('../models/User');
 const logger = require('../config/logger');
 const { generateBoutiqueCode } = require('./boutiqueController');
+const { etatAbonnement, finDeJournee, OFFRES } = require('../utils/abonnement');
+
+/** Applique { offre, dateFin (AAAA-MM-JJ ou null), note } et l'historise. Retourne un message d'erreur ou null. */
+/** Modules envoyés par le backoffice (booléens seulement ; absent = valeur actuelle, sinon actif). */
+const modulesDepuis = (body, actuels = {}) => {
+  const { MODULES } = require('../middleware/modules');
+  return Object.fromEntries(MODULES.map((m) => [m, typeof body?.[m] === 'boolean' ? body[m] : actuels?.[m] !== false]));
+};
+
+const appliquerAbonnement = (org, ab, userId) => {
+  const actuel = org.abonnement || {};
+  const offre = ab.offre !== undefined ? ab.offre : actuel.offre;
+  if (offre && !OFFRES[offre]) return 'Offre inconnue';
+  let dateFin = actuel.dateFin || null;
+  if (ab.dateFin !== undefined) {
+    dateFin = ab.dateFin ? finDeJournee(ab.dateFin) : null;
+    if (ab.dateFin && !dateFin) return 'Date de fin invalide';
+  }
+  const note = ab.note !== undefined ? String(ab.note || '').trim() : (actuel.note || '');
+  const change = offre !== actuel.offre || String(dateFin || '') !== String(actuel.dateFin || '') || note !== (actuel.note || '');
+  if (!change && org.abonnement?.offre) return null;
+  org.set('abonnement.offre', offre || 'atelier_commerce');
+  org.set('abonnement.dateFin', dateFin);
+  org.set('abonnement.note', note);
+  org.abonnement.historique.push({ date: new Date(), par: userId, offre: offre || 'atelier_commerce', dateFin, note });
+  return null;
+};
 
 // ============================================================
 // ✅ ORGANISATIONS — réservé au SUPER_ADMIN
@@ -30,6 +57,7 @@ exports.getAll = async (req, res) => {
       const id = String(o._id);
       return {
         ...o,
+        etatAbonnement: etatAbonnement(o),
         boutiques: boutiques.filter((b) => String(b.organisation) === id),
         owners: owners.filter((u) => String(u.organisation) === id),
         usersCount: usersCount.find((u) => String(u._id) === id)?.count || 0,
@@ -56,7 +84,7 @@ exports.getOne = async (req, res) => {
         .lean(),
     ]);
 
-    res.json({ success: true, data: { ...org, boutiques, users } });
+    res.json({ success: true, data: { ...org, etatAbonnement: etatAbonnement(org), boutiques, users } });
   } catch (error) {
     logger.error('Erreur getOne organisation:', error);
     res.status(500).json({ success: false, message: 'Erreur' });
@@ -88,11 +116,21 @@ exports.create = async (req, res) => {
       return res.status(400).json({ success: false, message: "Ce nom d'utilisateur est déjà utilisé" });
     }
 
-    org = await Organisation.create({
+    org = new Organisation({
       nom, telephone, email, adresse, maxBoutiques,
-      // ✅ Formule : gestion commerciale incluse ou non (défaut : incluse)
-      modules: { commercial: req.body?.modules?.commercial !== false },
+      maxUtilisateurs: req.body?.maxUtilisateurs || 0,
+      // ✅ Formule : modules Atelier / Ventes / Achats (défaut : tous)
+      modules: modulesDepuis(req.body?.modules),
     });
+    if (!org.modules.atelier && !org.modules.commercial) {
+      org = null;
+      return res.status(400).json({ success: false, message: 'Activez au moins le module Atelier ou le module Ventes' });
+    }
+    if (req.body?.abonnement) {
+      const err = appliquerAbonnement(org, req.body.abonnement, req.user.id);
+      if (err) { org = null; return res.status(400).json({ success: false, message: err }); }
+    }
+    await org.save();
 
     const boutiqueNom = boutique.nom || nom;
     shop = await Boutique.create({
@@ -139,13 +177,21 @@ exports.update = async (req, res) => {
     const org = await Organisation.findById(req.params.id);
     if (!org) return res.status(404).json({ success: false, message: 'Organisation non trouvée' });
 
-    const fields = ['nom', 'telephone', 'email', 'adresse', 'maxBoutiques', 'isActive'];
+    const fields = ['nom', 'telephone', 'email', 'adresse', 'maxBoutiques', 'maxUtilisateurs', 'isActive'];
     for (const f of fields) {
       if (req.body[f] !== undefined) org[f] = req.body[f];
     }
+    // ✅ Abonnement : offre / date de fin / note, chaque changement est historisé
+    const ab = req.body.abonnement;
+    if (ab && typeof ab === 'object') {
+      const err = appliquerAbonnement(org, ab, req.user.id);
+      if (err) return res.status(400).json({ success: false, message: err });
+    }
     // ✅ Modules souscrits (super admin)
-    if (req.body.modules && typeof req.body.modules.commercial === 'boolean') {
-      org.set('modules.commercial', req.body.modules.commercial);
+    if (req.body.modules && typeof req.body.modules === 'object') {
+      const m = { ...require('../middleware/modules').modulesOf(org), ...modulesDepuis(req.body.modules, org.modules) };
+      if (!m.atelier && !m.commercial) return res.status(400).json({ success: false, message: 'Activez au moins le module Atelier ou le module Ventes' });
+      Object.entries(m).forEach(([k, v]) => org.set(`modules.${k}`, v));
     }
     await org.save();
 

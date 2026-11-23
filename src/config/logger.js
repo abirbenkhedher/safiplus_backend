@@ -1,7 +1,17 @@
 const winston = require('winston');
 const path = require('path');
 
-const logDir = 'logs';
+// ✅ Dossier fixe (safiplus_backend/logs), quel que soit le dossier de lancement
+const logDir = process.env.LOG_DIR || path.resolve(__dirname, '..', '..', 'logs');
+
+// ✅ Taille limitée : 5 fichiers de 5 Mo maximum par journal (les plus anciens sont supprimés).
+//    Le fichier courant garde toujours le même nom (combined.log, error.log).
+const MO = 1024 * 1024;
+const rotation = {
+  maxsize: (Number(process.env.LOG_MAX_MO) || 5) * MO,
+  maxFiles: Number(process.env.LOG_MAX_FICHIERS) || 5,
+  tailable: true,
+};
 
 const logger = winston.createLogger({
   level: process.env.NODE_ENV === 'production' ? 'info' : 'debug',
@@ -25,11 +35,13 @@ const logger = winston.createLogger({
     // Fichier erreurs
     new winston.transports.File({
       filename: path.join(logDir, 'error.log'),
-      level: 'error'
+      level: 'error',
+      ...rotation,
     }),
     // Fichier toutes les logs
     new winston.transports.File({
-      filename: path.join(logDir, 'combined.log')
+      filename: path.join(logDir, 'combined.log'),
+      ...rotation,
     })
   ]
 });

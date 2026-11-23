@@ -15,7 +15,9 @@ const { runWithTenant } = require('../config/tenantContext');
 // - En-tête "X-Boutique-Id" : boutique active (ou "all" = toutes)
 // ============================================================
 /** Modules souscrits par l'organisation (absent = actif, compatibilité). */
-const modulesOf = (org) => ({ commercial: org?.modules?.commercial !== false });
+const { modulesOf, moduleDeRequete, LIBELLES_MODULES } = require('./modules');
+const { etatAbonnement } = require('../utils/abonnement');
+const LECTURE = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 const buildTenantContext = async (user, req) => {
   if (user.role === 'SUPER_ADMIN') {
@@ -56,7 +58,7 @@ const buildTenantContext = async (user, req) => {
     return { ok: false, status: 403, message: 'Aucune organisation associée à ce compte.' };
   }
 
-  const org = await Organisation.findById(user.organisation).select('isActive modules').lean();
+  const org = await Organisation.findById(user.organisation).select('isActive modules abonnement.offre abonnement.dateFin').lean();
   if (!org || !org.isActive) {
     return { ok: false, status: 403, message: 'Organisation désactivée. Contactez le support.' };
   }
@@ -101,6 +103,7 @@ const buildTenantContext = async (user, req) => {
     ok: true,
     ctx: {
       modules: modulesOf(org),
+      abonnement: etatAbonnement(org),
       organisation: new mongoose.Types.ObjectId(String(user.organisation)),
       boutiques: visible,
       boutique: active,
@@ -115,8 +118,13 @@ const buildTenantContext = async (user, req) => {
 // ============================================================
 // ✅ CONFIGURATION INACTIVITÉ
 // ============================================================
-const INACTIVITY_LIMIT_MS = 10 * 60 * 1000; // 1 minute (à ajuster : 10 * 60 * 1000 pour 10 min)
+const INACTIVITY_LIMIT_MS = 10 * 60 * 1000; // 10 minutes
 const AUTO_LOGOUT_ROLES = ['COMMERCIAL'];
+
+/** Vrai si l'utilisateur (rôle à déconnexion automatique) est inactif depuis trop longtemps. */
+const estInactif = (user, now = Date.now()) =>
+  AUTO_LOGOUT_ROLES.includes(user.role) && !!user.lastActivity &&
+  now - new Date(user.lastActivity).getTime() > INACTIVITY_LIMIT_MS;
 
 // ============================================================
 // Middleware d'authentification
@@ -165,16 +173,14 @@ const requireAuth = async (req, res, next) => {
           { $set: { lastActivity: new Date(now) } }
         );
       } else {
-        const elapsed = now - new Date(user.lastActivity).getTime();
-
-        if (elapsed > INACTIVITY_LIMIT_MS) {
-          // ✅ Invalider le refresh token ET réinitialiser lastActivity
+        if (estInactif(user, now)) {
+          // ✅ Fermer toutes les sessions ET réinitialiser lastActivity
           // pour éviter que la prochaine connexion soit immédiatement bloquée
           await User.updateOne(
             { _id: user._id },
             {
               $unset: { refreshToken: 1 },
-              $set: { lastActivity: new Date(now) },
+              $set: { lastActivity: new Date(now), sessions: [] },
             }
           );
 
@@ -212,6 +218,27 @@ const requireAuth = async (req, res, next) => {
     }
     req.tenant = tenant.ctx;
 
+    // ✅ Module non souscrit par la société (Atelier, Ventes, Achats) : pages et API fermées
+    const mod = !tenant.ctx.system && moduleDeRequete(req);
+    if (mod && tenant.ctx.modules?.[mod] === false) {
+      return res.status(403).json({
+        success: false,
+        code: 'MODULE_INACTIF',
+        message: `Le module « ${LIBELLES_MODULES[mod] || mod} » n'est pas activé pour votre société.`,
+      });
+    }
+
+    // ✅ Abonnement expiré (après la période de grâce) : lecture seule.
+    //    Consultation, exports et déconnexion restent possibles ; le super admin n'est jamais bloqué.
+    if (tenant.ctx.abonnement?.statut === 'suspendu' && !LECTURE.has(req.method)
+      && !/^\/api\/(auth|export)\//.test(req.originalUrl)) {
+      return res.status(402).json({
+        success: false,
+        code: 'ABONNEMENT_EXPIRE',
+        message: `Abonnement expiré depuis le ${new Date(tenant.ctx.abonnement.dateFin).toLocaleDateString('fr-FR')} : consultation seulement. Contactez votre fournisseur pour le renouveler.`,
+      });
+    }
+
     // Toute la suite de la requête s'exécute dans ce contexte :
     // les modèles filtrent automatiquement par organisation / boutique.
     return runWithTenant(req.tenant, () => next());
@@ -223,9 +250,11 @@ const requireAuth = async (req, res, next) => {
       });
     }
     if (error.name === 'TokenExpiredError') {
+      // ✅ Code dédié : le frontend renouvelle la session sans déconnecter
       return res.status(401).json({
         success: false,
-        message: 'Token expiré. Veuillez vous reconnecter.',
+        code: 'TOKEN_EXPIRED',
+        message: 'Session expirée. Veuillez vous reconnecter.',
       });
     }
 
@@ -233,51 +262,6 @@ const requireAuth = async (req, res, next) => {
     res.status(500).json({
       success: false,
       message: "Erreur lors de l'authentification.",
-    });
-  }
-};
-
-// ============================================================
-// Middleware pour rafraîchir le token
-// ============================================================
-const requireRefreshToken = async (req, res, next) => {
-  try {
-    const { refreshToken } = req.body;
-
-    if (!refreshToken) {
-      return res.status(401).json({
-        success: false,
-        message: 'Refresh token manquant.',
-      });
-    }
-
-    const decoded = jwt.verify(refreshToken, process.env.JWT_REFRESH_SECRET);
-    const user = await User.findById(decoded.id).select('+refreshToken');
-
-    if (!user || user.refreshToken !== refreshToken) {
-      return res.status(401).json({
-        success: false,
-        message: 'Refresh token invalide.',
-      });
-    }
-
-    req.user = user;
-    next();
-  } catch (error) {
-    if (
-      error.name === 'JsonWebTokenError' ||
-      error.name === 'TokenExpiredError'
-    ) {
-      return res.status(401).json({
-        success: false,
-        message: 'Refresh token invalide ou expiré.',
-      });
-    }
-
-    logger.error('Erreur refresh token:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Erreur lors du rafraîchissement du token.',
     });
   }
 };
@@ -348,7 +332,7 @@ const requireAdminOrSelf = (req, res, next) => {
 // ============================================================
 module.exports = {
   requireAuth,
-  requireRefreshToken,
+  estInactif,
   protect: requireAuth,
   auth: requireAuth,
   requireRole,

@@ -61,8 +61,7 @@ const designationReparation = (r) => {
   return `Réparation ${r.numero || ''}${appareil ? ` — ${appareil}` : ''}${pannes ? ` (${pannes})` : ''}`.trim();
 };
 
-const designationStock = (st) =>
-  [nomOf(st.typeArticle), nomOf(st.marque), nomOf(st.modele)].filter(Boolean).join(' ') || st.code || 'Article';
+const designationStock = (st) => Stock.nomDe(st);
 
 const num = (v, def = 0) => (v === undefined || v === null || v === '' ? def : Number(v));
 
@@ -477,21 +476,161 @@ const creerAvoir = async (factureId, userId, nature = 'avoir') => {
     type: 'AVOIR', nature, boutique: f.boutique, client: f.client, createdBy: userId, prixSaisis: f.prixSaisis,
     factureOrigine: f._id, observation: `${retour ? 'Bon de retour' : 'Avoir'} sur ${f.numero}`,
   });
-  // ✅ Remises de la facture reprises ligne par ligne : % équivalent (remise de ligne + quote-part
-  //    de la remise globale), exact pour la quantité facturée et proportionnel si on la réduit
-  doc.lignes = sources.map((l) => {
-    const brut = Math.round(toM(l.prixUnitaire) * Number(l.quantite));
-    const final = DocumentVente.netLigneM(l) - toM(l.remiseGlobale || 0);
-    const pct = brut > 0 ? Math.min(100, Math.max(0, ((brut - final) / brut) * 100)) : 0;
-    return {
-      type: l.type, stock: l.stock, reparation: l.reparation, code: l.code, designation: l.designation,
-      quantite: l.quantite, unite: l.unite, prixUnitaire: l.prixUnitaire, remiseType: 'pct', remisePct: pct, tauxTVA: l.tauxTVA,
-      retourStock: retour, coutUnitaire: l.coutUnitaire,
-    };
-  });
+  doc.lignes = sources.map((l) => ligneAvoir(l, l.quantite, retour));
   doc.reparations = retour ? [] : f.reparations;
   await doc.save();
   return doc;
+};
+
+/**
+ * ✅ Ligne d'avoir copiée d'une ligne de facture. Remises de la facture reprises en % équivalent
+ *    (remise de ligne + quote-part de la remise globale), exact pour la quantité facturée et
+ *    proportionnel si on la réduit.
+ */
+const ligneAvoir = (l, quantite, retour) => {
+  const brut = Math.round(toM(l.prixUnitaire) * Number(l.quantite));
+  const final = DocumentVente.netLigneM(l) - toM(l.remiseGlobale || 0);
+  const pct = brut > 0 ? Math.min(100, Math.max(0, ((brut - final) / brut) * 100)) : 0;
+  return {
+    type: l.type, stock: l.stock, reparation: l.reparation, code: l.code, designation: l.designation,
+    quantite, unite: l.unite, prixUnitaire: l.prixUnitaire, remiseType: 'pct', remisePct: pct, tauxTVA: l.tauxTVA,
+    retourStock: retour && l.type === 'article', coutUnitaire: l.coutUnitaire,
+  };
+};
+
+/** Avoir (brouillon en mémoire) sur une facture, pour une sélection { l, quantite }. */
+const construireAvoir = (f, sources, nature, userId) => {
+  const retour = nature === 'retour';
+  const doc = new DocumentVente({
+    type: 'AVOIR', nature, boutique: f.boutique, client: f.client, createdBy: userId, prixSaisis: f.prixSaisis,
+    factureOrigine: f._id, observation: `${retour ? 'Bon de retour' : 'Avoir'} sur ${f.numero}`,
+  });
+  doc.lignes = sources.map((s) => ligneAvoir(s.l, s.quantite, retour));
+  doc.reparations = retour ? [] : [...new Set(sources.filter((s) => s.l.reparation).map((s) => String(s.l.reparation)))];
+  return doc;
+};
+
+/**
+ * Crée ET valide des avoirs en une seule transaction (tout ou rien).
+ * remboursement : { mode } → ce que le client avait payé lui est rendu ; absent → crédit client.
+ */
+const validerAvoirs = async (docs, remboursement, userId) => {
+  const mode = remboursement?.mode || null;
+  if (mode && !Reglement.MODES.includes(mode)) throw new AppError('Mode de remboursement invalide');
+  if (mode === 'AVOIR') throw new AppError("Pour garder l'argent en crédit client, ne choisissez pas de mode de remboursement");
+  const clients = await Client.find({ _id: { $in: docs.map((d) => d.client) } }).select('comptoir').lean();
+  if (!mode && clients.some((c) => c.comptoir)) {
+    throw new AppError('Vente au « Client comptoir » : remboursez le client (espèces…) ou choisissez son nom pour lui garder un crédit.', 400, 'REMBOURSEMENT_REQUIS');
+  }
+  return withTransaction(async (session) => {
+    const out = [];
+    for (const d of docs) {
+      const b = new DocumentVente(d.toObject());
+      b.isNew = true;
+      await b.save(so(session));
+      out.push(await validerSession(b._id, userId, session, { remboursement: mode ? { mode, reference: remboursement.reference } : undefined }));
+    }
+    return out;
+  });
+};
+
+/**
+ * ✅ Avoir / retour rapide depuis une facture (ou un ticket) : lignes choisies, créé et validé.
+ * body : { nature: 'retour' | 'avoir', lignes?: [{ index, quantite }] (absent = tout), remboursement?: { mode } }
+ */
+const avoirRapide = async (factureId, body, userId) => {
+  const nature = body.nature === 'retour' ? 'retour' : 'avoir';
+  const f = await DocumentVente.findOne({ _id: factureId, type: { $in: PAYABLES }, isDeleted: false });
+  if (!f) throw new AppError('Facture introuvable', 404);
+  if (f.statut !== 'valide') throw new AppError('Seule une facture (ou un ticket) validée peut recevoir un avoir ou un retour', 409);
+  if (toM(f.montantAvoirs) >= toM(f.netAPayer)) throw new AppError('Facture déjà entièrement annulée par avoir', 409);
+  let sources;
+  if (Array.isArray(body.lignes)) {
+    sources = body.lignes.filter((c) => Number(c.quantite) > 0).map((c) => {
+      const l = f.lignes[Number(c.index)];
+      if (!l) throw new AppError('Ligne de facture invalide');
+      const quantite = Number(c.quantite);
+      if (quantite > l.quantite) throw new AppError(`« ${l.designation} » : ${quantite} > ${l.quantite} facturé(s)`);
+      if (l.type === 'article' && !Number.isInteger(quantite)) throw new AppError("La quantité d'un article doit être un nombre entier");
+      return { l, quantite };
+    });
+  } else {
+    sources = f.lignes.map((l) => ({ l, quantite: l.quantite }));
+  }
+  if (nature === 'retour') sources = sources.filter((s) => s.l.type === 'article' && s.l.stockSorti);
+  if (!sources.length) {
+    throw new AppError(nature === 'retour' ? 'Aucun article sorti du stock parmi les lignes choisies : faites un avoir' : 'Choisissez au moins une ligne', 400);
+  }
+  return validerAvoirs([construireAvoir(f, sources, nature, userId)], body.remboursement, userId);
+};
+
+/**
+ * ✅ Retour client rapide (comptoir) : articles + quantités ; la vente d'origine est retrouvée
+ *    toute seule (ticket / facture validé(e) le plus récent qui contient l'article et dont la
+ *    quantité n'est pas déjà retournée), ou imposée par son numéro.
+ * body : { client?, numero?, nature: 'retour' | 'avoir', lignes: [{ stock, quantite }], remboursement?: { mode } }
+ */
+const retourRapide = async (body, userId) => {
+  const boutique = requireBoutiqueId();
+  const nature = body.nature === 'avoir' ? 'avoir' : 'retour';
+  const demandes = new Map();
+  for (const l of Array.isArray(body.lignes) ? body.lignes : []) {
+    const q = Number(l.quantite);
+    if (!(q > 0)) continue;
+    if (!mongoose.isValidObjectId(l.stock)) throw new AppError('Article invalide');
+    if (!Number.isInteger(q)) throw new AppError("La quantité d'un article doit être un nombre entier");
+    demandes.set(String(l.stock), (demandes.get(String(l.stock)) || 0) + q);
+  }
+  if (!demandes.size) throw new AppError('Ajoutez au moins un article retourné');
+
+  const q = {
+    type: { $in: PAYABLES }, statut: 'valide', isDeleted: false, boutique,
+    'lignes.stock': { $in: [...demandes.keys()].map((id) => new mongoose.Types.ObjectId(id)) },
+  };
+  const numero = String(body.numero || '').trim().toUpperCase();
+  if (numero) q.numero = numero;
+  else if (body.client) q.client = (await verifierClient(body.client))._id;
+  else q.client = (await clientComptoir())._id;
+  const ventes = await DocumentVente.find(q).sort({ date: -1 }).limit(300);
+  if (numero && !ventes.length) throw new AppError(`Aucune vente « ${numero} » validée contenant ces articles`, 404);
+
+  const parVente = new Map(); // id → { f, sources }
+  for (const [stockId, demande] of demandes) {
+    let reste = demande;
+    for (const f of ventes) {
+      if (reste <= 0) break;
+      if (toM(f.montantAvoirs) >= toM(f.netAPayer)) continue;
+      const lignes = f.lignes.filter((l) => l.type === 'article' && String(l.stock) === stockId && (nature === 'avoir' || l.stockSorti));
+      if (!lignes.length) continue;
+      const vendu = lignes.reduce((s, l) => s + l.quantite, 0);
+      const deja = (await quantitesRetournees(f._id, null)).get(stockId) || 0;
+      const dispo = vendu - deja;
+      if (dispo <= 0) continue;
+      const pris = Math.min(reste, dispo);
+      const e = parVente.get(String(f._id)) || { f, sources: [] };
+      e.sources.push({ l: lignes[0], quantite: pris });
+      parVente.set(String(f._id), e);
+      reste -= pris;
+    }
+    if (reste > 0) {
+      const st = await Stock.findById(stockId).populate('typeArticle marque modele', 'nom').lean();
+      const ou = numero ? ` sur ${numero}` : body.client ? ' pour ce client' : ' au comptoir';
+      throw new AppError(
+        `« ${st ? Stock.nomDe(st) : 'Article'} » : ${reste} retour(s) sans vente correspondante${ou}. Indiquez le client ou le n° du ticket / de la facture.`,
+        404, 'VENTE_INTROUVABLE'
+      );
+    }
+  }
+  const docs = [...parVente.values()].map(({ f, sources }) => construireAvoir(f, sources, nature, userId));
+  return validerAvoirs(docs, body.remboursement, userId);
+};
+
+/** Brouillons en attente de validation (badge du menu). */
+const nombreBrouillons = async () => {
+  const docs = await DocumentVente.find({ statut: 'brouillon', isDeleted: false }).select('type nature').lean();
+  const parType = {};
+  docs.forEach((d) => { parType[d.type] = (parType[d.type] || 0) + 1; });
+  return { total: docs.length, parType };
 };
 
 // ------------------------------------------------------------
@@ -766,6 +905,7 @@ const creerReglement = async (body, userId) => {
   if (!(montantM > 0)) throw new AppError('Montant invalide');
   if (!Reglement.MODES.includes(body.mode)) throw new AppError('Mode de paiement invalide');
   const client = await verifierClient(body.client);
+  if (sens === 'REMBOURSEMENT' && body.mode === 'AVOIR') throw new AppError('Mode « crédit client » : seulement pour payer une facture');
   if (sens === 'REMBOURSEMENT') {
     const s = await soldeClient(client._id);
     if (montantM > toM(-s.solde)) throw new AppError(`Remboursement supérieur au crédit du client (${fromM(Math.max(0, toM(-s.solde)))})`);
@@ -795,7 +935,9 @@ const dateOperation = (v) => {
 };
 
 /** Création d'un règlement dans une transaction existante. */
-const enregistrerReglement = async (session, { boutique, clientId, sens, montantM, body, userId, cloturees }) => {
+const enregistrerReglement = async (session, args) => {
+  if (args.body.mode === 'AVOIR') return enregistrerParCredit(session, args);
+  const { boutique, clientId, sens, montantM, body, userId, cloturees } = args;
   const date = dateOperation(body.date);
   // Espèces : rattachées à la caisse ouverte (obligatoire si paramétré)
   let sessionCaisse = null;
@@ -826,6 +968,40 @@ const enregistrerReglement = async (session, { boutique, clientId, sens, montant
   r.numero = await numeroReglement(boutique, date, session);
   await r.save(so(session));
   return r;
+};
+
+/**
+ * ✅ Paiement par crédit client (avoirs, avances) : aucune entrée d'argent.
+ *    Paire liée : encaissement « AVOIR » affecté aux factures + remboursement « AVOIR »
+ *    du même montant (le crédit du client diminue d'autant).
+ */
+const enregistrerParCredit = async (session, { boutique, clientId, sens, montantM, body, userId, cloturees }) => {
+  if (sens !== 'ENCAISSEMENT') throw new AppError('Le crédit client sert à payer une facture, pas à rembourser');
+  const dispoM = toM(await creditDisponible(clientId));
+  if (montantM > dispoM) throw new AppError(`Crédit client insuffisant : ${fromM(dispoM)} disponible`, 409, 'CREDIT_INSUFFISANT');
+  const date = dateOperation(body.date);
+  const enc = new Reglement({
+    boutique, client: clientId, sens: 'ENCAISSEMENT', date, mode: 'AVOIR', montant: fromM(montantM),
+    observation: String(body.observation || '').trim() || 'Paiement par crédit client', createdBy: userId,
+  });
+  enc.affectations = await repartir(enc, montantM, {
+    affectations: body.affectations, auto: body.auto !== false, session, userId, cloturees,
+  });
+  const affM = enc.affectations.reduce((s, a) => s + toM(a.montant), 0);
+  if (affM <= 0) throw new AppError('Aucune facture impayée à régler avec le crédit', 409);
+  enc.montant = fromM(affM);
+  enc.montantAffecte = fromM(affM);
+  const remb = new Reglement({
+    boutique, client: clientId, sens: 'REMBOURSEMENT', date, mode: 'AVOIR', montant: fromM(affM),
+    observation: 'Crédit client utilisé', createdBy: userId,
+  });
+  enc.numero = await numeroReglement(boutique, date, session);
+  remb.numero = await numeroReglement(boutique, date, session);
+  enc.liaison = remb._id;
+  remb.liaison = enc._id;
+  await remb.save(so(session));
+  await enc.save(so(session));
+  return enc;
 };
 
 // ------------------------------------------------------------
@@ -973,13 +1149,21 @@ const annulerReglement = async (id, motif, userId) => {
       { new: true }
     ), session);
     if (!r) throw new AppError('Règlement introuvable ou déjà annulé', 409);
-    for (const a of r.affectations) {
-      if (toM(a.direct) > 0) {
-        await DocumentVente.updateOne({ _id: a.document }, { $inc: { montantRegleDirect: -a.direct } }, so(session));
-      }
-      for (const x of a.reparations || []) {
-        const aj = await ajusterAcompte(x.reparation, -toM(x.montant), { session, userId });
-        if (aj.cloturee) declotures.push(x.reparation);
+    // ✅ Crédit client : l'encaissement et le remboursement « AVOIR » s'annulent ensemble
+    const lie = r.liaison ? await withSession(Reglement.findOneAndUpdate(
+      { _id: r.liaison, statut: 'valide' },
+      { $set: { statut: 'annule', motifAnnulation: motif, annuleLe: new Date(), annulePar: userId } },
+      { new: true }
+    ), session) : null;
+    for (const x of [r, lie].filter(Boolean)) {
+      for (const a of x.affectations) {
+        if (toM(a.direct) > 0) {
+          await DocumentVente.updateOne({ _id: a.document }, { $inc: { montantRegleDirect: -a.direct } }, so(session));
+        }
+        for (const y of a.reparations || []) {
+          const aj = await ajusterAcompte(y.reparation, -toM(y.montant), { session, userId });
+          if (aj.cloturee) declotures.push(y.reparation);
+        }
       }
     }
     if (Reglement.MODES_ECHEANCE.includes(r.mode) && /impay/i.test(motif)) {
@@ -1050,6 +1234,15 @@ const calculerSoldes = ({ factures, regs, infos }) => {
     nbImpayees: x.nbImpayees,
     plusAncienne: x.plusAncienne,
   }));
+};
+
+/** ✅ Crédit utilisable : trop-perçus des factures (avoirs) + avances non affectées − remboursements. */
+const creditDisponible = async (clientId) => {
+  const d = await donneesClients([new mongoose.Types.ObjectId(String(clientId))]);
+  let m = 0;
+  d.factures.forEach((f) => { m += toM(d.infos.get(String(f._id)).credit); });
+  d.regs.forEach((r) => { m += r.sens === 'REMBOURSEMENT' ? -toM(r.montant) : toM(r.montant) - toM(r.montantAffecte); });
+  return fromM(Math.max(0, m));
 };
 
 const soldeClient = async (clientId) => {
@@ -1129,7 +1322,8 @@ const journal = async ({ from, to }) => {
     .populate('affectations.document', 'numero').sort({ date: -1 }).lean();
   const parMode = {};
   let encM = 0; let rembM = 0;
-  regs.filter((r) => r.statut === 'valide').forEach((r) => {
+  // ✅ Le crédit client (mode AVOIR) n'est pas de l'argent : hors totaux encaissé / remboursé
+  regs.filter((r) => r.statut === 'valide' && r.mode !== 'AVOIR').forEach((r) => {
     const s = r.sens === 'REMBOURSEMENT' ? -1 : 1;
     parMode[r.mode] = fromM(toM(parMode[r.mode] || 0) + s * toM(r.montant));
     if (s > 0) encM += toM(r.montant); else rembM += toM(r.montant);
@@ -1170,6 +1364,7 @@ module.exports = {
   buildLignes, baseCommerce, prixArticle, dateOperation, infosPaiement, infosPaiementMany, factureActiveDeReparation,
   creerBrouillon, modifierBrouillon, supprimerBrouillon, transformer, depuis, creerAvoir,
   valider, changerStatutDevis, annuler,
+  avoirRapide, retourRapide, nombreBrouillons, creditDisponible,
   creerReglement, affecterReste, annulerReglement, changerEtatCheque, facturesImpayees,
   soldeClient, releve, creances, journal, synthese,
   venteComptoir, comptoirJour, clientComptoir,

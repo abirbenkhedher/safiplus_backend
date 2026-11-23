@@ -36,8 +36,23 @@ const rapportsRoutes = require('./src/routes/rapportsRoutes');
 const venteRoutes = require('./src/routes/venteRoutes'); // ✅ gestion commerciale
 const caisseRoutes = require('./src/routes/caisseRoutes'); // ✅ caisse + rapport commercial
 
+const helmet = require('helmet');
+const limites = require('./src/middleware/rateLimit');
+const { demarrerSauvegardeAuto } = require('./src/services/backupService');
+
 const app = express();
 const PORT = process.env.PORT || 5000;
+
+// ✅ Derrière un proxy (nginx…) : TRUST_PROXY=1 pour lire la vraie adresse IP du client
+if (process.env.TRUST_PROXY) {
+  const v = process.env.TRUST_PROXY;
+  app.set('trust proxy', /^\d+$/.test(v) ? Number(v) : v === 'true' ? true : v);
+}
+app.disable('x-powered-by');
+
+// ✅ En-têtes de sécurité HTTP. L'API ne sert que du JSON : la politique de contenu
+//    stricte ne gêne rien. Les ressources (tickets, exports) restent lisibles par le frontend.
+app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 
 // Middleware
 app.use(cors({
@@ -51,9 +66,15 @@ app.use(cors({
   exposedHeaders: ['Content-Disposition', 'Idempotent-Replay'],
 }));
 
-// ✅ CORRECTION : Augmentation de la limite pour les exports volumineux
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ limit: '50mb', extended: true }));
+// ✅ Taille maximale d'une requête JSON (les fichiers passent par des envois dédiés, limités à part)
+const LIMITE_JSON = process.env.JSON_LIMIT || '2mb';
+app.use(express.json({ limit: LIMITE_JSON }));
+app.use(express.urlencoded({ limit: LIMITE_JSON, extended: true }));
+
+// ✅ Limites de requêtes (force brute sur la connexion, saturation)
+app.use('/api/auth/login', limites.login);
+app.use('/api/auth/refresh', limites.refresh);
+app.use('/api', limites.api);
 
 // Logger middleware
 app.use((req, res, next) => {
@@ -100,10 +121,20 @@ app.use(errorHandler);
 const startServer = async () => {
   try {
     await connectDB();
+    // ✅ Index uniques garantissant des règles métier : signaler s'ils ne peuvent pas être créés
+    //    (données en double à corriger), au lieu d'échouer en silence.
+    for (const nom of ['ParametresAtelier', 'SessionCaisse']) {
+      require('mongoose').model(nom).init()
+        .catch((e) => logger.error(`⚠️ Index unique non créé pour ${nom} : ${e.message} (doublons à corriger dans la base)`));
+    }
+    // ✅ Stock : index d'unicité avec la désignation libre (remplace l'ancien)
+    require('./src/models/Stock').migrerIndex()
+      .catch((e) => logger.error(`⚠️ Index du stock non migré : ${e.message}`));
     app.listen(PORT, () => {
       logger.info(`🚀 Serveur démarré sur http://localhost:${PORT}`);
       logger.info(`📊 Environnement: ${process.env.NODE_ENV}`);
     });
+    demarrerSauvegardeAuto(); // ✅ sauvegarde quotidienne (BACKUP_AUTO=false pour désactiver)
   } catch (error) {
     logger.error('❌ Erreur lors du démarrage:', error);
     process.exit(1);

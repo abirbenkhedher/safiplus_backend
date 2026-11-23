@@ -4,7 +4,7 @@ const Reglement = require('../models/Reglement');
 const Reparation = require('../models/Reparation');
 const Depense = require('../models/Depense');
 const Counter = require('../models/Counter');
-const { requireBoutiqueId } = require('./atelierService');
+const { requireBoutiqueId, assertPeriodeOuverte, isPeriodeCloturee } = require('./atelierService');
 const { withTransaction, so } = require('./transaction');
 const { toM, fromM, round3 } = require('../utils/money');
 const { AppError } = require('../utils/appError');
@@ -21,7 +21,10 @@ const sessionOuverte = (boutique, session = null) =>
 /**
  * Acomptes saisis directement dans les dossiers de réparation sur [from, to]
  * (création + modifications), hors acomptes reportés par un règlement
- * (déjà comptés via le règlement espèces). Hypothèse : payés en espèces.
+ * (déjà comptés via le règlement). Chaque acompte porte son mode de paiement
+ * (Reparation.modeAcompte à la création, modifications[].modePaiement ensuite) ;
+ * sans mode (anciens dossiers) : espèces.
+ *   total / details = espèces (comptées dans la caisse) ; autresModes = info.
  */
 const acomptesReparations = async (boutique, from, to) => {
   const inRange = (d) => d && new Date(d) >= from && new Date(d) <= to;
@@ -32,32 +35,65 @@ const acomptesReparations = async (boutique, from, to) => {
       { createdAt: { $gte: from, $lte: to }, acompte: { $gt: 0 } },
       { modifications: { $elemMatch: { field: 'acompte', modifiedAt: { $gte: from, $lte: to } } } },
     ],
-  }).select('numero acompte createdAt modifications.field modifications.oldValue modifications.newValue modifications.modifiedAt modifications.source').lean();
+  }).select('numero acompte modeAcompte createdAt modifications.field modifications.oldValue modifications.newValue modifications.modifiedAt modifications.source modifications.modePaiement').lean();
   let totalM = 0;
   const details = [];
+  const autresM = {};
   for (const r of reps) {
     const mods = (r.modifications || []).filter((m) => m.field === 'acompte')
       .sort((a, b) => new Date(a.modifiedAt) - new Date(b.modifiedAt));
-    let m = 0;
-    if (inRange(r.createdAt)) m += toM(mods.length ? mods[0].oldValue : r.acompte);
+    const parMode = {};
+    const ajouter = (mode, m) => { const k = mode || 'ESPECES'; parMode[k] = (parMode[k] || 0) + m; };
+    if (inRange(r.createdAt)) ajouter(r.modeAcompte, toM(mods.length ? mods[0].oldValue : r.acompte));
     for (const x of mods) {
       if (x.source === 'reglement' || !inRange(x.modifiedAt)) continue;
-      m += toM(x.newValue) - toM(x.oldValue);
+      ajouter(x.modePaiement, toM(x.newValue) - toM(x.oldValue));
     }
-    if (m !== 0) { totalM += m; details.push({ reparation: r._id, numero: r.numero, montant: fromM(m) }); }
+    Object.entries(parMode).forEach(([mode, m]) => {
+      if (m === 0) return;
+      if (mode === 'ESPECES') { totalM += m; details.push({ reparation: r._id, numero: r.numero, montant: fromM(m) }); }
+      else autresM[mode] = (autresM[mode] || 0) + m;
+    });
   }
-  return { total: fromM(totalM), details };
+  const autresModes = Object.fromEntries(Object.entries(autresM).map(([k, v]) => [k, fromM(v)]));
+  return { total: fromM(totalM), details, autresModes };
+};
+
+/**
+ * Dépenses payées en espèces pendant la session (saisies ou, pour les factures d'achat,
+ * validées entre l'ouverture et maintenant / la fermeture). Les dépenses créées depuis la
+ * caisse (sortie « dépense ») sont déjà comptées comme sorties : exclues ici.
+ */
+const depensesEspeces = async (boutique, from, to) => {
+  const dejaEnCaisse = await MouvementCaisse.distinct('depense', { boutique, depense: { $ne: null } });
+  const deps = await Depense.find({
+    boutique,
+    modePaiement: 'ESPECES',
+    statut: 'validee',
+    isDeleted: { $ne: true },
+    _id: { $nin: dejaEnCaisse },
+    $or: [
+      { type: { $ne: 'ACHAT' }, createdAt: { $gte: from, $lte: to } },
+      { type: 'ACHAT', valideeLe: { $gte: from, $lte: to } },
+    ],
+  }).select('numero type montant motifDiverse fournisseur').lean();
+  const details = deps.map((d) => ({
+    depense: d._id, numero: d.numero, montant: round3(d.montant),
+    libelle: d.motifDiverse || d.fournisseur || (d.type === 'ACHAT' ? "Facture d'achat" : 'Dépense'),
+  }));
+  return { total: fromM(details.reduce((t, d) => t + toM(d.montant), 0)), details };
 };
 
 /** Calcul du théorique d'une session (jusqu'à maintenant si ouverte). */
 const calculer = async (s) => {
   const fin = s.fermeLe || new Date();
-  const [regs, mvts, acomptes, autres] = await Promise.all([
+  const [regs, mvts, acomptes, depenses, autres] = await Promise.all([
     Reglement.find({ sessionCaisse: s._id, statut: 'valide' }).select('sens montant affectations.document affectations.direct affectations.reparations.montant').lean(),
     MouvementCaisse.find({ session: s._id, statut: 'valide' }).select('type montant').lean(),
     acomptesReparations(s.boutique, s.ouvertureLe, fin),
+    depensesEspeces(s.boutique, s.ouvertureLe, fin),
     Reglement.aggregate([
-      { $match: { boutique: s.boutique, statut: 'valide', mode: { $ne: 'ESPECES' }, date: { $gte: s.ouvertureLe, $lte: fin } } },
+      { $match: { boutique: s.boutique, statut: 'valide', mode: { $nin: ['ESPECES', 'AVOIR'] }, date: { $gte: s.ouvertureLe, $lte: fin } } },
       { $group: { _id: { mode: '$mode', sens: '$sens' }, total: { $sum: '$montant' } } },
     ]),
   ]);
@@ -83,6 +119,11 @@ const calculer = async (s) => {
     const k = a._id.mode;
     autresModes[k] = fromM(toM(autresModes[k] || 0) + (a._id.sens === 'REMBOURSEMENT' ? -1 : 1) * toM(a.total));
   });
+  // Acomptes de dossier payés par carte, chèque… : information, hors espèces
+  Object.entries(acomptes.autresModes || {}).forEach(([k, v]) => {
+    autresModes[k] = fromM(toM(autresModes[k] || 0) + toM(v));
+  });
+  const depM = toM(depenses.total);
   return {
     encaissementsEspeces: fromM(encM),
     remboursementsEspeces: fromM(rembM),
@@ -90,9 +131,11 @@ const calculer = async (s) => {
     sorties: fromM(sorM),
     acomptesReparations: acomptes.total,
     acomptesDetails: acomptes.details,
+    depensesEspeces: depenses.total,
+    depensesDetails: depenses.details,
     dontReparations: fromM(repRegM + acM),
     dontVentes: fromM(encM - repRegM - rembM),
-    theorique: fromM(toM(s.fondInitial) + encM - rembM + entM - sorM + acM),
+    theorique: fromM(toM(s.fondInitial) + encM - rembM + entM - sorM + acM - depM),
     autresModes,
   };
 };
@@ -105,6 +148,7 @@ const nextNumero = async (boutique, session) => {
 
 const ouvrir = async ({ fondInitial, observation }, userId) => {
   const boutique = requireBoutiqueId();
+  await assertPeriodeOuverte(boutique); // journée déjà clôturée : plus d'opération de caisse
   if (await sessionOuverte(boutique)) throw new AppError('Une caisse est déjà ouverte pour cette boutique', 409, 'CAISSE_OUVERTE');
   const fond = round3(fondInitial);
   if (!(fond >= 0)) throw new AppError('Fond de caisse invalide');
@@ -129,6 +173,7 @@ const assertOuverte = async (id) => {
   const s = await SessionCaisse.findById(id);
   if (!s) throw new AppError('Session de caisse introuvable', 404);
   if (s.statut !== 'ouverte') throw new AppError('Caisse fermée', 409, 'CAISSE_FERMEE');
+  await assertPeriodeOuverte(s.boutique); // journée clôturée : mouvements et fermeture bloqués
   return s;
 };
 
@@ -196,8 +241,8 @@ const fermer = async (sessionId, body, userId) => {
 
   s.fermeLe = new Date();
   const t = await calculer(s);
-  const { acomptesDetails, ...totaux } = t;
-  void acomptesDetails;
+  const { acomptesDetails, depensesDetails, ...totaux } = t;
+  void acomptesDetails; void depensesDetails;
   const r = await SessionCaisse.findOneAndUpdate(
     { _id: s._id, statut: 'ouverte' },
     {
@@ -217,6 +262,10 @@ const rouvrir = async (id, motif, userId) => {
   if (!String(motif || '').trim()) throw new AppError('Le motif est obligatoire');
   const s = await SessionCaisse.findById(id);
   if (!s || s.statut !== 'fermee') throw new AppError('Session introuvable ou déjà ouverte', 404);
+  // ✅ La journée de fermeture est clôturée : la caisse figée dans la clôture ne peut plus changer
+  if (await isPeriodeCloturee(s.boutique, s.fermeLe)) {
+    throw new AppError('La journée de cette caisse est clôturée : rouvrez d\'abord la clôture journalière.', 409, 'PERIODE_CLOTUREE');
+  }
   const derniere = await SessionCaisse.findOne({ boutique: s.boutique }).sort({ ouvertureLe: -1 }).select('_id').lean();
   if (String(derniere._id) !== String(s._id)) throw new AppError('Seule la dernière session peut être rouverte', 409);
   try {
@@ -240,7 +289,11 @@ const detail = async (s) => {
     MouvementCaisse.find({ session: s._id }).populate('createdBy', 'username firstName lastName').sort({ createdAt: -1 }).lean(),
     Reglement.find({ sessionCaisse: s._id }).select('numero date sens montant statut client').populate('client', 'nom').sort({ date: -1 }).lean(),
   ]);
-  const live = s.statut === 'ouverte' ? await calculer(s) : { ...(s.totaux || {}), acomptesDetails: (await acomptesReparations(s.boutique, s.ouvertureLe, s.fermeLe)).details };
+  const live = s.statut === 'ouverte' ? await calculer(s) : {
+    ...(s.totaux || {}),
+    acomptesDetails: (await acomptesReparations(s.boutique, s.ouvertureLe, s.fermeLe)).details,
+    depensesDetails: (await depensesEspeces(s.boutique, s.ouvertureLe, s.fermeLe)).details,
+  };
   return { ...(s.toObject ? s.toObject() : s), calcul: live, mouvements, reglements };
 };
 

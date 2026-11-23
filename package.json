@@ -13,8 +13,13 @@
     "rattrapage:clotures": "node scripts/rattrapageClotures.js",
     "superadmin": "node scripts/superAdmin.js",
     "seed:pannes": "node scripts/seedPannes.js",
+    "test": "node scripts/testTout.js",
     "test:atelier": "node scripts/testAtelier.js",
-    "test:ventes": "node scripts/testVentes.js"
+    "test:ventes": "node scripts/testVentes.js",
+    "test:securite": "node scripts/testSecurite.js",
+    "fixture:calculs": "node scripts/fixtureCalculs.js",
+    "backup": "node scripts/backup.js",
+    "restore": "node scripts/restore.js"
   },
   "keywords": [],
   "author": "",
@@ -26,14 +31,15 @@
     "dotenv": "^17.4.2",
     "exceljs": "^4.4.0",
     "express": "^5.2.1",
+    "express-rate-limit": "^8.7.5",
+    "helmet": "^8.3.0",
     "joi": "^18.2.8",
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^9.9.5",
     "multer": "^2.5.0",
     "pdfkit": "^0.20.2",
     "qrcode": "^1.5.4",
-    "winston": "^3.19.0",
-    "xlsx": "^0.18.5"
+    "winston": "^3.19.0"
   },
   "devDependencies": {
     "nodemon": "^3.1.14"

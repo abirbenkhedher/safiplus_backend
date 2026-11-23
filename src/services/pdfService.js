@@ -331,7 +331,10 @@ const generateTicketHTML = async (reparation, options = {}) => {
     process.env.CLIENT_URL ||
     'http://localhost:5173';
 
-  const qrData = `${frontendUrl}/suivi/${reparationData.numero}`;
+  // ✅ Lien secret de suivi (/s/<code>) ; ancien dossier sans code : page par numéro (état seulement)
+  const qrData = reparationData.suiviToken
+    ? `${frontendUrl}/s/${reparationData.suiviToken}`
+    : `${frontendUrl}/suivi/${reparationData.numero}`;
 
   let qrCodeDataUrl = '';
   try {

@@ -18,8 +18,28 @@ const organisationSchema = new mongoose.Schema({
   maxBoutiques: { type: Number, default: 0, min: 0 },
   // ✅ Modules souscrits (formule SaaS). Gestion commerciale active par défaut
   //    (comportement des organisations existantes inchangé).
+  //    atelier (réparations), commercial (= Ventes : comptoir, factures, caisse), achats.
   modules: {
+    atelier: { type: Boolean, default: true },
     commercial: { type: Boolean, default: true },
+    achats: { type: Boolean, default: true },
+  },
+  // ✅ Nombre maximum d'utilisateurs actifs (0 = illimité)
+  maxUtilisateurs: { type: Number, default: 0, min: 0 },
+  // ✅ Abonnement (géré par le super admin). dateFin null = sans échéance (organisations existantes).
+  //    Après la date de fin : 7 jours de grâce, puis lecture seule (cf. utils/abonnement.js).
+  abonnement: {
+    offre: { type: String, enum: ['essai', 'atelier', 'atelier_commerce', 'commerce', 'sur_mesure'], default: 'atelier_commerce' },
+    dateFin: { type: Date, default: null },
+    note: { type: String, trim: true, default: '' },
+    historique: [{
+      _id: false,
+      date: { type: Date, default: Date.now },
+      par: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+      offre: String,
+      dateFin: Date,
+      note: String,
+    }],
   },
   isActive: { type: Boolean, default: true },
 }, { timestamps: true });

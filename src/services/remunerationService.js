@@ -204,10 +204,31 @@ const cloturerJour = async (jour, userId) => {
   const already = await Cloture.exists({ boutique, type: 'journaliere', periode: jour, statut: 'cloturee' });
   if (already) throw new AppError('Journée déjà clôturée', 409, 'DEJA_CLOTUREE');
   const [d0, d1] = jourBounds(jour);
+  // ✅ Caisse : la journée ne se clôture qu'une fois ses caisses fermées (comptage fait)
+  const SessionCaisse = require('../models/SessionCaisse');
+  const ouverte = await SessionCaisse.findOne({ boutique, statut: 'ouverte', ouvertureLe: { $lte: d1 } }).select('numero').lean();
+  if (ouverte) {
+    throw new AppError(`La caisse ${ouverte.numero} est encore ouverte : fermez-la (comptage) avant de clôturer la journée.`, 409, 'CAISSE_OUVERTE');
+  }
+  const caisses = await SessionCaisse.find({ boutique, statut: 'fermee', fermeLe: { $gte: d0, $lte: d1 } })
+    .sort({ fermeLe: 1 }).select('numero ouvertureLe fermeLe fondInitial montantCompte ecart remiseBanque fondLaisse totaux').lean();
+  const somme = (k) => money.round3(caisses.reduce((t, c) => t + (Number(k(c)) || 0), 0));
+  const caisse = caisses.length ? {
+    sessions: caisses.map((c) => ({
+      numero: c.numero, ouvertureLe: c.ouvertureLe, fermeLe: c.fermeLe, fondInitial: c.fondInitial,
+      theorique: c.totaux?.theorique ?? null, montantCompte: c.montantCompte, ecart: c.ecart,
+      remiseBanque: c.remiseBanque, fondLaisse: c.fondLaisse,
+    })),
+    ecart: somme((c) => c.ecart),
+    remiseBanque: somme((c) => c.remiseBanque),
+    encaissementsEspeces: somme((c) => c.totaux?.encaissementsEspeces),
+    depensesEspeces: somme((c) => c.totaux?.depensesEspeces),
+  } : null;
+
   const calcul = await commissionService.calculerPeriode({ from: d0, to: d1, userId });
   const validees = await commissionService.valider({ boutique, dateSource: { $gte: d0, $lte: d1 } }, userId);
   const data = await journal(d0, d1);
-  data.totaux = { ...data.totaux, commissionsValidees: validees, alertes: calcul.alertes.length };
+  data.totaux = { ...data.totaux, commissionsValidees: validees, alertes: calcul.alertes.length, caisse };
   const cloture = await enregistrerCloture({ type: 'journaliere', periode: jour, data, userId });
   return { cloture, calcul, validees };
 };

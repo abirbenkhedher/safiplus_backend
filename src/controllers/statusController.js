@@ -1,5 +1,6 @@
 const Status = require('../models/Status');
 const logger = require('../config/logger');
+const { contient, egalSansCasse } = require('../utils/regex');
 
 // GET - Liste des statuts
 exports.getAll = async (req, res) => {
@@ -47,7 +48,7 @@ exports.create = async (req, res) => {
     const { label, parDefault, order, color, isTerminal, isEditableByReparateur } = req.body;
 
     const existing = await Status.findOne({ 
-      label: { $regex: new RegExp(`^${label}$`, 'i') }
+      label: egalSansCasse(label)
     });
 
     if (existing) {
@@ -99,7 +100,7 @@ exports.update = async (req, res) => {
 
     if (label && label !== status.label) {
       const existing = await Status.findOne({ 
-        label: { $regex: new RegExp(`^${label}$`, 'i') },
+        label: egalSansCasse(label),
         _id: { $ne: status._id }
       });
       if (existing) {

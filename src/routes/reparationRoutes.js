@@ -85,8 +85,14 @@ router.delete(
 // ============================================================
 // ✅ ROUTE PUBLIQUE (sans auth) — Suivi client via QR Code
 // ============================================================
-// ✅ Route publique : pas d'utilisateur → contexte "system" (numéro unique global)
-router.get('/public/:numero', systemContext, reparationController.getPublicByNumero);
+// ✅ Routes publiques : pas d'utilisateur → contexte "system" ; limitées à 30 requêtes / min / IP
+//    /public/suivi/:token = lien secret (suivi complet) ; /public/:numero = anciens QR codes (état seulement)
+const limitePublic = require('express-rate-limit').rateLimit({
+  windowMs: 60 * 1000, limit: 30, standardHeaders: 'draft-7', legacyHeaders: false,
+  message: { success: false, message: 'Trop de requêtes, réessayez dans une minute.' },
+});
+router.get('/public/suivi/:token', limitePublic, systemContext, reparationController.getPublicBySuivi);
+router.get('/public/:numero', limitePublic, systemContext, reparationController.getPublicByNumero);
 
 // ============================================================
 // Impression

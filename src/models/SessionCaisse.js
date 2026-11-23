@@ -32,6 +32,7 @@ const sessionCaisseSchema = new mongoose.Schema({
     entrees: Number,
     sorties: Number,
     acomptesReparations: Number,
+    depensesEspeces: Number, // dépenses payées en espèces pendant la session (hors sorties de caisse)
     // ✅ Origine des espèces : réparations (factures de réparation + acomptes de dossier) / ventes
     dontReparations: Number,
     dontVentes: Number,
@@ -44,7 +45,9 @@ const sessionCaisseSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 sessionCaisseSchema.plugin(tenantPlugin, { scope: 'boutique', requireBoutique: true });
-sessionCaisseSchema.index({ boutique: 1 }, { unique: true, partialFilterExpression: { statut: 'ouverte' } });
+// Nom explicite : sans lui, l'index entre en conflit avec l'index simple « boutique_1 » du
+// tenantPlugin (même nom généré) et n'est jamais créé → deux caisses ouvertes possibles.
+sessionCaisseSchema.index({ boutique: 1 }, { unique: true, partialFilterExpression: { statut: 'ouverte' }, name: 'caisse_ouverte_unique' });
 sessionCaisseSchema.index(
   { organisation: 1, boutique: 1, numero: 1 },
   { unique: true, partialFilterExpression: { numero: { $type: 'string' } } }

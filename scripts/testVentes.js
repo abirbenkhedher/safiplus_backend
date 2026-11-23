@@ -78,7 +78,11 @@ async function seed() {
     const r1 = await mkRep({});
     const r2 = await mkRep({ client: cli2._id, prix: 80, acompte: 0 });
     const ta2 = await TypeArticle.create({ organisation: org._id, nom: 'Câble' });
-    return { org, A, B, cat, mar, ta, ta2, cli, cli2, r1, r2 };
+    // Création de réparations supplémentaires plus tard dans la suite (mode retard)
+    const mkRepRetard = (statusId, joursAvant) => runAsSystem(async () => mkRep({
+      status: statusId, dateReception: new Date(Date.now() - joursAvant * 24 * 3600 * 1000),
+    }));
+    return { org, A, B, cat, mar, ta, ta2, cli, cli2, r1, r2, mkRepRetard };
   });
 }
 
@@ -93,6 +97,8 @@ async function main() {
   });
   let serverErr = '';
   server.stderr.on('data', (d) => { serverErr += d; });
+  server.stdout.on('data', (d) => { serverErr += d; });
+  global.__serverErr = () => serverErr;
   try {
     for (let i = 0; i < 60; i++) { try { await fetch(BASE + '/auth/login', { method: 'POST' }); break; } catch { await wait(500); } }
     const login = async (u) => {
@@ -597,6 +603,200 @@ async function main() {
     check('Achat remisé : coût de revient unitaire de l\'article = 81 / 2 = 40,5', acR?.lignes?.[0]?.coutUnitaireRevient === 40.5 && acR.lignes[0].remise === 10, acR?.lignes);
     r = await api('POST', '/depenses', o({ body: { type: 'ACHAT', remiseGlobaleType: 'montant', remiseGlobaleValeur: 999, lignes: [{ designation: 'Y', quantite: 1, prixUnitaire: 10 }] } }));
     check('Achat : remise globale > total refusée', r.status >= 400, r.status);
+
+    // ---------- Caisse : mode des acomptes, dépenses en espèces, lien avec la clôture journalière ----------
+    const round3 = (v) => Math.round(v * 1000) / 1000;
+    const courante = async () => (await api('GET', '/caisse/courante', o())).body.data;
+    let cs = await courante();
+    check('Fin de suite : une caisse est ouverte', !!cs?._id, cs);
+    const theo0 = cs.calcul.theorique; const carte0 = cs.calcul.autresModes?.CARTE || 0;
+    const ac0 = Number((await getRep(S.r2._id)).acompte) || 0;
+    r = await api('PUT', `/reparations/${S.r2._id}`, o({ body: { acompte: ac0 + 15, modePaiementAcompte: 'CARTE' } }));
+    cs = await courante();
+    check('Acompte payé par carte : hors espèces, visible dans « Autres modes »',
+      r.status === 200 && cs.calcul.theorique === theo0 && Math.abs(cs.calcul.autresModes.CARTE - carte0 - 15) < 0.0005, { theo0, c: cs.calcul });
+    r = await api('PUT', `/reparations/${S.r2._id}`, o({ body: { acompte: ac0 + 20, modePaiementAcompte: 'ESPECES' } }));
+    cs = await courante();
+    check('Acompte en espèces : ajouté au théorique (+5)', cs.calcul.theorique === round3(theo0 + 5), cs.calcul);
+    const repMode = await getRep(S.r2._id);
+    const modsAc = (repMode.modifications || []).filter((m) => m.field === 'acompte').slice(-2).map((m) => m.modePaiement);
+    check('Mode de chaque versement d\'acompte enregistré dans l\'historique du dossier', modsAc.join() === 'CARTE,ESPECES', modsAc);
+
+    r = await api('POST', '/depenses', o({ body: { type: 'DIVERSE', categorieDiverse: 'Transport', motifDiverse: 'Taxi', montant: 12, modePaiement: 'ESPECES' } }));
+    const depEsp = r.body.data;
+    await api('POST', '/depenses', o({ body: { type: 'DIVERSE', categorieDiverse: 'Fourniture', montant: 7, modePaiement: 'CARTE' } }));
+    cs = await courante();
+    check('Dépense payée en espèces : retirée du théorique (−12), dépense par carte ignorée',
+      cs.calcul.theorique === round3(theo0 + 5 - 12) && cs.calcul.depensesEspeces === 12 && cs.calcul.depensesDetails?.[0]?.libelle === 'Taxi', cs.calcul);
+    await api('DELETE', `/depenses/${depEsp._id}`, o());
+    cs = await courante();
+    check('Dépense espèces supprimée : le théorique revient (+12)', cs.calcul.theorique === round3(theo0 + 5) && cs.calcul.depensesEspeces === 0, cs.calcul);
+    await api('POST', '/depenses', o({ body: { type: 'DIVERSE', categorieDiverse: 'Transport', motifDiverse: 'Livraison', montant: 3, modePaiement: 'ESPECES' } }));
+    cs = await courante();
+    const theoFinal = cs.calcul.theorique;
+
+    const today = new Date(); const p2 = (n) => String(n).padStart(2, '0');
+    const jourTest = `${today.getFullYear()}-${p2(today.getMonth() + 1)}-${p2(today.getDate())}`;
+    r = await api('POST', '/remuneration/clotures/jour', o({ body: { jour: jourTest } }));
+    check('Clôture journalière refusée tant que la caisse est ouverte (CAISSE_OUVERTE)', r.status === 409 && r.body.code === 'CAISSE_OUVERTE', r.body);
+    r = await api('POST', `/caisse/sessions/${cs._id}/fermer`, o({ body: { montantCompte: theoFinal, fondLaisse: 0 } }));
+    check('Fermeture de la caisse : écart 0, dépenses espèces figées (3)', r.body.data?.ecart === 0 && r.body.data.totaux?.depensesEspeces === 3, r.body);
+    r = await api('POST', '/remuneration/clotures/jour', o({ body: { jour: jourTest } }));
+    check('Clôture journalière acceptée une fois la caisse fermée', r.status === 200 || r.status === 201, r.body);
+    const cloJ = (await api('GET', '/remuneration/clotures', o())).body.data.find((x) => x.type === 'journaliere' && x.periode === jourTest);
+    const cc = cloJ?.totaux?.caisse;
+    check('Clôture : caisses du jour figées (2 sessions, écart total −1, dépenses espèces 3)',
+      cc?.sessions?.length === 2 && cc.ecart === -1 && cc.depensesEspeces === 3 && cc.sessions[1].numero === cs.numero, cc);
+    r = await api('POST', `/caisse/sessions/${cs._id}/rouvrir`, o({ body: { motif: 'test' } }));
+    check('Caisse d\'une journée clôturée : réouverture refusée (PERIODE_CLOTUREE)', r.status === 409 && r.body.code === 'PERIODE_CLOTUREE', r.body);
+    r = await api('POST', '/caisse/ouvrir', o({ body: { fondInitial: 0 } }));
+    check('Journée clôturée : ouverture d\'une nouvelle caisse refusée', r.status === 409 && r.body.code === 'PERIODE_CLOTUREE', r.body);
+    r = await api('POST', `/remuneration/clotures/${cloJ._id}/rouvrir`, o({ body: { motif: 'test' } }));
+    r = await api('POST', `/caisse/sessions/${cs._id}/rouvrir`, o({ body: { motif: 'correction' } }));
+    check('Clôture rouverte : la caisse peut de nouveau être rouverte', r.status === 200 && r.body.data?.statut === 'ouverte', r.body);
+
+    // ---------- Réparations en retard : même résultat pour la cloche et la liste ----------
+    // 2 réparations « en cours » anciennes (5 et 3 jours) + 1 récente (12 h)
+    const Status = req('src/models/Status');
+    const stEnCours = await runAsSystem(async () => Status.create({ organisation: S.org._id, label: 'En cours' }));
+    S.enRetard1 = await S.mkRepRetard(stEnCours._id, 5);
+    S.enRetard2 = await S.mkRepRetard(stEnCours._id, 3);
+    S.recente = await S.mkRepRetard(stEnCours._id, 0.5);
+    r = await api('GET', '/reparations/en-retard?heures=48', o());
+    const cloche = r.body;
+    const pgRet1 = (await api('GET', '/reparations?retard=1&heures=48&limit=1&page=1', o())).body;
+    const pgRet2 = (await api('GET', '/reparations?retard=1&heures=48&limit=1&page=2', o())).body;
+    const idsListe = [...(pgRet1.data || []), ...(pgRet2.data || [])].map((x) => String(x._id)).sort();
+    const idsCloche = (cloche.data || []).map((x) => String(x._id)).sort();
+    check('Retards : la cloche trouve les 2 réparations anciennes « en cours », pas la récente',
+      cloche.total === 2 && idsCloche.includes(String(S.enRetard1._id)) && !idsCloche.includes(String(S.recente._id)), cloche);
+    check('Retards : la liste filtrée par le serveur donne les mêmes réparations, sur toutes les pages (total 2, 1 par page)',
+      pgRet1.pagination?.total === 2 && JSON.stringify(idsListe) === JSON.stringify(idsCloche), { p1: pgRet1.pagination, idsListe, idsCloche });
+    const tous = (await api('GET', '/reparations?limit=200', o())).body.pagination?.total;
+    check('Sans le mode retard : toutes les réparations restent listées', tous > 2, tous);
+
+    // ---------- Suivi client public : lien secret vs ancien numéro ----------
+    await runAsSystem(async () => Reparation.updateOne({ _id: S.r1._id }, { $unset: { suiviToken: 1 } }).exec());
+    r = await api('GET', `/reparations/${S.r1._id}`, o());
+    const tok = r.body.data?.suiviToken;
+    check('Ancien dossier : code de suivi secret créé à l\'ouverture (16 caractères)', /^[A-Za-z0-9_-]{16}$/.test(tok || ''), r.body.data?.suiviToken);
+    r = await api('GET', `/reparations/public/suivi/${tok}`);
+    const pub = r.body.data;
+    check('Lien secret : suivi complet (statut, montants, nom du client)', r.status === 200 && pub.restreint === false && typeof pub.reste === 'number' && pub.client?.nom === 'Client Pro', pub);
+    check('Lien secret : téléphone masqué, ni adresse ni code fidélité ni téléphone en clair',
+      pub?.client?.phoneMasque === '••••••01' && !('phone' in (pub.client || {})) && !('adresse' in (pub.client || {})) && !('codeFidelite' in (pub.client || {})), pub?.client);
+    const rep1 = await getRep(S.r1._id);
+    r = await api('GET', `/reparations/public/${encodeURIComponent(rep1.numero)}`);
+    check('Ancien QR code (numéro devinable) : état seulement, aucune donnée personnelle ni montant',
+      r.status === 200 && r.body.data.restreint === true && !r.body.data.client && r.body.data.prix === undefined && !!r.body.data.status, r.body.data);
+    r = await api('GET', '/reparations/public/suivi/AAAAAAAAAAAAAAAAAAAAAA');
+    check('Lien secret inconnu : 404', r.status === 404, r.status);
+    const autre = await runAsSystem(async () => Reparation.findById(S.r2._id).select('suiviToken').lean().exec());
+    check('Chaque dossier a son propre code', autre?.suiviToken && autre.suiviToken !== tok);
+
+    // ---------- Produit de vente simple : nom libre, catégorie « Produits » par défaut ----------
+    r = await api('POST', '/stock', o({ body: { designation: 'Chargeur 25W', typeArticle: S.ta2._id, usage: 'vente', prixVente: 30, quantite: 5, coutUnitaire: 12, code: 'ch25' } }));
+    const ch25 = r.body.data;
+    check('Produit simple créé sans catégorie : rangé dans « Produits »', r.status === 201 && ch25?.categorie?.nom === 'Produits' && ch25.designation === 'Chargeur 25W', r.body);
+    r = await api('POST', '/stock', o({ body: { designation: 'Chargeur 65W', typeArticle: S.ta2._id, usage: 'vente', prixVente: 50, quantite: 3, coutUnitaire: 20 } }));
+    const ch65 = r.body.data;
+    check('Deux produits du même type sans marque coexistent (noms différents)', r.status === 201 && ch65?.categorie?._id === ch25?.categorie?._id, r.body);
+    r = await api('POST', '/stock', o({ body: { designation: ' chargeur 25w ', typeArticle: S.ta._id, usage: 'vente', prixVente: 30 } }));
+    check('Même nom (casse et espaces ignorés) : refusé (doublon)', r.status === 400 && /existe déjà/.test(r.body.message), r.body);
+    r = await api('POST', '/stock', o({ body: { typeArticle: S.ta2._id, usage: 'vente', prixVente: 30 } }));
+    check('Produit de vente sans désignation : refusé', r.status === 400, r.body);
+    r = await api('POST', '/stock', o({ body: { designation: 'Autre', typeArticle: S.ta2._id, usage: 'vente', prixVente: 1, code: 'CH25' } }));
+    check('Code-barres déjà utilisé : refusé', r.status === 400 && /déjà utilisé/.test(r.body.message), r.body);
+    r = await api('GET', '/ventes/comptoir/articles?search=chargeur', o());
+    check('Comptoir : produits trouvés et affichés sous leur désignation',
+      (r.body.data || []).map((a) => a.designation).sort().join('|') === 'Chargeur 25W|Chargeur 65W', r.body.data);
+    const idxStock = await mongoose.connection.db.collection('stocks').indexes();
+    check('Index d\'unicité du stock migré (avec la désignation)',
+      idxStock.some((i) => i.name === 'stock_combinaison_unique') && !idxStock.some((i) => i.name === 'boutique_1_categorie_1_objet_1_typeArticle_1_marque_1_modele_1'), idxStock.map((i) => i.name));
+    const qteVente = async (id) => (await api('GET', '/stock?usage=vente', o())).body.data.find((x) => x._id === id)?.quantite;
+
+    // ---------- Retour client rapide (comptoir) ----------
+    cs = await courante();
+    const theoAvantRetour = cs.calcul.theorique;
+    r = await api('POST', '/ventes/comptoir', o({ body: { prixSaisis: 'TTC', lignes: [{ stock: ch25._id, quantite: 2, prixUnitaire: 30 }], paiements: [{ mode: 'ESPECES', montant: 60 }] } }));
+    check('Vente comptoir de 2 chargeurs (60)', r.status === 201 && r.body.data.ticket.netAPayer === 60, r.body);
+    r = await api('POST', '/ventes/retour', o({ body: { nature: 'retour', lignes: [{ stock: ch25._id, quantite: 1 }] } }));
+    check('Retour au « Client comptoir » sans remboursement : refusé (pas de crédit anonyme)', r.status === 400 && r.body.code === 'REMBOURSEMENT_REQUIS', r.body);
+    r = await api('POST', '/ventes/retour', o({ key: 'ret-1', body: { nature: 'retour', lignes: [{ stock: ch25._id, quantite: 1 }], remboursement: { mode: 'ESPECES' } } }));
+    check('Retour rapide : bon de retour créé ET validé en une fois, 30 remboursés',
+      r.status === 201 && r.body.data?.[0]?.statut === 'valide' && /^BR-/.test(r.body.data[0].numero) && r.body.total === 30 && r.body.rembourse === 30, r.body);
+    check('Retour rapide : le chargeur revient en stock (5 − 2 + 1 = 4)', await qteVente(ch25._id) === 4, await qteVente(ch25._id));
+    cs = await courante();
+    check('Retour rapide : la caisse diminue des 30 rendus (60 − 30)', cs.calcul.theorique === round3(theoAvantRetour + 60 - 30), { theoAvantRetour, c: cs.calcul });
+    r = await api('POST', '/ventes/retour', o({ body: { nature: 'retour', lignes: [{ stock: ch25._id, quantite: 2 }], remboursement: { mode: 'ESPECES' } } }));
+    check('Retour de plus que vendu : refusé (VENTE_INTROUVABLE)', r.status === 404 && r.body.code === 'VENTE_INTROUVABLE', r.body);
+
+    // ---------- Crédit client : retour sans remboursement, puis utilisé au comptoir ----------
+    const credit = async () => (await api('GET', `/reglements/solde/${S.cli2._id}`, o())).body.data?.creditDisponible;
+    const credit0 = await credit();
+    r = await api('POST', '/ventes/comptoir', o({ body: { prixSaisis: 'TTC', client: S.cli2._id, lignes: [{ stock: ch65._id, quantite: 1, prixUnitaire: 50 }], paiements: [{ mode: 'CARTE', montant: 50 }] } }));
+    const tkCh65 = r.body.data?.ticket;
+    r = await api('POST', '/ventes/retour', o({ body: { client: S.cli2._id, nature: 'retour', lignes: [{ stock: ch65._id, quantite: 1 }] } }));
+    check('Retour d\'un client nommé sans remboursement : validé, l\'argent reste en crédit', r.status === 201 && r.body.rembourse === 0, r.body);
+    check('Crédit client : +50', round3(await credit() - credit0) === 50, { credit0, apres: await credit() });
+    cs = await courante();
+    const theoCredit = cs.calcul.theorique;
+    r = await api('POST', '/ventes/comptoir', o({ body: { prixSaisis: 'TTC', client: S.cli2._id, lignes: [{ stock: ch25._id, quantite: 1, prixUnitaire: 30 }], paiements: [{ mode: 'AVOIR', montant: 30 }] } }));
+    const tkCredit = r.body.data;
+    check('Vente payée avec le crédit client : ticket payé', r.status === 201 && tkCredit.ticket.paiement?.etat === 'paye', r.body);
+    check('Crédit client utilisé : 50 − 30 = 20 restants', round3(await credit() - credit0) === 20, await credit());
+    cs = await courante();
+    check('Paiement par crédit : la caisse ne bouge pas', cs.calcul.theorique === theoCredit, cs.calcul);
+    r = await api('POST', '/ventes/comptoir', o({ body: { prixSaisis: 'TTC', client: S.cli2._id, lignes: [{ stock: ch25._id, quantite: 1, prixUnitaire: 30 }], paiements: [{ mode: 'AVOIR', montant: 30 }] } }));
+    check('Crédit insuffisant (20 pour 30) : refusé', r.status === 409 && r.body.code === 'CREDIT_INSUFFISANT', r.body);
+    const jr = (await api('GET', `/reglements/journal?from=${jourTest}&to=${jourTest}`, o())).body.data;
+    check('Journal des règlements : le crédit client n\'est pas compté comme argent encaissé', !('AVOIR' in (jr.totaux.parMode || {})), jr.totaux);
+    const regCredit = tkCredit.reglements[0];
+    r = await api('POST', `/reglements/${regCredit._id}/annuler`, o({ body: { motif: 'erreur' } }));
+    check('Annulation du paiement par crédit : le crédit revient (50)', r.status === 200 && round3(await credit() - credit0) === 50, await credit());
+    check('Ticket du chargeur 65W bien retourné (avoir 50)', (await api('GET', `/ventes/${tkCh65._id}`, o())).body.data?.montantAvoirs === 50);
+
+    // ---------- Avoir / retour rapide depuis une facture ----------
+    r = await api('POST', '/ventes', o({ body: { prixSaisis: 'TTC', type: 'FACTURE', client: S.cli._id, lignes: [{ stock: ch25._id, quantite: 2, prixUnitaire: 30 }] } }));
+    const fac = r.body.data;
+    r = await api('POST', `/ventes/${fac._id}/valider`, o({ body: {} }));
+    const stockAvant = await qteVente(ch25._id);
+    r = await api('POST', `/ventes/${fac._id}/avoir-rapide`, o({ body: { nature: 'retour', lignes: [{ index: 0, quantite: 5 }] } }));
+    check('Avoir rapide : quantité > facturée refusée', r.status === 400, r.body);
+    r = await api('POST', `/ventes/${fac._id}/avoir-rapide`, o({ body: { nature: 'retour', lignes: [{ index: 0, quantite: 1 }] } }));
+    check('Avoir rapide depuis la facture : 1 ligne cochée, validé en une fois (30)', r.status === 201 && r.body.data?.[0]?.statut === 'valide' && r.body.total === 30, r.body);
+    check('Avoir rapide : l\'article revient en stock (+1)', await qteVente(ch25._id) === stockAvant + 1);
+    r = await api('GET', `/ventes/${fac._id}`, o());
+    check('Facture : avoir déduit du reste à payer', r.body.data?.montantAvoirs === 30 && r.body.data.paiement?.reste === round3(r.body.data.netAPayer - 30), r.body.data?.paiement);
+
+    // ---------- Brouillons à valider (badge) ----------
+    const nb0 = (await api('GET', '/ventes/a-valider/nombre', o())).body.data;
+    await api('POST', '/ventes', o({ body: { type: 'DEVIS', client: S.cli._id, lignes: [{ stock: ch25._id, quantite: 1 }] } }));
+    const nb1 = (await api('GET', '/ventes/a-valider/nombre', o())).body.data;
+    check('Badge « à valider » : un brouillon de plus', nb1 === nb0 + 1, { nb0, nb1 });
+
+    // ---------- Modules par société : Atelier / Ventes / Achats ----------
+    const OrgModel = req('src/models/Organisation');
+    const setModules = (m) => runAsSystem(async () => OrgModel.updateOne({ _id: S.org._id }, { $set: { modules: m } }).exec());
+    await setModules({ atelier: true, commercial: true, achats: false });
+    r = await api('GET', '/commandes-fournisseurs', o());
+    check('Module Achats désactivé : commandes fournisseur fermées (MODULE_INACTIF)', r.status === 403 && r.body.code === 'MODULE_INACTIF', r.body);
+    r = await api('POST', '/depenses', o({ body: { type: 'ACHAT', lignes: [{ designation: 'X', quantite: 1, prixUnitaire: 1 }] } }));
+    check('Module Achats désactivé : facture d\'achat refusée', r.status === 403 && r.body.code === 'MODULE_INACTIF', r.body);
+    r = await api('POST', '/depenses', o({ body: { type: 'DIVERSE', categorieDiverse: 'Transport', montant: 2, modePaiement: 'CARTE' } }));
+    check('Module Achats désactivé : dépense ordinaire toujours possible (socle)', r.status === 201 || r.status === 200, r.body);
+    await setModules({ atelier: false, commercial: true, achats: true });
+    r = await api('GET', '/reparations?limit=1', o());
+    check('Module Atelier désactivé : réparations fermées', r.status === 403 && r.body.code === 'MODULE_INACTIF', r.body);
+    r = await api('GET', '/remuneration/clotures', o());
+    check('Module Atelier désactivé : la fin de journée (clôtures) reste accessible', r.status === 200, r.body);
+    r = await api('GET', '/ventes?limit=1', o());
+    check('Module Atelier désactivé : les ventes restent accessibles', r.status === 200, r.status);
+    r = await api('GET', `/reparations/public/suivi/${tok}`);
+    check('Suivi client public : jamais bloqué par les modules', r.status === 200, r.status);
+    await setModules({ atelier: true, commercial: true, achats: true });
+    r = await api('GET', '/reparations?limit=1', o());
+    check('Modules réactivés : réparations de nouveau accessibles', r.status === 200, r.status);
   } finally {
     server.kill();
     await mongoose.disconnect();
@@ -607,4 +807,4 @@ async function main() {
   process.exit(ko.length ? 1 : 0);
 }
 
-main().catch((e) => { console.error(e); process.exit(1); });
+main().catch((e) => { console.error(e); if (global.__serverErr) console.log(global.__serverErr().slice(-4000)); process.exit(1); });

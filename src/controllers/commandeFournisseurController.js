@@ -21,7 +21,7 @@ const populate = (q) => q
   .populate('validePar', 'username firstName lastName')
   .populate('depense', 'numero statut montant');
 
-const nomStock = (st) => [st.typeArticle?.nom, st.marque?.nom, st.modele?.nom].filter(Boolean).join(' ') || st.code || 'Article';
+const nomStock = (st) => require('../models/Stock').nomDe(st);
 
 /** Lignes : article du stock (désignation, TVA et dernier prix d'achat par défaut) ou ligne libre. */
 const parseLignes = async (lignes, boutique) => {

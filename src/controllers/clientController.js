@@ -1,10 +1,11 @@
-const XLSX = require('xlsx');
+const ExcelJS = require('exceljs');
 const Client = require('../models/Client');
 const { avecStats } = require('../services/clientStatsService');
 const Reparation = require('../models/Reparation');
 const DocumentVente = require('../models/DocumentVente');
 const { infosPaiementMany } = require('../services/venteService');
 const logger = require('../config/logger');
+const { contient, egalSansCasse } = require('../utils/regex');
 
 // ============================================================
 // ✅ CONSTANTE : numéro par défaut (client sans téléphone)
@@ -26,6 +27,69 @@ const isDefaultPhone = (phone) => {
 const normalizePhone = (phone) => {
   if (!phone) return '';
   return String(phone).replace(/[^0-9]/g, '').trim();
+};
+
+// ============================================================
+// ✅ Lecture d'un fichier d'import (.xlsx ou .csv) en tableau 2D de textes.
+//    (L'ancienne bibliothèque « xlsx » avait des failles connues : remplacée par exceljs.)
+// ============================================================
+const decoderTexte = (buf) => {
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(buf); }
+  catch { return new TextDecoder('windows-1252').decode(buf); } // CSV enregistré par Excel (Windows)
+};
+
+/** Analyse CSV simple : séparateur ; , ou tabulation (détecté), guillemets gérés. */
+const lireCSV = (texte) => {
+  const t = texte.replace(/^﻿/, '');
+  const premiere = t.split(/\r?\n/, 1)[0] || '';
+  const sep = [';', ',', '\t'].reduce((a, s) => (premiere.split(s).length > premiere.split(a).length ? s : a), ';');
+  const lignes = []; let ligne = []; let cell = ''; let guillemets = false;
+  for (let i = 0; i < t.length; i += 1) {
+    const ch = t[i];
+    if (guillemets) {
+      if (ch === '"' && t[i + 1] === '"') { cell += '"'; i += 1; }
+      else if (ch === '"') guillemets = false;
+      else cell += ch;
+    } else if (ch === '"') guillemets = true;
+    else if (ch === sep) { ligne.push(cell); cell = ''; }
+    else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && t[i + 1] === '\n') i += 1;
+      ligne.push(cell); lignes.push(ligne); ligne = []; cell = '';
+    } else cell += ch;
+  }
+  if (cell !== '' || ligne.length) { ligne.push(cell); lignes.push(ligne); }
+  return lignes;
+};
+
+const lireTableau = async (buffer) => {
+  let lignes;
+  if (buffer[0] === 0xd0 && buffer[1] === 0xcf && buffer[2] === 0x11 && buffer[3] === 0xe0) {
+    const e = new Error('Ancien format Excel (.xls) non pris en charge : ouvrez le fichier dans Excel et enregistrez-le en .xlsx (ou .csv).');
+    e.formatXls = true;
+    throw e;
+  }
+  if (buffer[0] === 0x50 && buffer[1] === 0x4b) { // « PK » : classeur .xlsx (archive zip)
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(buffer);
+    const ws = wb.worksheets[0];
+    if (!ws) return [];
+    logger.info(`📄 [IMPORT] Feuilles détectées (${wb.worksheets.length}) : ${wb.worksheets.map((w) => w.name).join(' | ')}`);
+    lignes = [];
+    for (let r = 1; r <= ws.rowCount; r += 1) {
+      const row = ws.getRow(r);
+      const vals = [];
+      for (let c = 1; c <= ws.columnCount; c += 1) {
+        let txt = '';
+        try { txt = row.getCell(c).text; } catch { txt = ''; }
+        vals.push(txt == null ? '' : String(txt));
+      }
+      lignes.push(vals);
+    }
+  } else {
+    lignes = lireCSV(decoderTexte(buffer));
+  }
+  // Lignes vides ignorées ; cellules manquantes = ''
+  return lignes.filter((l) => l.some((c) => String(c).trim() !== ''));
 };
 
 // ============================================================
@@ -69,51 +133,16 @@ async function analyzeImportFile(fileBuffer) {
 
   logger.info(`📄 [IMPORT] Taille du buffer: ${fileBuffer.length} octets`);
 
-  // ✅ 2. Lire le workbook
-  let workbook;
-  try {
-    workbook = XLSX.read(fileBuffer, { type: 'buffer' });
-  } catch (err) {
-    logger.error('❌ [IMPORT] Erreur XLSX.read:', err);
-    return {
-      error: `Impossible de lire le fichier Excel: ${err.message}. Le fichier est peut-être corrompu ou dans un format non supporté.`,
-    };
-  }
-
-  // ✅ 3. Valider le workbook
-  if (!workbook || !Array.isArray(workbook.SheetNames)) {
-    return { error: 'Le fichier ne contient aucune feuille lisible.' };
-  }
-
-  if (workbook.SheetNames.length === 0) {
-    return { error: 'Le fichier ne contient aucune feuille.' };
-  }
-
-  logger.info(
-    `📄 [IMPORT] Feuilles détectées (${workbook.SheetNames.length}): ${workbook.SheetNames.join(' | ')}`
-  );
-
-  // ✅ 4. Récupérer la première feuille
-  const sheetName = workbook.SheetNames[0];
-  const sheet = workbook.Sheets[sheetName];
-
-  if (!sheet) {
-    return { error: `La feuille "${sheetName}" est introuvable ou vide.` };
-  }
-
-  // ✅ 5. Convertir en tableau 2D
+  // ✅ 2-5. Lire la première feuille en tableau 2D (texte affiché des cellules)
   let rawRows;
   try {
-    rawRows = XLSX.utils.sheet_to_json(sheet, {
-      header: 1,
-      defval: '',
-      raw: false,
-      blankrows: false,
-    });
+    rawRows = await lireTableau(fileBuffer);
   } catch (err) {
-    logger.error('❌ [IMPORT] Erreur sheet_to_json:', err);
+    logger.error('❌ [IMPORT] Lecture du fichier:', err);
     return {
-      error: `Impossible de convertir la feuille en tableau: ${err.message}`,
+      error: err.formatXls
+        ? err.message
+        : `Impossible de lire le fichier : ${err.message}. Le fichier est peut-être corrompu ou dans un format non supporté.`,
     };
   }
 
@@ -755,7 +784,7 @@ exports.findByPhone = async (req, res) => {
 
     if (isFideliteSearch) {
       const client = await Client.findOne({
-        codeFidelite: { $regex: `^${input}$`, $options: 'i' },
+        codeFidelite: egalSansCasse(input),
       });
 
       if (client) {

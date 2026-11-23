@@ -222,7 +222,7 @@ const vueGlobale = async ({ from, to }) => {
       }).select('prix acompte diagnosticImprevus').lean(),
       DocumentVente.find({ boutique: b._id, type: { $in: ['FACTURE', 'TICKET', 'AVOIR'] }, statut: 'valide', isDeleted: false, date: { $gte: from, $lte: to } })
         .select('type lignes').lean(),
-      Reglement.find({ boutique: b._id, statut: 'valide', date: { $gte: from, $lte: to } }).select('sens montant affectations').lean(),
+      Reglement.find({ boutique: b._id, statut: 'valide', mode: { $ne: 'AVOIR' }, date: { $gte: from, $lte: to } }).select('sens montant affectations').lean(),
     ]);
     const repCaM = reps.reduce((t, r) => t + toM(prixTotalReparation(r)), 0);
     const repEncM = reps.reduce((t, r) => t + toM(r.acompte), 0);

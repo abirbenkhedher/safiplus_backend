@@ -65,9 +65,24 @@ function buildStockSnapshot(stock) {
     categorie: stock.categorie?.nom || '',
     objet: stock.objet?.nom || '',
     typeArticle: stock.typeArticle?.nom || '',
+    designation: stock.designation || '',
     marque: stock.marque?.nom || '',
     modele: stock.modele?.nom || '',
   };
+}
+
+// ============================================================
+// ✅ Catégorie par défaut des produits de vente simples (créée au besoin)
+// ============================================================
+async function categorieProduitsParDefaut() {
+  const Famille = require('../models/Famille');
+  const famille = await Famille.findOneAndUpdate(
+    { nom: 'Produits' }, { $setOnInsert: { nom: 'Produits' } }, { upsert: true, new: true }
+  );
+  const cat = await Categorie.findOneAndUpdate(
+    { nom: 'Produits', famille: famille._id }, { $setOnInsert: { nom: 'Produits', famille: famille._id } }, { upsert: true, new: true }
+  );
+  return cat._id;
 }
 
 // ============================================================
@@ -130,6 +145,8 @@ exports.getAll = async (req, res) => {
       const s = search.toLowerCase();
       filtered = stocks.filter(
         (st) =>
+          (st.designation || '').toLowerCase().includes(s) ||
+          (st.code || '').toLowerCase().includes(s) ||
           (st.categorie?.nom || '').toLowerCase().includes(s) ||
           (st.objet?.nom || '').toLowerCase().includes(s) ||
           (st.typeArticle?.nom || '').toLowerCase().includes(s) ||
@@ -244,8 +261,15 @@ exports.create = async (req, res) => {
     if (usage !== undefined && !Stock.USAGES.includes(usage)) {
       return res.status(400).json({ success: false, message: 'Usage invalide (reparation, vente ou mixte)' });
     }
-    if (!categorie) {
-      return res.status(400).json({ success: false, message: 'Catégorie obligatoire' });
+    // ✅ Produit de vente simple : nom libre ; catégorie « Produits » par défaut
+    const designation = String(req.body.designation || '').trim() || null;
+    let categorieId = categorie;
+    if (!categorieId && designation && ['vente', 'mixte'].includes(usage)) categorieId = await categorieProduitsParDefaut();
+    if (!categorieId) {
+      return res.status(400).json({
+        success: false,
+        message: ['vente', 'mixte'].includes(usage) ? 'Désignation du produit (ou catégorie) obligatoire' : 'Catégorie obligatoire',
+      });
     }
     if (!typeArticle) {
       return res.status(400).json({ success: false, message: "Type d'article obligatoire" });
@@ -257,23 +281,38 @@ exports.create = async (req, res) => {
     }
 
     const existing = await Stock.findOne({
-      categorie,
+      categorie: categorieId,
       objet: objet || null,
       typeArticle,
       marque: marque || null,
       modele: modele || null,
+      designation,
     });
 
     if (existing) {
       return res.status(400).json({
         success: false,
-        message: 'Une ligne de stock existe déjà pour cette combinaison. Modifiez la quantité existante.',
+        message: designation
+          ? `Le produit « ${designation} » existe déjà. Modifiez sa quantité ou changez le nom.`
+          : 'Une ligne de stock existe déjà pour cette combinaison. Modifiez la quantité existante.',
         existingId: existing._id,
       });
     }
+    // ✅ Un nom de produit = un seul article dans la boutique (casse ignorée)
+    if (designation) {
+      const { egalSansCasse } = require('../utils/regex');
+      const homonyme = await Stock.findOne({ designation: egalSansCasse(designation) }).select('_id').lean();
+      if (homonyme) {
+        return res.status(400).json({ success: false, message: `Le produit « ${designation} » existe déjà. Modifiez sa quantité ou changez le nom.`, existingId: homonyme._id });
+      }
+    }
+    if (code && await Stock.exists({ code: String(code).trim().toUpperCase() })) {
+      return res.status(400).json({ success: false, message: `Le code « ${String(code).trim().toUpperCase()} » est déjà utilisé par un autre article.` });
+    }
 
     const stock = await Stock.create({
-      categorie,
+      designation,
+      categorie: categorieId,
       objet: objet || null,
       typeArticle,
       marque: marque || null,
@@ -343,6 +382,7 @@ exports.update = async (req, res) => {
     // ✅ Champs fiche article
     const { code, unite, coutManuel, commissionActive, isActive } = req.body;
     if (code !== undefined) stock.code = code ? String(code).trim().toUpperCase() : null;
+    if (req.body.designation !== undefined) stock.designation = req.body.designation;
     if (unite !== undefined) stock.unite = unite;
     if (coutManuel !== undefined) stock.coutManuel = coutManuel === null || coutManuel === '' ? null : Number(coutManuel);
     if (commissionActive !== undefined) stock.commissionActive = !!commissionActive;
@@ -401,6 +441,9 @@ exports.update = async (req, res) => {
     res.json({ success: true, message: 'Stock modifié', data: populated });
   } catch (error) {
     logger.error('Erreur update stock:', error);
+    if (error.code === 11000) {
+      return res.status(400).json({ success: false, message: 'Un autre article porte déjà ce nom ou ce code' });
+    }
     res.status(500).json({ success: false, message: error.message });
   }
 };

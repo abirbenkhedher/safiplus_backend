@@ -12,7 +12,10 @@ const tenantPlugin = require('./plugins/tenantPlugin');
 // Jamais supprimé : annulation (contre-écriture) avec motif.
 // ============================================================
 // ✅ TRAITE (lettre de change) : comme un chèque — n°, banque, échéance, en portefeuille / encaissée / impayée
-const MODES = ['ESPECES', 'CHEQUE', 'TRAITE', 'VIREMENT', 'CARTE', 'AUTRE'];
+// ✅ AVOIR = utilisation du crédit client (avoir, avance) : aucune entrée d'argent.
+//    Toujours en paire : un remboursement « AVOIR » (le crédit diminue) + un encaissement
+//    « AVOIR » affecté à la facture payée, reliés par `liaison` (annulés ensemble).
+const MODES = ['ESPECES', 'CHEQUE', 'TRAITE', 'VIREMENT', 'CARTE', 'AUTRE', 'AVOIR'];
 const MODES_ECHEANCE = ['CHEQUE', 'TRAITE'];
 
 const reglementSchema = new mongoose.Schema({
@@ -46,6 +49,7 @@ const reglementSchema = new mongoose.Schema({
   annuleLe: { type: Date, default: null },
   annulePar: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   observation: { type: String, trim: true, default: '' },
+  liaison: { type: mongoose.Schema.Types.ObjectId, ref: 'Reglement', default: null },
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
 }, { timestamps: true });
 
