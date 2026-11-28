@@ -189,18 +189,18 @@ const RAPPORTS = {
     for (const rep of reps) {
       const x = await rentabilite.reparation(rep);
       lignes.push({
-        numero: x.numero, caHT: x.caHT, coutPieces: x.coutPieces, marge: x.margeAvantCommission,
+        numero: x.numero, caTTC: x.caTTC, coutPieces: x.coutPieces, marge: x.margeAvantCommission,
         commissions: x.commissions, resultat: x.resultatApresCommission, tauxMarge: x.tauxMarge, estime: x.coutEstime ? 'oui' : '',
       });
     }
     return {
       colonnes: [
-        { key: 'numero', label: 'Dossier' }, { key: 'caHT', label: 'CA HT', money: true }, { key: 'coutPieces', label: 'Coût pièces', money: true },
+        { key: 'numero', label: 'Dossier' }, { key: 'caTTC', label: 'CA TTC', money: true }, { key: 'coutPieces', label: 'Coût pièces TTC', money: true },
         { key: 'marge', label: 'Marge', money: true }, { key: 'commissions', label: 'Commissions', money: true },
         { key: 'resultat', label: 'Résultat', money: true }, { key: 'tauxMarge', label: 'Marge %' }, { key: 'estime', label: 'Coût estimé' },
       ],
       lignes,
-      totaux: { caHT: money.sum(lignes.map((l) => l.caHT)), resultat: money.sum(lignes.map((l) => l.resultat)) },
+      totaux: { caTTC: money.sum(lignes.map((l) => l.caTTC)), resultat: money.sum(lignes.map((l) => l.resultat)) },
     };
   },
 };

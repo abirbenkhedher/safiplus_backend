@@ -159,7 +159,8 @@ async function main() {
     check('Consommation 2 unités au CMP 65 → coût 130', r.body.cout?.total === 130 && r.body.cout?.source === 'CMP', r.body);
     check('Stock physique décrémenté (18)', r.body.data?.quantite === 18, r.body.data);
 
-    // r1 : rep1 (30% × prix du dossier 300 = 90 ; le prix indicatif 200 n'est plus utilisé) ; r3 : rep2 (forfait 8 × 1)
+    // Commissions calculées en TTC : boutique de test en prix HT + TVA 19 % → dossier 300 HT = 357 TTC
+    // r1 : rep1 (30% × 357 = 107,1 ; le prix indicatif 200 n'est plus utilisé) ; r3 : rep2 (forfait 8 × 1)
     await api('POST', '/stock/consommer', o({ body: { reparationId: S.r3._id, stockId: aff, quantite: 1 } }));
     await setCloture(S.r1._id); await setCloture(S.r3._id);
     r = await api('POST', '/remuneration/commissions/calculate', o({ body: range }));
@@ -167,7 +168,7 @@ async function main() {
     r = await api('GET', '/remuneration/commissions?' + new URLSearchParams(range), o());
     const comR1 = r.body.data.find((c) => String(c.reparation?._id) === String(S.r1._id));
     const comR3 = r.body.data.find((c) => String(c.reparation?._id) === String(S.r3._id));
-    check('Afficheur à 30 % du prix du DOSSIER (300) : rep1 = 90', comR1?.montant === 90 && comR1.regleSnapshot.taux === 30, comR1);
+    check('Afficheur à 30 % du prix du DOSSIER TTC (300 HT = 357 TTC) : rep1 = 107,1', comR1?.montant === 107.1 && comR1.regleSnapshot.taux === 30, comR1);
     check('Réparateur+article prioritaire : rep2 = 8 (forfait/unité)', comR3?.montant === 8 && comR3.regleSnapshot.niveau === 'reparateur+article', comR3);
     r = await api('POST', '/remuneration/commissions/calculate', o({ body: range }));
     check('Recalcul idempotent (0 créée)', r.body.data.crees === 0, r.body.data);
@@ -181,7 +182,7 @@ async function main() {
     await api('POST', '/remuneration/commissions/calculate', o({ body: range }));
     r = await api('GET', '/remuneration/commissions?' + new URLSearchParams(range), o());
     const after = r.body.data.find((c) => c._id === comR1._id);
-    check('Historique validé inchangé après modification du taux', after?.montant === 90 && after.statut === 'validee', after);
+    check('Historique validé inchangé après modification du taux', after?.montant === 107.1 && after.statut === 'validee', after);
 
     // ---------- Intervention partagée + salaire fixe ----------
     r = await api('POST', '/remuneration/contrats', o({ body: { reparateur: S.rep2._id, mode: 'salaire', salaire: 1450, validFrom: from } }));
@@ -194,7 +195,7 @@ async function main() {
     r = await api('GET', '/remuneration/commissions?' + new URLSearchParams(range), o());
     const shared = r.body.data.filter((c) => String(c.reparation?._id) === String(S.r2._id) && c.statut !== 'annulee');
     const sRep1 = shared.find((c) => String(c.reparateur._id) === String(S.rep1._id));
-    check('Intervention partagée : rep1 = 40% × dossier 300 × 60% = 72 (nouvelle version)', sRep1?.montant === 72, shared);
+    check('Intervention partagée : rep1 = 40% × dossier 357 TTC × 60% = 85,68 (nouvelle version)', sRep1?.montant === 85.68, shared);
     check('Salaire fixe : aucune commission automatique pour rep2', !shared.some((c) => String(c.reparateur._id) === String(S.rep2._id)), shared);
 
     // ---------- Annulation consommation après validation → contre-écriture ----------
@@ -204,7 +205,7 @@ async function main() {
     await wait(800);
     r = await api('GET', '/remuneration/commissions?' + new URLSearchParams(range), o());
     const rev = r.body.data.find((c) => c.annule === comR1._id);
-    check('Annulation : contre-écriture −90, original conservé', rev?.montant === -90 && r.body.data.some((c) => c._id === comR1._id && c.statut === 'validee'), rev);
+    check('Annulation : contre-écriture −107,1, original conservé', rev?.montant === -107.1 && r.body.data.some((c) => c._id === comR1._id && c.statut === 'validee'), rev);
 
     // ---------- Consommation uniquement par dossier (déclarations journalières supprimées) ----------
     r = await api('GET', '/declarations', o());
@@ -212,7 +213,7 @@ async function main() {
     r = await api('GET', `/rapports/reparation/${S.r2._id}/rentabilite`, o());
     check('Rentabilité r2 : coûts uniquement issus du dossier', r.body.data?.lignes.length > 0 && r.body.data.lignes.every((l) => l.source === 'reparation'), r.body.data?.lignes);
     const rent = r.body.data;
-    check('Rentabilité r2 : marge = CA HT − coût pièces', rent && rent.margeAvantCommission === Math.round((rent.caHT - rent.coutPieces) * 1000) / 1000, rent);
+    check('Rentabilité r2 (TTC) : marge = CA TTC − coût pièces TTC', rent && rent.caTTC === 357 && rent.margeAvantCommission === Math.round((rent.caTTC - rent.coutPieces) * 1000) / 1000, rent);
     r = await api('GET', '/atelier/parametres', o());
     check('Paramètres : plus de mode de saisie des consommations', r.status === 200 && !('modeSaisieConsommation' in r.body.data) && !('lienDeclarationReparation' in (r.body.options || {})), r.body);
     r = await api('GET', '/remuneration/commissions?' + new URLSearchParams(range), o());
@@ -392,7 +393,7 @@ async function main() {
       // Croisement avec les données brutes des dossiers
       const ids = [S.r1._id, S.r2._id, S.r3._id].map(String);
       let pieces = 0;
-      for (const id of ids) pieces += (await api('GET', `/rapports/reparation/${id}/rentabilite`, o())).body.data?.coutPieces || 0;
+      for (const id of ids) pieces += (await api('GET', `/rapports/reparation/${id}/rentabilite`, o())).body.data?.coutPiecesHT || 0;
       check('Coût des pièces = somme des pièces consommées des dossiers (rentabilité)', near(b.cout_pieces, pieces), [b.cout_pieces, pieces]);
       const coms = (await api('GET', '/remuneration/commissions?' + new URLSearchParams({ ...range, from: '2000-01-01' }), o())).body.data
         .filter((c) => ids.includes(String(c.reparation?._id || c.reparation)) && ['calculee', 'validee'].includes(c.statut));
@@ -557,7 +558,7 @@ async function main() {
       await api('POST', '/remuneration/commissions/calculate', o({ body: range }));
       r = await api('GET', '/remuneration/commissions?' + new URLSearchParams(range), o());
       const comMO = r.body.data.find((c) => String(c.reparation?._id) === String(repMoDoc._id));
-      check('Réparation 150 sans pièce, 20 % main-d\'œuvre → 30 (avant : 0 / « aucune règle »)', comMO?.montant === 30 && comMO.sourceType === 'INTERVENTION', comMO);
+      check('Réparation 150 HT (178,5 TTC) sans pièce, 20 % main-d\'œuvre → 35,7 (avant : 0 / « aucune règle »)', comMO?.montant === 35.7 && comMO.sourceType === 'INTERVENTION', comMO);
 
       // Réparation CRÉÉE directement « SORTIE REPARE » (sans recalcul manuel) → commission créée tout de suite
       const stSortie = (await api('POST', '/statuses', o({ body: { label: 'SORTIE REPARE', color: '#059669', order: 9 } }))).body.data;
@@ -572,7 +573,7 @@ async function main() {
         await new Promise((ok) => setTimeout(ok, 150));
         comDirecte = await runAsSystem(async () => req('src/models/Commission').findOne({ reparation: repDirecte, sourceType: 'INTERVENTION' }).lean().exec());
       }
-      check('Créée clôturée : 20 % × 200 sans pièce = 40, sans « Calculer » (avant : aucune ligne)', comDirecte?.montant === 40, comDirecte);
+      check('Créée clôturée : 20 % × 238 TTC sans pièce = 47,6, sans « Calculer » (avant : aucune ligne)', comDirecte?.montant === 47.6, comDirecte);
 
       // ---- Règle stricte de clôture : « Sortie réparé » + reste 0 uniquement ----
       const stRepare = (await api('GET', '/statuses', o())).body.data.find((s) => s.label === 'REPARE');

@@ -116,6 +116,16 @@ const prixTotalReparation = (rep) => {
 
 const toHT = (params, ttc) => (params.prixTTC ? money.ht(ttc, params.tauxTVA) : money.round3(ttc));
 
+// ✅ Les commissions sont calculées en TTC (prix du dossier TTC, coût des pièces TTC)
+/** Montant TTC d'un prix de réparation (déjà TTC si les prix sont saisis TTC). */
+const ttcDe = (params, montant, taux) => (params.prixTTC !== false ? money.round3(montant)
+  : money.round3(Number(montant) * (1 + (Number(taux ?? params.tauxTVA) || 0) / 100)));
+/** Coût TTC (en millimes) d'une pièce : coût d'achat HT × (1 + TVA de l'article). */
+const coutTTCM = (coutHT, stock, params) => {
+  const t = stock?.tauxTVA ?? params.tauxTVA ?? 0;
+  return Math.round(money.toM(coutHT) * (1 + (Number(t) || 0) / 100));
+};
+
 /** Réparateurs et parts (%) d'une réparation (intervention partagée). */
 const repartition = (rep) => {
   if ((rep.repartitionCommission || []).length > 0) {
@@ -178,12 +188,12 @@ const souhaitLigne = async (f, ctx, { cleBase, sourceType, reparation, ligne, re
   const q = Number(ligne.quantite) || 0;
   // ✅ Le prix de réparation de l'article est INDICATIF : la valeur de vente d'une pièce
   //    est sa part du PRIX DU DOSSIER (au prorata du coût des pièces), calculée par l'appelant.
-  const pvHT = ligne.valeurDossierHT ?? 0;
-  const cout = ligne.coutTotal ?? money.mul(coutReference(stock).cout, q);
+  const pv = ligne.valeurDossierTTC ?? 0;
+  const cout = ligne.coutTTC ?? money.fromM(coutTTCM(ligne.coutTotal ?? money.mul(coutReference(stock).cout, q), stock, ctx.params));
   return {
     cleBase, sourceType, reparation, sourceLigneId: ligne._id,
     article: stock._id, panne: null, reparateur, dateSource: date, quantite: q, part, rule,
-    bases: { prix_vente: pvHT, cout_achat: cout, marge: money.sub(pvHT, cout), main_oeuvre: 0 },
+    bases: { prix_vente: pv, cout_achat: cout, marge: money.sub(pv, cout), main_oeuvre: 0 },
   };
 };
 
@@ -198,28 +208,28 @@ const souhaitsReparation = async (f, rep) => {
     return [];
   }
   const piecesBrutes = (rep.piecesStock || []).filter((p) => p.statut === 'consomme');
-  const prixHT = toHT(ctx.params, prixTotalReparation(rep));
+  const prixTTC = ttcDe(ctx.params, prixTotalReparation(rep));
   // ✅ Seul le PRIX DU DOSSIER compte (le prix de réparation des articles est indicatif) :
   //    chaque pièce reçoit une part du prix du dossier au prorata de son coût (à défaut : quantité).
   const couts = [];
   for (const p of piecesBrutes) {
     const st = await f.getStock(p.stock);
-    couts.push(money.toM(p.coutTotal ?? money.mul(st ? coutReference(st).cout : 0, p.quantite)));
+    couts.push(coutTTCM(p.coutTotal ?? money.mul(st ? coutReference(st).cout : 0, p.quantite), st, ctx.params));
   }
   const coutPiecesM = couts.reduce((s, c) => s + c, 0);
   const qteTotale = piecesBrutes.reduce((s, p) => s + (Number(p.quantite) || 0), 0);
-  const prixHTM = money.toM(prixHT);
+  const prixTTCM = money.toM(prixTTC);
   const pieces = piecesBrutes.map((p, i) => {
     const poids = coutPiecesM > 0 ? couts[i] / coutPiecesM : (qteTotale > 0 ? (Number(p.quantite) || 0) / qteTotale : 0);
-    return { ...p, valeurDossierHT: money.fromM(Math.round(prixHTM * poids)) };
+    return { ...p, valeurDossierTTC: money.fromM(Math.round(prixTTCM * poids)), coutTTC: money.fromM(couts[i]) };
   });
   const coutPieces = money.fromM(coutPiecesM);
   const basesInterv = {
-    prix_vente: prixHT,
+    prix_vente: prixTTC,
     cout_achat: coutPieces,
-    marge: money.sub(prixHT, coutPieces),
-    // Main-d'œuvre = prix du dossier HT − coût d'achat HT des pièces
-    main_oeuvre: Math.max(0, money.sub(prixHT, coutPieces)),
+    marge: money.sub(prixTTC, coutPieces),
+    // Main-d'œuvre = prix du dossier TTC − coût d'achat TTC des pièces
+    main_oeuvre: Math.max(0, money.sub(prixTTC, coutPieces)),
   };
 
   const out = [];
@@ -404,8 +414,6 @@ const syncReparationSafe = (reparationId, userId) =>
 //              toute la famille ce mois)
 //   commission = taux × max(0, marge − dépenses)
 // ------------------------------------------------------------
-const ttcDe = (params, montant, taux) => (params.prixTTC !== false ? money.round3(montant)
-  : money.round3(Number(montant) * (1 + (Number(taux ?? params.tauxTVA) || 0) / 100)));
 const debutMois = (d) => new Date(d.getFullYear(), d.getMonth(), 1);
 const finMois = (d) => new Date(d.getFullYear(), d.getMonth() + 1, 0, 23, 59, 59, 999);
 
@@ -427,15 +435,13 @@ const beneficeMois = async (f, boutique, mois, userId) => {
     const lignes = [];
     for (const rep of reps) {
       if (rep.isSAV && !ctx.params.commissionSurSAV) continue;
-      let coutTTCM = 0;
+      let coutTTCMRep = 0;
       for (const p of (rep.piecesStock || []).filter((x) => x.statut === 'consomme')) {
         const st = await f.getStock(p.stock);
-        const coutHT = p.coutTotal ?? money.mul(st ? coutReference(st).cout : 0, p.quantite);
-        const t = st?.tauxTVA ?? ctx.params.tauxTVA ?? 0;
-        coutTTCM += Math.round(money.toM(coutHT) * (1 + (Number(t) || 0) / 100));
+        coutTTCMRep += coutTTCM(p.coutTotal ?? money.mul(st ? coutReference(st).cout : 0, p.quantite), st, ctx.params);
       }
       const prixTTCM = money.toM(ttcDe(ctx.params, prixTotalReparation(rep)));
-      lignes.push({ rep, famille: familleDe.get(sid(rep.categorie)) || null, margeM: prixTTCM - coutTTCM, parts: repartition(rep) });
+      lignes.push({ rep, famille: familleDe.get(sid(rep.categorie)) || null, margeM: prixTTCM - coutTTCMRep, parts: repartition(rep) });
     }
 
     // Marge totale par famille (tous réparateurs) : clé de répartition des dépenses
@@ -547,6 +553,6 @@ const valider = async (filter, userId) => {
 
 module.exports = {
   resoudreRegle, calculerMontant, specificite, niveauRegle, NIVEAUX, repartition,
-  prixTotalReparation, toHT,
+  prixTotalReparation, toHT, ttcDe, coutTTCM,
   syncReparation, syncReparationSafe, calculerPeriode, calculerBeneficeNet, valider,
 };

@@ -6,12 +6,13 @@ const Stock = require('../models/Stock');
 const money = require('../utils/money');
 const { getParametres } = require('./atelierService');
 const { coutReference } = require('./valorisationService');
-const { prixTotalReparation, toHT } = require('./commissionService');
+const { prixTotalReparation, toHT, ttcDe, coutTTCM } = require('./commissionService');
 
 // ============================================================
 // ✅ RENTABILITÉ (§8.2)
 // Coût pièces = Σ quantités × coût unitaire figé
-// Marge avant commission = CA HT − coûts directs attribués
+// Dossier : en TTC, comme les commissions (CA TTC, coût des pièces TTC)
+// Marge avant commission = CA TTC − coûts directs TTC attribués
 // Résultat après commission = marge − commissions liées
 // Charges générales : jamais réparties artificiellement sur les dossiers.
 // ============================================================
@@ -23,20 +24,29 @@ const reparation = async (repOrId) => {
   const rep = repOrId?._id ? repOrId : await Reparation.findById(repOrId).lean();
   if (!rep) return null;
   const params = await getParametres(rep.boutique);
-  const caTTC = prixTotalReparation(rep);
-  const caHT = toHT(params, caTTC);
+  const prix = prixTotalReparation(rep);
+  const caTTC = ttcDe(params, prix);
+  const caHT = toHT(params, prix);
 
   let estime = false;
   const lignes = [];
   for (const p of (rep.piecesStock || []).filter((x) => x.statut === 'consomme')) {
+    const st = await Stock.findById(p.stock).select('cmp coutManuel tauxTVA').lean();
     let cout = p.coutTotal;
     if (cout === null || cout === undefined) {
-      const st = await Stock.findById(p.stock).select('cmp coutManuel').lean();
       cout = money.mul(st ? coutReference(st).cout : 0, p.quantite);
       estime = true;
     }
     if (p.sourceCout === 'ESTIME') estime = true;
-    lignes.push({ source: 'reparation', designation: [p.snapshot?.typeArticle, p.snapshot?.marque, p.snapshot?.modele].filter(Boolean).join(' '), quantite: p.quantite, coutUnitaire: p.coutUnitaire, coutTotal: cout, sourceCout: p.sourceCout || 'ESTIME' });
+    // ✅ Coûts affichés en TTC (coût d'achat HT × (1 + TVA de l'article))
+    const coutTotalTTC = money.fromM(coutTTCM(cout, st, params));
+    const q = Number(p.quantite) || 0;
+    lignes.push({
+      source: 'reparation', designation: [p.snapshot?.typeArticle, p.snapshot?.marque, p.snapshot?.modele].filter(Boolean).join(' '),
+      quantite: p.quantite,
+      coutUnitaire: q > 0 ? money.round3(coutTotalTTC / q) : coutTotalTTC,
+      coutTotal: coutTotalTTC, coutTotalHT: money.round3(cout), sourceCout: p.sourceCout || 'ESTIME',
+    });
   }
   const coutPieces = money.sum(lignes.map((l) => l.coutTotal));
   const autresCouts = 0; // les dépenses ne sont pas rattachées à un dossier dans l'existant
@@ -45,17 +55,19 @@ const reparation = async (repOrId) => {
     .select('montant statut reparateur sourceType').populate('reparateur', 'firstName lastName').lean();
   const commissions = money.sum(coms.map((c) => c.montant));
   const coutsDirects = money.sum([coutPieces, autresCouts]);
-  const margeAvantCommission = money.sub(caHT, coutsDirects);
+  const margeAvantCommission = money.sub(caTTC, coutsDirects);
 
   return {
     reparation: rep._id,
     numero: rep.numero,
     caTTC, caHT, coutPieces, autresCouts, coutsDirects,
+    coutPiecesHT: money.sum(lignes.map((l) => l.coutTotalHT)), // comptabilité (statistiques en HT)
     margeAvantCommission,
     commissions,
     commissionsEnAttente: money.sum(coms.filter((c) => c.statut === 'calculee').map((c) => c.montant)),
     resultatApresCommission: money.sub(margeAvantCommission, commissions),
-    tauxMarge: caHT > 0 ? Math.round((margeAvantCommission / caHT) * 10000) / 100 : null,
+    tauxMarge: caTTC > 0 ? Math.round((margeAvantCommission / caTTC) * 10000) / 100 : null,
+    ttc: true,
     coutEstime: estime,
     lignes,
     detailCommissions: coms,
