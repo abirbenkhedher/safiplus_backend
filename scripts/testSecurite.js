@@ -215,16 +215,25 @@ async function main() {
     check('Super admin : offre et date de fin enregistrées, changement historisé', r.status === 200 && r.body.data.abonnement.historique.length === 1, r.body);
     let e = await etat();
     check('Fin dans 3 jours : statut « bientot » (bandeau d\'avertissement)', e?.statut === 'bientot' && e.joursRestants >= 3 && e.joursRestants <= 4 && e.offreLibelle === 'Atelier', e);
-    await majAbo({ dateFin: jourRel(-3) });
+    // ✅ Abonnement payant terminé : lecture seule dès le lendemain (pas de délai de grâce par défaut)
+    await majAbo({ dateFin: jourRel(-1) });
     e = await etat();
-    r = await api('POST', '/statuses', { ...o, body: { label: 'Pendant la grâce' } });
-    check('Fin dépassée de 3 jours : période de grâce, tout fonctionne encore', e?.statut === 'grace' && (r.status === 201 || r.status === 200), { e, s: r.status });
-    await majAbo({ dateFin: jourRel(-10) });
-    e = await etat();
-    r = await api('POST', '/statuses', { ...o, body: { label: 'Après la grâce' } });
+    r = await api('POST', '/statuses', { ...o, body: { label: 'Après la fin' } });
     const lecture = await api('GET', '/statuses', o);
-    check('Après la grâce : lecture seule (écriture refusée 402 ABONNEMENT_EXPIRE, consultation OK)',
+    check('Abonnement payant terminé : lecture seule (écriture refusée 402 ABONNEMENT_EXPIRE, consultation OK)',
       e?.statut === 'suspendu' && r.status === 402 && r.body.code === 'ABONNEMENT_EXPIRE' && lecture.status === 200, { e, s: r.status, b: r.body });
+    // ✅ Essai gratuit terminé : tout bloqué (même la consultation), la session reste ouverte (/auth/me)
+    await majAbo({ offre: 'essai', dateFin: jourRel(-1) });
+    e = await etat();
+    const lectureEssai = await api('GET', '/statuses', o);
+    const ecritureEssai = await api('POST', '/statuses', { ...o, body: { label: 'Essai fini' } });
+    check('Essai terminé : statut « essai_termine », consultation ET écriture refusées (402 ESSAI_TERMINE)',
+      e?.statut === 'essai_termine' && lectureEssai.status === 402 && lectureEssai.body.code === 'ESSAI_TERMINE' && ecritureEssai.status === 402,
+      { e, l: lectureEssai.status, b: lectureEssai.body });
+    check('Essai terminé : la session reste ouverte (profil lisible pour afficher « Passer à un abonnement »)', !!e);
+    await majAbo({ offre: 'essai', dateFin: jourRel(5) });
+    check('Essai en cours : tout fonctionne', (await api('GET', '/statuses', o)).status === 200 && (await etat())?.statut === 'bientot');
+    await majAbo({ offre: 'atelier', dateFin: jourRel(-1) });
     r = await api('POST', '/statuses', { token: SA, boutique: A, body: { label: 'Par le super admin' } });
     check('Abonnement expiré : le super admin peut toujours intervenir dans la boutique', r.status === 201 || r.status === 200, r.status);
     r = await majAbo({ offre: 'inconnue' });

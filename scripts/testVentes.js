@@ -114,6 +114,10 @@ async function main() {
     const o = (extra = {}) => ({ token: T, boutique: A, ...extra });
     const year = new Date().getFullYear();
 
+    // ---------- Mode simple (défaut) : boutique neuve, sans BC / BL ----------
+    let mc = await api('GET', '/ventes/parametres', o());
+    check('Mode simple par défaut (boutique sans BC / BL)', mc.status === 200 && mc.body.data.commerce.modeComplet === false, mc.body);
+
     // ---------- Paramètres + stock ----------
     let r = await api('PUT', '/atelier/parametres', o({ body: {
       modeStock: 'detaille', confirmationModeStock: true, prixTTC: true, tauxTVA: 19,
@@ -800,6 +804,47 @@ async function main() {
     await setModules({ atelier: true, commercial: true, achats: true });
     r = await api('GET', '/reparations?limit=1', o());
     check('Modules réactivés : réparations de nouveau accessibles', r.status === 200, r.status);
+
+    // ---------- Mode simple / complet ----------
+    const ParamModel = req('src/models/ParametresAtelier');
+    await runAsSystem(async () => ParamModel.updateOne({ boutique: S.A._id }, { $unset: { 'commerce.modeComplet': 1 } }).exec());
+    mc = await api('GET', '/ventes/parametres', o());
+    check('Mode jamais réglé + BL existants : mode complet automatique', mc.body.data?.commerce?.modeComplet === true, mc.body);
+    const pc = (await api('GET', '/atelier/parametres', o())).body.data;
+    await api('PUT', '/atelier/parametres', o({ body: { commerce: { ...pc.commerce, modeComplet: false } } }));
+    mc = await api('GET', '/ventes/parametres', o());
+    check('Mode simple choisi : respecté même avec des BL', mc.body.data?.commerce?.modeComplet === false, mc.body);
+    await api('PUT', '/atelier/parametres', o({ body: { commerce: { ...pc.commerce, modeComplet: true } } }));
+    mc = await api('GET', '/ventes/parametres', o());
+    check('Mode complet choisi : enregistré', mc.body.data?.commerce?.modeComplet === true, mc.body);
+
+    // ---------- Caisse : grille des produits les plus vendus + « Bien démarrer » ----------
+    const fav = await api('GET', '/ventes/comptoir/favoris', o());
+    check('Grille de la caisse : 12 articles au plus, les plus vendus en tête',
+      fav.status === 200 && Array.isArray(fav.body.data) && fav.body.data.length > 0 && fav.body.data.length <= 12 && fav.body.data[0].vendu === true, fav.body);
+    const favB = await api('GET', '/ventes/comptoir/favoris', o({ boutique: B }));
+    const idsA = new Set((fav.body.data || []).map((a) => String(a._id)));
+    check('Grille de la caisse : propre à la boutique (rien de la boutique A dans B)',
+      favB.status === 200 && (favB.body.data || []).every((a) => !idsA.has(String(a._id))), favB.body);
+    // ---------- Retours : prix remboursé = prix payé, modifiable à la baisse ----------
+    r = await api('POST', '/stock', o({ body: { designation: 'Coque 22', typeArticle: S.ta2._id, usage: 'vente', prixVente: 22, quantite: 6, coutUnitaire: 8 } }));
+    const coque22 = r.body.data;
+    r = await api('POST', '/ventes/comptoir', o({ body: { prixSaisis: 'TTC', lignes: [{ stock: coque22._id, quantite: 4, prixUnitaire: 20 }], paiements: [{ mode: 'CARTE', montant: 80 }] } }));
+    const tkCoque = r.body.data?.ticket;
+    check('Produit à 22 vendu 20 au comptoir (4 × 20 = 80)', r.status === 201 && tkCoque?.netAPayer === 80, r.body);
+    r = await api('POST', '/ventes/retour', o({ body: { nature: 'retour', lignes: [{ stock: coque22._id, quantite: 1 }], remboursement: { mode: 'CARTE' } } }));
+    check('Retour sans prix saisi : rembourse le prix payé (20, pas 22)', r.status === 201 && r.body.total === 20, r.body);
+    r = await api('POST', '/ventes/retour', o({ body: { nature: 'retour', lignes: [{ stock: coque22._id, quantite: 1, prix: 15 }], remboursement: { mode: 'CARTE' } } }));
+    check('Retour avec prix saisi (15) : 15 remboursés', r.status === 201 && r.body.total === 15, r.body);
+    r = await api('POST', '/ventes/retour', o({ body: { nature: 'retour', lignes: [{ stock: coque22._id, quantite: 1, prix: 22 }], remboursement: { mode: 'CARTE' } } }));
+    check('Retour à un prix supérieur au prix payé (22 > 20) : refusé', r.status === 400 && r.body.code === 'PRIX_RETOUR_TROP_ELEVE', r.body);
+    r = await api('POST', `/ventes/${tkCoque._id}/avoir-rapide`, o({ body: { nature: 'retour', lignes: [{ index: 0, quantite: 1, prix: 18 }], remboursement: { mode: 'CARTE' } } }));
+    check('Retour depuis le ticket avec prix saisi (18) : 18 remboursés', r.status === 201 && r.body.total === 18, r.body);
+    r = await api('POST', `/ventes/${tkCoque._id}/avoir-rapide`, o({ body: { nature: 'avoir', lignes: [{ index: 0, quantite: 1, prix: 0 }], remboursement: { mode: 'CARTE' } } }));
+    check('Prix remboursé à 0 : refusé', r.status === 400, r.body);
+
+    const caisseCour = await api('GET', '/caisse/courante', o());
+    check('Caisse courante : indique si une caisse a déjà été fermée', caisseCour.status === 200 && caisseCour.body.dejaFermee === true, caisseCour.body);
   } finally {
     server.kill();
     await mongoose.disconnect();

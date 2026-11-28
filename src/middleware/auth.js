@@ -58,10 +58,12 @@ const buildTenantContext = async (user, req) => {
     return { ok: false, status: 403, message: 'Aucune organisation associée à ce compte.' };
   }
 
-  const org = await Organisation.findById(user.organisation).select('isActive modules abonnement.offre abonnement.dateFin').lean();
+  const org = await Organisation.findById(user.organisation).select('isActive modules abonnement.offre abonnement.dateFin validation.statut').lean();
   if (!org || !org.isActive) {
     return { ok: false, status: 403, message: 'Organisation désactivée. Contactez le support.' };
   }
+  const refus = require('../services/validationInscriptionService').refusAcces(org);
+  if (refus) return { ok: false, status: 403, ...refus };
 
   const query = { organisation: user.organisation, isActive: true };
   if (!user.isOwner) query._id = { $in: user.boutiques || [] };
@@ -225,6 +227,16 @@ const requireAuth = async (req, res, next) => {
         success: false,
         code: 'MODULE_INACTIF',
         message: `Le module « ${LIBELLES_MODULES[mod] || mod} » n'est pas activé pour votre société.`,
+      });
+    }
+
+    // ✅ Essai gratuit terminé : plus rien (ni consultation) tant qu'aucun abonnement n'est pris.
+    //    Seules la session (/api/auth : profil, déconnexion) et la lecture de l'organisation restent ouvertes.
+    if (tenant.ctx.abonnement?.statut === 'essai_termine' && !/^\/api\/auth\//.test(req.originalUrl)) {
+      return res.status(402).json({
+        success: false,
+        code: 'ESSAI_TERMINE',
+        message: `Votre essai gratuit est terminé depuis le ${new Date(tenant.ctx.abonnement.dateFin).toLocaleDateString('fr-FR')}. Choisissez un abonnement pour continuer : vos données sont conservées.`,
       });
     }
 

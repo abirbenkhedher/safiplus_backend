@@ -105,7 +105,7 @@ const populateDepense = (q) => q
   .populate('createdBy', 'username firstName lastName')
   .populate('valideePar', 'username firstName lastName')
   .populate('annuleePar', 'username firstName lastName')
-  .populate('fournisseurRef', 'nom')
+  .populate('fournisseurRef', 'nom telephone adresse matriculeFiscal email') // ✅ impression de la facture d'achat
   .populate('famille', 'nom');
 
 // ============================================================

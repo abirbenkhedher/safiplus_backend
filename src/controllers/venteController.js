@@ -199,8 +199,14 @@ exports.parReparation = async (req, res) => {
 
 // GET /api/ventes/parametres → en-tête + valeurs par défaut (pour les formulaires / impression)
 exports.parametres = async (req, res) => {
-  const p = await getParametres(requireBoutiqueId());
-  res.json({ success: true, data: { prixTTC: p.prixTTC, tauxTVA: p.tauxTVA, tauxTVAAutorises: p.tauxTVAAutorises, commerce: p.commerce, modeStock: p.modeStock } });
+  const boutique = requireBoutiqueId();
+  const p = await getParametres(boutique);
+  const commerce = { ...(p.commerce || {}) };
+  // ✅ Mode simple / complet : jamais réglé → complet seulement si la boutique a déjà des BC ou BL
+  if (typeof commerce.modeComplet !== 'boolean') {
+    commerce.modeComplet = !!(await DocumentVente.exists({ boutique, isDeleted: false, type: { $in: ['BC', 'BL'] } }));
+  }
+  res.json({ success: true, data: { prixTTC: p.prixTTC, tauxTVA: p.tauxTVA, tauxTVAAutorises: p.tauxTVAAutorises, commerce, modeStock: p.modeStock } });
 };
 
 // ============================================================
@@ -222,6 +228,42 @@ exports.articlesComptoir = async (req, res) => {
     .filter((a) => !s || a.code.toLowerCase() === s || `${a.code} ${a.designation} ${a.categorie}`.toLowerCase().includes(s))
     .sort((a, b) => a.designation.localeCompare(b.designation, 'fr'))
     .slice(0, 50);
+  res.json({ success: true, data });
+};
+
+// GET /api/ventes/comptoir/favoris → grille de la caisse : les 12 articles les plus vendus (60 jours),
+//   complétée par les autres articles vendables en stock (boutique neuve : grille déjà utile)
+exports.favorisComptoir = async (req, res) => {
+  const mongoose = require('mongoose');
+  const Stock = require('../models/Stock');
+  const boutique = requireBoutiqueId();
+  const MAX = 12;
+  const depuis = new Date(Date.now() - 60 * 24 * 3600 * 1000);
+  const top = await DocumentVente.aggregate([
+    { $match: { boutique: new mongoose.Types.ObjectId(String(boutique)), type: 'TICKET', statut: 'valide', isDeleted: false, date: { $gte: depuis } } },
+    { $unwind: '$lignes' },
+    { $match: { 'lignes.stock': { $ne: null } } },
+    { $group: { _id: '$lignes.stock', qte: { $sum: '$lignes.quantite' } } },
+    { $sort: { qte: -1 } },
+    { $limit: 40 },
+  ]);
+  const base = { boutique, isActive: { $ne: false }, ...Stock.filtreUsage('vente') };
+  const champs = 'code designation quantite prixIndicatif prixVente unite typeArticle marque modele categorie tauxTVA';
+  const ref = 'typeArticle marque modele categorie';
+  const vendus = top.length ? await Stock.find({ ...base, _id: { $in: top.map((t) => t._id) } }).select(champs).populate(ref, 'nom').lean() : [];
+  const rang = new Map(top.map((t, i) => [String(t._id), i]));
+  vendus.sort((a, b) => rang.get(String(a._id)) - rang.get(String(b._id)));
+  let liste = vendus.slice(0, MAX);
+  if (liste.length < MAX) {
+    const autres = await Stock.find({ ...base, _id: { $nin: liste.map((a) => a._id) }, quantite: { $gt: 0 } })
+      .select(champs).populate(ref, 'nom').sort({ updatedAt: -1 }).limit(MAX - liste.length).lean();
+    liste = liste.concat(autres);
+  }
+  const data = liste.map((a) => ({
+    _id: a._id, code: a.code || '', designation: Stock.nomDe(a) || a.code || 'Article', categorie: a.categorie?.nom || '',
+    quantite: a.quantite, prix: Stock.prixVenteDe(a), unite: a.unite || '', tauxTVA: a.tauxTVA ?? null,
+    vendu: rang.has(String(a._id)),
+  }));
   res.json({ success: true, data });
 };
 

@@ -17,6 +17,7 @@ const write = requirePermission('ventes');
 // Vente comptoir : permission dédiée (caissier) ou ventes
 const comptoir = requireAnyPermission(['comptoir', 'ventes']);
 ventes.get('/comptoir/articles', comptoir, c.articlesComptoir);
+ventes.get('/comptoir/favoris', comptoir, c.favorisComptoir);
 ventes.get('/comptoir/jour', comptoir, c.comptoirJour);
 ventes.post('/comptoir', comptoir, idempotent, c.venteComptoir);
 

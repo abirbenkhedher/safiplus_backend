@@ -487,15 +487,32 @@ const creerAvoir = async (factureId, userId, nature = 'avoir') => {
  *    (remise de ligne + quote-part de la remise globale), exact pour la quantité facturée et
  *    proportionnel si on la réduit.
  */
-const ligneAvoir = (l, quantite, retour) => {
+/** Prix payé TTC par unité sur une ligne vendue (remises de ligne et globale comprises). */
+const prixPayeTTC = (l) => (Number(l.quantite) > 0 ? round3(Number(l.montantTTC || 0) / Number(l.quantite)) : 0);
+
+/**
+ * prixTTC (facultatif) : prix remboursé par unité, TTC, saisi par le vendeur (ex. vendu 20 au lieu de 22).
+ *    Jamais plus que ce que le client a payé ; converti dans la base du document (TTC / HT), sans remise.
+ */
+const ligneAvoir = (l, quantite, retour, prixTTC, prixSaisis = 'TTC') => {
+  const commun = {
+    type: l.type, stock: l.stock, reparation: l.reparation, code: l.code, designation: l.designation,
+    quantite, unite: l.unite, tauxTVA: l.tauxTVA, retourStock: retour && l.type === 'article', coutUnitaire: l.coutUnitaire,
+  };
+  if (prixTTC !== undefined && prixTTC !== null && prixTTC !== '') {
+    const p = Number(prixTTC);
+    if (!(p > 0)) throw new AppError(`« ${l.designation} » : prix remboursé invalide`);
+    const max = prixPayeTTC(l);
+    if (toM(p) > toM(max)) {
+      throw new AppError(`« ${l.designation} » : le prix remboursé (${p.toFixed(3)}) dépasse le prix payé par le client (${max.toFixed(3)} TTC)`, 400, 'PRIX_RETOUR_TROP_ELEVE');
+    }
+    const base = prixSaisis === 'TTC' ? round3(p) : round3(p / (1 + (Number(l.tauxTVA) || 0) / 100));
+    return { ...commun, prixUnitaire: base, remiseType: 'pct', remisePct: 0 };
+  }
   const brut = Math.round(toM(l.prixUnitaire) * Number(l.quantite));
   const final = DocumentVente.netLigneM(l) - toM(l.remiseGlobale || 0);
   const pct = brut > 0 ? Math.min(100, Math.max(0, ((brut - final) / brut) * 100)) : 0;
-  return {
-    type: l.type, stock: l.stock, reparation: l.reparation, code: l.code, designation: l.designation,
-    quantite, unite: l.unite, prixUnitaire: l.prixUnitaire, remiseType: 'pct', remisePct: pct, tauxTVA: l.tauxTVA,
-    retourStock: retour && l.type === 'article', coutUnitaire: l.coutUnitaire,
-  };
+  return { ...commun, prixUnitaire: l.prixUnitaire, remiseType: 'pct', remisePct: pct };
 };
 
 /** Avoir (brouillon en mémoire) sur une facture, pour une sélection { l, quantite }. */
@@ -505,7 +522,7 @@ const construireAvoir = (f, sources, nature, userId) => {
     type: 'AVOIR', nature, boutique: f.boutique, client: f.client, createdBy: userId, prixSaisis: f.prixSaisis,
     factureOrigine: f._id, observation: `${retour ? 'Bon de retour' : 'Avoir'} sur ${f.numero}`,
   });
-  doc.lignes = sources.map((s) => ligneAvoir(s.l, s.quantite, retour));
+  doc.lignes = sources.map((s) => ligneAvoir(s.l, s.quantite, retour, s.prix, f.prixSaisis));
   doc.reparations = retour ? [] : [...new Set(sources.filter((s) => s.l.reparation).map((s) => String(s.l.reparation)))];
   return doc;
 };
@@ -536,7 +553,7 @@ const validerAvoirs = async (docs, remboursement, userId) => {
 
 /**
  * ✅ Avoir / retour rapide depuis une facture (ou un ticket) : lignes choisies, créé et validé.
- * body : { nature: 'retour' | 'avoir', lignes?: [{ index, quantite }] (absent = tout), remboursement?: { mode } }
+ * body : { nature: 'retour' | 'avoir', lignes?: [{ index, quantite, prix? (TTC / unité) }] (absent = tout), remboursement?: { mode } }
  */
 const avoirRapide = async (factureId, body, userId) => {
   const nature = body.nature === 'retour' ? 'retour' : 'avoir';
@@ -552,7 +569,7 @@ const avoirRapide = async (factureId, body, userId) => {
       const quantite = Number(c.quantite);
       if (quantite > l.quantite) throw new AppError(`« ${l.designation} » : ${quantite} > ${l.quantite} facturé(s)`);
       if (l.type === 'article' && !Number.isInteger(quantite)) throw new AppError("La quantité d'un article doit être un nombre entier");
-      return { l, quantite };
+      return { l, quantite, prix: c.prix };
     });
   } else {
     sources = f.lignes.map((l) => ({ l, quantite: l.quantite }));
@@ -568,18 +585,20 @@ const avoirRapide = async (factureId, body, userId) => {
  * ✅ Retour client rapide (comptoir) : articles + quantités ; la vente d'origine est retrouvée
  *    toute seule (ticket / facture validé(e) le plus récent qui contient l'article et dont la
  *    quantité n'est pas déjà retournée), ou imposée par son numéro.
- * body : { client?, numero?, nature: 'retour' | 'avoir', lignes: [{ stock, quantite }], remboursement?: { mode } }
+ * body : { client?, numero?, nature: 'retour' | 'avoir', lignes: [{ stock, quantite, prix? (TTC / unité) }], remboursement?: { mode } }
  */
 const retourRapide = async (body, userId) => {
   const boutique = requireBoutiqueId();
   const nature = body.nature === 'avoir' ? 'avoir' : 'retour';
   const demandes = new Map();
+  const prixDemandes = new Map(); // stock → prix remboursé TTC / unité (facultatif)
   for (const l of Array.isArray(body.lignes) ? body.lignes : []) {
     const q = Number(l.quantite);
     if (!(q > 0)) continue;
     if (!mongoose.isValidObjectId(l.stock)) throw new AppError('Article invalide');
     if (!Number.isInteger(q)) throw new AppError("La quantité d'un article doit être un nombre entier");
     demandes.set(String(l.stock), (demandes.get(String(l.stock)) || 0) + q);
+    if (l.prix !== undefined && l.prix !== null && l.prix !== '') prixDemandes.set(String(l.stock), l.prix);
   }
   if (!demandes.size) throw new AppError('Ajoutez au moins un article retourné');
 
@@ -608,7 +627,7 @@ const retourRapide = async (body, userId) => {
       if (dispo <= 0) continue;
       const pris = Math.min(reste, dispo);
       const e = parVente.get(String(f._id)) || { f, sources: [] };
-      e.sources.push({ l: lignes[0], quantite: pris });
+      e.sources.push({ l: lignes[0], quantite: pris, prix: prixDemandes.get(stockId) });
       parVente.set(String(f._id), e);
       reste -= pris;
     }

@@ -20,10 +20,11 @@ const log = (req, entityType, doc, action, comment) =>
 exports.courante = async (req, res) => {
   const boutique = requireBoutiqueId();
   const s = await caisse.sessionOuverte(boutique);
-  if (s) return res.json({ success: true, data: await caisse.detail(s) });
   const derniere = await SessionCaisse.findOne({ boutique, statut: 'fermee' }).sort({ fermeLe: -1 })
     .select('numero fermeLe fondLaisse ecart').lean();
-  res.json({ success: true, data: null, derniere });
+  // dejaFermee : liste « Bien démarrer » de la caisse (étape « Fermez votre caisse »)
+  if (s) return res.json({ success: true, data: await caisse.detail(s), dejaFermee: !!derniere });
+  res.json({ success: true, data: null, derniere, dejaFermee: !!derniere });
 };
 
 exports.list = async (req, res) => {

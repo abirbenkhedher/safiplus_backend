@@ -64,4 +64,22 @@ const api = rateLimit({
   handler: reponse('Trop de requêtes. Patientez quelques secondes.'),
 });
 
-module.exports = { login: [loginParIP, loginParCompte], refresh, api };
+// ✅ Inscription : 5 comptes par heure et par adresse IP (anti-robots)
+const inscription = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: Number(process.env.INSCRIPTION_LIMITE_HEURE) || 5,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  handler: reponse("Trop d'inscriptions depuis cette adresse. Réessayez dans une heure ou contactez-nous."),
+});
+
+// ✅ Vérification d'identifiant pendant l'inscription : 40 / min par IP
+const verifIdentifiant = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 40,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  handler: reponse('Trop de vérifications. Patientez quelques secondes.'),
+});
+
+module.exports = { login: [loginParIP, loginParCompte], refresh, api, inscription, identifiant: verifIdentifiant };

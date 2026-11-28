@@ -275,21 +275,9 @@ async function restaurerStockPourReparation(reparation, userId, motif) {
 // Liste légère (quelques champs) : l'ancien chargement complet des réparations
 // en cours pesait des dizaines de Mo avec beaucoup de dossiers.
 // ============================================================
-// ✅ Définition UNIQUE d'une réparation « en retard » (cloche ET liste « Réparations en retard ») :
-//    statut contenant « cours » et reçue (ou créée, sans date de réception) depuis plus de N heures.
-const heuresRetard = (v) => Math.min(Math.max(parseInt(v, 10) || 48, 1), 24 * 365);
-const critereRetard = async (heures) => {
-  const limite = new Date(Date.now() - heures * 3600 * 1000);
-  const statuts = await Status.find({ label: /cours/i }).select('_id').lean();
-  if (statuts.length === 0) return null; // aucun statut « en cours » : aucune réparation en retard
-  return {
-    status: { $in: statuts.map((s) => s._id) },
-    $or: [
-      { dateReception: { $lte: limite } },
-      { dateReception: null, createdAt: { $lte: limite } },
-    ],
-  };
-};
+// ✅ Définition UNIQUE d'une réparation « en retard » : services/retardService.js
+//    (partagée avec les notifications push)
+const { heuresRetard, critereRetard } = require('../services/retardService');
 
 exports.getEnRetard = async (req, res) => {
   try {

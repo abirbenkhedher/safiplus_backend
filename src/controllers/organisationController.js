@@ -181,6 +181,8 @@ exports.update = async (req, res) => {
     for (const f of fields) {
       if (req.body[f] !== undefined) org[f] = req.body[f];
     }
+    // ✅ SMS automatiques aux clients (désactivés à l'inscription en ligne)
+    if (typeof req.body.smsActif === 'boolean') org.set('sms.actif', req.body.smsActif);
     // ✅ Abonnement : offre / date de fin / note, chaque changement est historisé
     const ab = req.body.abonnement;
     if (ab && typeof ab === 'object') {
@@ -249,5 +251,48 @@ exports.addOwner = async (req, res) => {
   } catch (error) {
     logger.error('Erreur addOwner:', error);
     res.status(400).json({ success: false, message: error.message });
+  }
+};
+
+// ============================================================
+// ✅ INSCRIPTIONS EN LIGNE : validation par le super admin
+// ============================================================
+const validationInscription = require('../services/validationInscriptionService');
+
+// GET /api/organisations/demandes/compte
+exports.compterDemandes = async (req, res) => {
+  try {
+    const enAttente = await Organisation.countDocuments({ 'validation.statut': 'en_attente' });
+    res.json({ success: true, data: { enAttente } });
+  } catch (error) {
+    logger.error('Erreur compterDemandes:', error);
+    res.status(500).json({ success: false, message: 'Erreur' });
+  }
+};
+
+// POST /api/organisations/:id/valider
+exports.valider = async (req, res) => {
+  try {
+    const r = await validationInscription.validerDemande(req.params.id, req.user.id);
+    if (r.erreur) return res.status(r.status || 400).json({ success: false, message: r.erreur });
+    const message = r.sms.ok
+      ? 'Société validée : essai démarré, le client a été prévenu par SMS.'
+      : `Société validée : essai démarré. SMS au client non envoyé (${r.sms.erreur}) : prévenez-le par téléphone.`;
+    res.json({ success: true, message, data: { _id: r.org._id, validation: r.org.validation, abonnement: r.org.abonnement, smsEnvoye: r.sms.ok, messageClient: r.messageClient } });
+  } catch (error) {
+    logger.error('Erreur validation société:', error);
+    res.status(500).json({ success: false, message: 'Erreur lors de la validation' });
+  }
+};
+
+// POST /api/organisations/:id/refuser  body: { motif }
+exports.refuser = async (req, res) => {
+  try {
+    const r = await validationInscription.refuserDemande(req.params.id, req.user.id, req.body?.motif);
+    if (r.erreur) return res.status(r.status || 400).json({ success: false, message: r.erreur });
+    res.json({ success: true, message: 'Demande refusée. Elle sera supprimée automatiquement dans 30 jours.', data: { _id: r.org._id, validation: r.org.validation } });
+  } catch (error) {
+    logger.error('Erreur refus société:', error);
+    res.status(500).json({ success: false, message: 'Erreur lors du refus' });
   }
 };

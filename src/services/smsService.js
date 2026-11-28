@@ -148,6 +148,17 @@ exports.sendStatusSMS = async (reparation, statusLabel, userId) => {
       return { ...baseError, erreur: msg };
     }
 
+    // ✅ 4 bis. SMS désactivés pour cette société (essai en ligne) : aucun envoi
+    if (reparation?.organisation) {
+      const Organisation = require('../models/Organisation');
+      const org = await Organisation.findById(reparation.organisation).select('sms').lean();
+      if (org?.sms?.actif === false) {
+        const msg = 'SMS non activés pour cette société';
+        logger.info(`⏭️ SMS ignoré pour ${reparation.numero} : ${msg}`);
+        return { ...baseError, erreur: msg };
+      }
+    }
+
     // 5. Construire le message
     const boutiqueName = process.env.BOUTIQUE_NAME || 'safi info +';
     const messageBody = template(
@@ -220,3 +231,29 @@ exports.sendStatusSMS = async (reparation, statusLabel, userId) => {
 
 exports.normalizeStatus = normalizeStatus;
 exports.getTemplate = getTemplate;
+// ============================================================
+// ✅ SMS de la plateforme (alertes au super admin, activation de compte)
+//    Ne dépend d'aucune réparation. Retourne { ok, erreur }.
+// ============================================================
+exports.envoyerSMS = async (telephone, message) => {
+  const phone = formatPhoneNumber(telephone);
+  if (!phone) return { ok: false, erreur: 'Numéro invalide' };
+  if (!process.env.TEXTBEE_API_KEY) return { ok: false, erreur: 'TEXTBEE_API_KEY non configurée' };
+  try {
+    const response = await fetch(TEXTBEE_API_URL, {
+      method: 'POST',
+      headers: { 'x-api-key': process.env.TEXTBEE_API_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ recipients: [phone], message: String(message).slice(0, 600) }),
+    });
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw new Error(data.error || data.message || `HTTP ${response.status}`);
+    }
+    logger.info(`✅ SMS plateforme envoyé à ${phone}`);
+    return { ok: true };
+  } catch (error) {
+    logger.error(`❌ SMS plateforme vers ${phone} : ${error.message}`);
+    return { ok: false, erreur: error.message };
+  }
+};
+exports.formatPhoneNumber = formatPhoneNumber;

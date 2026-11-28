@@ -35,10 +35,13 @@ const remunerationRoutes = require('./src/routes/remunerationRoutes');
 const rapportsRoutes = require('./src/routes/rapportsRoutes');
 const venteRoutes = require('./src/routes/venteRoutes'); // ✅ gestion commerciale
 const caisseRoutes = require('./src/routes/caisseRoutes'); // ✅ caisse + rapport commercial
+const pushRoutes = require('./src/routes/pushRoutes'); // ✅ notifications push (rappel des retards)
 
 const helmet = require('helmet');
 const limites = require('./src/middleware/rateLimit');
 const { demarrerSauvegardeAuto } = require('./src/services/backupService');
+const { demarrerPurgeDemandes } = require('./src/services/validationInscriptionService');
+const { demarrerRappelsRetards } = require('./src/services/pushService');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -113,6 +116,7 @@ app.use('/api/ventes', venteRoutes.ventes);
 app.use('/api/reglements', venteRoutes.reglements);
 app.use('/api/caisse', caisseRoutes.caisse);
 app.use('/api/rapport-commercial', caisseRoutes.rapport);
+app.use('/api/push', pushRoutes);
 
 // Error handler
 app.use(errorHandler);
@@ -135,6 +139,8 @@ const startServer = async () => {
       logger.info(`📊 Environnement: ${process.env.NODE_ENV}`);
     });
     demarrerSauvegardeAuto(); // ✅ sauvegarde quotidienne (BACKUP_AUTO=false pour désactiver)
+    demarrerPurgeDemandes(); // ✅ inscriptions en attente / refusées depuis plus de 30 jours supprimées
+    demarrerRappelsRetards(); // ✅ notifications push des retards (9 h – 18 h, toutes les 30 min)
   } catch (error) {
     logger.error('❌ Erreur lors du démarrage:', error);
     process.exit(1);

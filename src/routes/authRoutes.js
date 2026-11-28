@@ -7,10 +7,16 @@ const {
   getMe 
 } = require('../controllers/authController');
 const { requireAuth } = require('../middleware/auth');
+const inscription = require('../controllers/inscriptionController');
+const limites = require('../middleware/rateLimit');
 
 // Routes publiques
 router.post('/login', login);
 router.post('/refresh', refreshToken);
+// ✅ Inscription en libre-service (essai gratuit)
+router.get('/inscription/config', inscription.config);
+router.post('/inscription', limites.inscription, inscription.inscription);
+router.get('/inscription/identifiant', limites.identifiant, inscription.identifiant);
 
 // Routes protégées
 router.post('/logout', requireAuth, logout);

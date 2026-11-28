@@ -44,6 +44,8 @@ const parametresSchema = new mongoose.Schema({
     caisseObligatoire: { type: Boolean, default: false },
     // ✅ Prix saisis TTC en caisse, devis et factures (indépendant de prixTTC = réparations)
     prixTTC: { type: Boolean, default: true },
+    // ✅ Mode complet : bons de commande et bons de livraison visibles (sinon masqués)
+    modeComplet: { type: Boolean, default: false },
   },
 
   // Historique des changements de mode de stock (§5 : validation explicite)

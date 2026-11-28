@@ -41,6 +41,29 @@ const organisationSchema = new mongoose.Schema({
       note: String,
     }],
   },
+  // ✅ Origine du compte : créé par le super admin ou par inscription en ligne
+  origine: { type: String, enum: ['backoffice', 'inscription'], default: 'backoffice' },
+  // ✅ Inscription en ligne : traces (date, IP, acceptation des CGU)
+  inscription: {
+    date: { type: Date, default: null },
+    ip: { type: String, default: '' },
+    cguAccepteesLe: { type: Date, default: null },
+  },
+  // ✅ Validation des inscriptions en ligne par le super admin.
+  //    'validee' par défaut : les sociétés créées au backoffice (et les existantes) ne sont pas concernées.
+  //    'en_attente' : connexion refusée, kit non installé, essai non démarré.
+  //    'refusee' : connexion refusée ; demande supprimée automatiquement après 30 jours.
+  validation: {
+    statut: { type: String, enum: ['validee', 'en_attente', 'refusee'], default: 'validee', index: true },
+    le: { type: Date, default: null },
+    par: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    motif: { type: String, trim: true, default: '' },
+  },
+  // ✅ SMS automatiques aux clients (passerelle de la plateforme).
+  //    Désactivés pour les essais en ligne : le super admin les active à l'abonnement.
+  sms: {
+    actif: { type: Boolean, default: true },
+  },
   isActive: { type: Boolean, default: true },
 }, { timestamps: true });
 

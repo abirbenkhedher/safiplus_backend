@@ -48,7 +48,7 @@ const signAccessToken = (user) => generateTokens(user).accessToken;
 const MAX_SESSIONS = 10;
 const empreinte = (token) => crypto.createHash('sha256').update(String(token)).digest('hex');
 
-const ouvrirSession = async (userId, refreshToken, req) => {
+const ouvrirSession = async (userId, refreshToken, req, max = MAX_SESSIONS) => {
   await User.updateOne({ _id: userId }, {
     $unset: { refreshToken: 1 },
     $push: {
@@ -58,10 +58,32 @@ const ouvrirSession = async (userId, refreshToken, req) => {
           appareil: String(req.get('user-agent') || '').slice(0, 200), ip: String(req.ip || ''),
         }],
         $sort: { lastUsed: 1 },
-        $slice: -MAX_SESSIONS, // garde les 10 plus récentes
+        $slice: -max, // garde les plus récentes (10 par défaut)
       },
     },
   });
+};
+
+/**
+ * Ouvre une session pour un utilisateur déjà authentifié (inscription).
+ * Retourne { user, accessToken, refreshToken } : même format que /auth/login.
+ */
+const connecter = async (user, req) => {
+  const now = new Date();
+  await User.updateOne({ _id: user._id }, { $set: { lastLogin: now, lastActivity: now } });
+  const { accessToken, refreshToken } = generateTokens(user);
+  await ouvrirSession(user._id, refreshToken, req);
+
+  const userData = typeof user.toObject === 'function' ? user.toObject() : { ...user };
+  delete userData.password;
+  delete userData.refreshToken;
+  delete userData.sessions;
+  Object.assign(userData, { lastLogin: now, lastActivity: now });
+  if (!userData.permissions || !Array.isArray(userData.permissions)) {
+    userData.permissions = User.DEFAULT_PERMISSIONS[userData.role] || [];
+  }
+  await attachTenantInfo(user, userData);
+  return { user: userData, accessToken, refreshToken };
 };
 
 // Login
@@ -123,6 +145,9 @@ const login = async (req, res) => {
           message: 'Organisation désactivée. Contactez le support.',
         });
       }
+      // ✅ Inscription en ligne pas encore validée (ou refusée) par le super admin
+      const refus = require('../services/validationInscriptionService').refusAcces(org);
+      if (refus) return res.status(403).json({ success: false, ...refus });
       const boutiques = await getUserBoutiques(user);
       if (boutiques.length === 0) {
         return res.status(403).json({
@@ -245,4 +270,4 @@ const getMe = async (req, res) => {
   }
 };
 
-module.exports = { login, refreshToken, logout, getMe };
+module.exports = { login, refreshToken, logout, getMe, connecter };
