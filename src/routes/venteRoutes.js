@@ -18,6 +18,7 @@ const write = requirePermission('ventes');
 const comptoir = requireAnyPermission(['comptoir', 'ventes']);
 ventes.get('/comptoir/articles', comptoir, c.articlesComptoir);
 ventes.get('/comptoir/favoris', comptoir, c.favorisComptoir);
+ventes.put('/comptoir/grille', write, c.grilleComptoir);
 ventes.get('/comptoir/jour', comptoir, c.comptoirJour);
 ventes.post('/comptoir', comptoir, idempotent, c.venteComptoir);
 

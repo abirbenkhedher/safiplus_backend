@@ -377,6 +377,22 @@ async function main() {
     check('Ticket : stock −2, coût figé 40', (await qte()).quantite === stock0 - 2 && tk1.ticket.lignes[0].coutUnitaire === 40, tk1?.ticket?.lignes);
     const rep2 = await api('POST', '/ventes/comptoir', c({ key: 'tk-1', body: { lignes: [{ stock: coque, quantite: 2 }], paiements: [{ mode: 'ESPECES', montant: 250 }] } }));
     check('Double clic (même clé) : pas de second ticket', rep2.headers.get('idempotent-replay') === 'true' && (await qte()).quantite === stock0 - 2, rep2.status);
+
+    // ---------- Grille du comptoir personnalisée ----------
+    r = await api('GET', '/ventes/comptoir/favoris', c());
+    check('Grille : automatique par défaut (coque vendue en tête)', r.body.perso === false && String(r.body.data?.[0]?._id) === String(coque), r.body);
+    r = await api('PUT', '/ventes/comptoir/grille', c({ body: { articles: [coque] } }));
+    check('Grille : caissier (comptoir seul) ne peut pas la modifier', r.status === 403, r.status);
+    r = await api('PUT', '/ventes/comptoir/grille', o({ body: { articles: ['pas-un-id'] } }));
+    check('Grille : identifiant invalide refusé', r.status === 400, r.body);
+    const etranger = new mongoose.Types.ObjectId();
+    r = await api('PUT', '/ventes/comptoir/grille', o({ body: { articles: [etranger, coque, coque] } }));
+    check('Grille : article inconnu ignoré, doublon retiré', r.status === 200 && r.body.data?.articles?.length === 1 && r.body.data.articles[0] === String(coque), r.body);
+    r = await api('GET', '/ventes/comptoir/favoris', c());
+    check('Grille : seuls les produits choisis sont affichés', r.body.perso === true && r.body.data?.length === 1 && String(r.body.data[0]._id) === String(coque), r.body);
+    r = await api('PUT', '/ventes/comptoir/grille', o({ body: { articles: [] } }));
+    r = await api('GET', '/ventes/comptoir/favoris', c());
+    check('Grille : retour à l\'automatique', r.body.perso === false && (r.body.data || []).length >= 1, r.body);
     r = await api('POST', '/ventes/comptoir', c({ body: { lignes: [{ stock: coque, quantite: 1 }], paiements: [{ mode: 'ESPECES', montant: 50 }] } }));
     check('Sans client : paiement incomplet refusé, stock inchangé', r.status === 400 && (await qte()).quantite === stock0 - 2, r.body);
     r = await api('POST', '/ventes/comptoir', c({ body: { lignes: [{ stock: coque, quantite: 1 }], paiements: [{ mode: 'CARTE', montant: 150 }] } }));

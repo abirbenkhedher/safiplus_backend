@@ -250,11 +250,22 @@ exports.favorisComptoir = async (req, res) => {
   const base = { boutique, isActive: { $ne: false }, ...Stock.filtreUsage('vente') };
   const champs = 'code designation quantite prixIndicatif prixVente unite typeArticle marque modele categorie tauxTVA';
   const ref = 'typeArticle marque modele categorie';
-  const vendus = top.length ? await Stock.find({ ...base, _id: { $in: top.map((t) => t._id) } }).select(champs).populate(ref, 'nom').lean() : [];
   const rang = new Map(top.map((t, i) => [String(t._id), i]));
-  vendus.sort((a, b) => rang.get(String(a._id)) - rang.get(String(b._id)));
-  let liste = vendus.slice(0, MAX);
-  if (liste.length < MAX) {
+
+  // ✅ Grille choisie par la boutique : ses articles, dans son ordre (même sans stock : on voit « Stock 0 »)
+  const { grilleComptoir = [] } = await getParametres(boutique);
+  const perso = grilleComptoir.length > 0;
+  let liste;
+  if (perso) {
+    const choisis = await Stock.find({ ...base, _id: { $in: grilleComptoir } }).select(champs).populate(ref, 'nom').lean();
+    const ordre = new Map(grilleComptoir.map((id, i) => [String(id), i]));
+    liste = choisis.sort((a, b) => ordre.get(String(a._id)) - ordre.get(String(b._id)));
+  } else {
+    const vendus = top.length ? await Stock.find({ ...base, _id: { $in: top.map((t) => t._id) } }).select(champs).populate(ref, 'nom').lean() : [];
+    vendus.sort((a, b) => rang.get(String(a._id)) - rang.get(String(b._id)));
+    liste = vendus.slice(0, MAX);
+  }
+  if (!perso && liste.length < MAX) {
     const autres = await Stock.find({ ...base, _id: { $nin: liste.map((a) => a._id) }, quantite: { $gt: 0 } })
       .select(champs).populate(ref, 'nom').sort({ updatedAt: -1 }).limit(MAX - liste.length).lean();
     liste = liste.concat(autres);
@@ -264,7 +275,34 @@ exports.favorisComptoir = async (req, res) => {
     quantite: a.quantite, prix: Stock.prixVenteDe(a), unite: a.unite || '', tauxTVA: a.tauxTVA ?? null,
     vendu: rang.has(String(a._id)),
   }));
-  res.json({ success: true, data });
+  res.json({ success: true, data, perso });
+};
+
+// PUT /api/ventes/comptoir/grille  { articles: [stockId…] } → grille personnalisée (ordre conservé) ; [] = automatique
+exports.grilleComptoir = async (req, res) => {
+  const Stock = require('../models/Stock');
+  const ParametresAtelier = require('../models/ParametresAtelier');
+  const boutique = requireBoutiqueId();
+  const MAX_GRILLE = 60;
+  const brut = Array.isArray(req.body?.articles) ? req.body.articles : [];
+  const ids = [...new Set(brut.map(String))];
+  if (ids.length > MAX_GRILLE) throw new AppError(`${MAX_GRILLE} produits au maximum sur la grille`, 400);
+  if (ids.some((id) => !mongoose.isValidObjectId(id))) throw new AppError('Article invalide', 400);
+  // Seuls les articles vendables de la boutique sont gardés (ordre demandé conservé)
+  const valides = new Set((await Stock.find({ boutique, isActive: { $ne: false }, ...Stock.filtreUsage('vente'), _id: { $in: ids } })
+    .select('_id').lean()).map((a) => String(a._id)));
+  const grille = ids.filter((id) => valides.has(id));
+
+  let doc = await ParametresAtelier.findOne({ boutique });
+  if (!doc) doc = new ParametresAtelier({ boutique });
+  doc.grilleComptoir = grille;
+  doc.updatedBy = req.user._id;
+  await doc.save();
+  await logAction({
+    entityType: 'ParametresAtelier', entityId: doc._id, action: 'UPDATE', userId: req.user._id, req,
+    changes: { grilleComptoir: grille.length ? `${grille.length} produit(s) choisis` : 'automatique' },
+  });
+  res.json({ success: true, message: grille.length ? 'Grille de la caisse enregistrée' : 'Grille automatique rétablie', data: { articles: grille } });
 };
 
 // POST /api/ventes/comptoir  { client?, lignes, paiements: [{ mode, montant, reference }] }

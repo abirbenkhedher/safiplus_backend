@@ -48,6 +48,9 @@ const parametresSchema = new mongoose.Schema({
     modeComplet: { type: Boolean, default: false },
   },
 
+  // ✅ Grille de la vente comptoir choisie par la boutique (ordre = affichage). Vide = automatique (plus vendus)
+  grilleComptoir: [{ type: mongoose.Schema.Types.ObjectId, ref: "Stock" }],
+
   // Historique des changements de mode de stock (§5 : validation explicite)
   historiqueModeStock: [{
     ancien: String,
