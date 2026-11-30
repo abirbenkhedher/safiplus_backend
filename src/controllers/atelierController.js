@@ -5,6 +5,8 @@ const Fournisseur = require('../models/Fournisseur');
 const { logAction } = require('../services/historyService');
 const { getParametres, requireBoutiqueId } = require('../services/atelierService');
 const { AppError } = require('../utils/appError');
+const User = require('../models/User');
+const { userScopeFilter } = require('../services/tenantService');
 
 // ============================================================
 // ✅ PARAMÈTRES DE LA BOUTIQUE
@@ -13,6 +15,7 @@ const EDITABLE = [
   'methodeValorisation',
   'prixTTC', 'tauxTVA', 'tauxTVAAutorises', 'remisesDeduites', 'commissionSurSAV', 'periodicitePaie',
   'commerce', // ✅ en-tête des documents de vente
+  'rappelRetard', // ✅ rappel des réparations en retard (employés, délai)
 ];
 
 exports.getParametres = async (req, res) => {
@@ -28,6 +31,25 @@ exports.getParametres = async (req, res) => {
   });
 };
 
+/** Rappel des retards : délai ≥ 5 min ; employés limités à ceux que l'utilisateur peut voir. */
+const normaliserRappel = async (r, req) => {
+  if (!r || typeof r !== 'object') throw new AppError('Réglage du rappel des retards invalide');
+  const intervalle = Number(r.intervalleMinutes ?? 5);
+  if (!Number.isInteger(intervalle) || intervalle < 5 || intervalle > 1440) {
+    throw new AppError('Délai du rappel des retards : un nombre entier de minutes, au minimum 5 (maximum 1440)');
+  }
+  const ids = [...new Set((Array.isArray(r.utilisateurs) ? r.utilisateurs : []).map((u) => String(u?._id || u)))]
+    .filter((id) => mongoose.isValidObjectId(id));
+  const visibles = ids.length
+    ? await User.find({ _id: { $in: ids }, ...userScopeFilter(req) }).select('_id').lean()
+    : [];
+  const tous = r.tous !== false;
+  if (!tous && r.actif !== false && visibles.length === 0) {
+    throw new AppError('Rappel des retards : choisissez au moins un employé (ou « Tous les commerciaux et réparateurs »)');
+  }
+  return { actif: r.actif !== false, intervalleMinutes: intervalle, tous, utilisateurs: visibles.map((u) => u._id) };
+};
+
 /** Applique les paramètres reçus à UNE boutique (dans le contexte tenant courant). */
 const appliquerParametres = async (boutique, body, req) => {
   let doc = await ParametresAtelier.findOne({ boutique });
@@ -40,6 +62,7 @@ const appliquerParametres = async (boutique, body, req) => {
     if (!l.length || l.some((t) => !(t >= 0 && t <= 100))) throw new AppError('Taux de TVA autorisés invalides (ex. : 7, 19)');
     body = { ...body, tauxTVAAutorises: l };
   }
+  if (body.rappelRetard !== undefined) body = { ...body, rappelRetard: await normaliserRappel(body.rappelRetard, req) };
   for (const k of EDITABLE) if (body[k] !== undefined) doc[k] = body[k];
 
   // §5 : changement de mode de stock = validation explicite + historique

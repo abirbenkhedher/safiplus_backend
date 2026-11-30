@@ -4,7 +4,8 @@ const { runAsSystem } = require('../config/tenantContext');
 const PushSubscription = require('../models/PushSubscription');
 const User = require('../models/User');
 const Reparation = require('../models/Reparation');
-const { critereRetard } = require('./retardService');
+const Boutique = require('../models/Boutique');
+const { critereRetard, rappelPour, sansObservationApresRetard } = require('./retardService');
 
 // ============================================================
 // ✅ NOTIFICATIONS PUSH — rappel des réparations en retard
@@ -20,7 +21,6 @@ const { critereRetard } = require('./retardService');
 //   PUSH_RETARD_INTERVALLE=30    minutes entre deux rappels
 //   PUSH_FUSEAU=Africa/Tunis
 // ============================================================
-const ROLES_CONCERNES = ['COMMERCIAL', 'REPARATEUR'];
 
 const nombre = (v, def) => (Number.isFinite(Number(v)) && v !== '' && v != null ? Number(v) : def);
 const reglages = () => ({
@@ -81,18 +81,18 @@ const envoyer = async (sub, payload) => {
   }
 };
 
-/** Nombre de réparations en retard par boutique (toutes sociétés). */
+/** Nombre de réparations en retard SANS observation par boutique (toutes sociétés). */
 const retardsParBoutique = async () => {
   const critere = await critereRetard();
   if (!critere) return new Map();
   const groupes = await Reparation.aggregate([
-    { $match: { isDeleted: false, ...critere } },
+    { $match: { isDeleted: false, ...critere, ...sansObservationApresRetard() } },
     { $group: { _id: '$boutique', n: { $sum: 1 } } },
   ]);
   return new Map(groupes.map((g) => [String(g._id), g.n]));
 };
 
-/** Un tour de rappel : chaque abonné (commercial / réparateur) ayant des retards reçoit une notification. */
+/** Un tour de rappel : chaque abonné désigné dans Paramètres → Atelier (rappel des retards) et ayant des retards reçoit une notification. */
 const rappelRetards = ({ forcer = false } = {}) => runAsSystem(async () => {
   if (!pushActif()) return { envoyees: 0, raison: 'désactivé' };
   if (!forcer && !dansPlage()) return { envoyees: 0, raison: 'hors plage' };
@@ -103,15 +103,20 @@ const rappelRetards = ({ forcer = false } = {}) => runAsSystem(async () => {
   const users = await User.find({
     _id: { $in: [...new Set(subs.map((s) => String(s.user)))] },
     isActive: { $ne: false },
-    role: { $in: ROLES_CONCERNES },
-  }).select('role boutiques').lean();
+    role: { $ne: 'SUPER_ADMIN' },
+  }).select('role boutiques isOwner organisation').lean();
   if (users.length === 0) return { envoyees: 0 };
 
   const parBoutique = await retardsParBoutique();
-  const retardsDe = new Map(users.map((u) => [
-    String(u._id),
-    (u.boutiques || []).reduce((t, b) => t + (parBoutique.get(String(b)) || 0), 0),
-  ]));
+  // Réglage de chaque boutique (Paramètres → Atelier) : employés choisis
+  const retardsDe = new Map();
+  for (const u of users) {
+    const boutiques = u.isOwner
+      ? (await Boutique.find({ organisation: u.organisation, isActive: true }).select('_id').lean()).map((b) => b._id)
+      : (u.boutiques || []);
+    const { boutiques: concernees } = await rappelPour(u, boutiques);
+    retardsDe.set(String(u._id), concernees.reduce((t, b) => t + (parBoutique.get(String(b)) || 0), 0));
+  }
 
   let envoyees = 0;
   for (const sub of subs) {

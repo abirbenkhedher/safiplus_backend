@@ -48,6 +48,15 @@ const parametresSchema = new mongoose.Schema({
     modeComplet: { type: Boolean, default: false },
   },
 
+  // ✅ Rappel des réparations en retard (popup sonore + notifications push)
+  //    tous = tous les commerciaux et réparateurs ; sinon uniquement les employés choisis
+  rappelRetard: {
+    actif: { type: Boolean, default: true },
+    intervalleMinutes: { type: Number, default: 5, min: 5, max: 1440 },
+    tous: { type: Boolean, default: true },
+    utilisateurs: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
+  },
+
   // ✅ Grille de la vente comptoir choisie par la boutique (ordre = affichage). Vide = automatique (plus vendus)
   grilleComptoir: [{ type: mongoose.Schema.Types.ObjectId, ref: "Stock" }],
 

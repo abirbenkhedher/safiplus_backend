@@ -28,6 +28,14 @@ router.get(
   reparationController.getAll
 );
 
+// ✅ Rappel des retards : l'utilisateur connecté le reçoit-il, et à quel rythme ? (avant /:id)
+router.get(
+  '/rappel-config',
+  requireAuth,
+  requirePermission('reparations'),
+  reparationController.getRappelConfig
+);
+
 // ✅ Alerte retards (header) : liste légère, filtrée par le serveur (avant /:id)
 router.get(
   '/en-retard',

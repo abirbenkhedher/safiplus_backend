@@ -21,6 +21,7 @@ const DEFAULTS = {
     email: '', rib: '', piedPage: '', timbreFiscal: 1, validiteDevisJours: 15, delaiPaiementJours: 0,
     caisseObligatoire: false, prixTTC: true, modeComplet: false,
   },
+  rappelRetard: { actif: true, intervalleMinutes: 5, tous: true, utilisateurs: [] },
 };
 
 /** Boutique active de la requête (obligatoire pour les écritures). */

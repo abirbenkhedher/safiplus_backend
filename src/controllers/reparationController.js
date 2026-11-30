@@ -277,7 +277,21 @@ async function restaurerStockPourReparation(reparation, userId, motif) {
 // ============================================================
 // ✅ Définition UNIQUE d'une réparation « en retard » : services/retardService.js
 //    (partagée avec les notifications push)
-const { heuresRetard, critereRetard } = require('../services/retardService');
+const { heuresRetard, critereRetard, rappelPour, sansObservationApresRetard } = require('../services/retardService');
+
+// ✅ GET /reparations/rappel-config — réglage du rappel des retards pour l'utilisateur connecté
+//    (Paramètres → Atelier : employés choisis et délai, par boutique)
+exports.getRappelConfig = async (req, res) => {
+  const { getTenant } = require('../config/tenantContext');
+  try {
+    const boutiques = getTenant()?.boutiques || [];
+    const r = await rappelPour(req.user, boutiques);
+    res.json({ success: true, data: { concerne: r.concerne, intervalleMinutes: r.intervalleMinutes } });
+  } catch (error) {
+    logger.error('Erreur getRappelConfig:', error);
+    res.status(500).json({ success: false, message: 'Erreur lors de la lecture du rappel des retards' });
+  }
+};
 
 exports.getEnRetard = async (req, res) => {
   try {
@@ -285,7 +299,11 @@ exports.getEnRetard = async (req, res) => {
     const critere = await critereRetard(heures);
     if (!critere) return res.json({ success: true, data: [], total: 0, heures });
 
-    const query = { isDeleted: false, ...critere };
+    // ✅ sansObservation=1 (popup de rappel) : sans les retards déjà justifiés par une observation
+    const query = {
+      isDeleted: false, ...critere,
+      ...(String(req.query.sansObservation) === '1' ? sansObservationApresRetard(heures) : {}),
+    };
     const [data, total] = await Promise.all([
       Reparation.find(query)
         .select('numero client marque modele status dateReception createdAt')
@@ -954,9 +972,15 @@ exports.update = async (req, res) => {
     reparation.observation = observation !== undefined ? observation : reparation.observation;
 
     if (observations !== undefined) {
-      reparation.observations = observations.filter(
-        (o) => o.text && o.text.trim() !== ''
-      );
+      // ✅ Date fixée par le SERVEUR : une observation déjà enregistrée garde sa date,
+      //    une nouvelle (ou modifiée) prend la date d'aujourd'hui (sert au rappel des retards)
+      const anciennes = new Map((reparation.observations || []).map((o) => [String(o.text || '').trim(), o.date]));
+      reparation.observations = observations
+        .filter((o) => o.text && o.text.trim() !== '')
+        .map((o) => {
+          const t = o.text.trim();
+          return { text: o.text, date: anciennes.has(t) ? anciennes.get(t) : new Date() };
+        });
     }
 
     reparation.diagnostic = diagnostic !== undefined ? diagnostic : reparation.diagnostic;
