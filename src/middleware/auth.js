@@ -243,7 +243,7 @@ const requireAuth = async (req, res, next) => {
     // ✅ Abonnement expiré (après la période de grâce) : lecture seule.
     //    Consultation, exports et déconnexion restent possibles ; le super admin n'est jamais bloqué.
     if (tenant.ctx.abonnement?.statut === 'suspendu' && !LECTURE.has(req.method)
-      && !/^\/api\/(auth|export)\//.test(req.originalUrl)) {
+      && !/^\/api\/(auth|export|assistant)\//.test(req.originalUrl)) {
       return res.status(402).json({
         success: false,
         code: 'ABONNEMENT_EXPIRE',

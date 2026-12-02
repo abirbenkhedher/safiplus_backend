@@ -18,6 +18,7 @@
     "test:ventes": "node scripts/testVentes.js",
     "test:securite": "node scripts/testSecurite.js",
     "test:inscription": "node scripts/testTout.js inscription",
+    "test:assistant": "node scripts/testTout.js assistant",
     "fixture:calculs": "node scripts/fixtureCalculs.js",
     "backup": "node scripts/backup.js",
     "restore": "node scripts/restore.js"

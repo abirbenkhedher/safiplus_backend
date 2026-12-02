@@ -36,6 +36,7 @@ const rapportsRoutes = require('./src/routes/rapportsRoutes');
 const venteRoutes = require('./src/routes/venteRoutes'); // ✅ gestion commerciale
 const caisseRoutes = require('./src/routes/caisseRoutes'); // ✅ caisse + rapport commercial
 const pushRoutes = require('./src/routes/pushRoutes'); // ✅ notifications push (rappel des retards)
+const assistantRoutes = require('./src/routes/assistantRoutes'); // ✅ assistant IA (aide)
 
 const helmet = require('helmet');
 const limites = require('./src/middleware/rateLimit');
@@ -117,6 +118,7 @@ app.use('/api/reglements', venteRoutes.reglements);
 app.use('/api/caisse', caisseRoutes.caisse);
 app.use('/api/rapport-commercial', caisseRoutes.rapport);
 app.use('/api/push', pushRoutes);
+app.use('/api/assistant', assistantRoutes);
 
 // Error handler
 app.use(errorHandler);

@@ -1,0 +1,229 @@
+// ============================================================
+// ✅ Assistant IA — base de connaissances de l'application
+// ------------------------------------------------------------
+// C'est le « cerveau » de l'assistant : il ne répond qu'à partir d'ici.
+// À METTRE À JOUR quand une page, un bouton ou un parcours change
+// (sinon l'assistant donne d'anciennes réponses).
+//
+//  PAGES  : pages où l'assistant peut envoyer l'utilisateur (bouton « Aller à »).
+//           module : module souscrit requis ; perms : au moins une permission (vide = tous) ;
+//           owner : propriétaire seulement.
+//  VIDEOS : identifiants de utils/tutoriels.js (frontend) — mêmes `id`.
+//  FICHES : « comment faire », en français simple, avec les vrais noms des boutons.
+//           module : 'atelier' | 'commercial' | 'achats' (absent = commun).
+// ============================================================
+
+const PAGES = [
+  // --- Commun ---
+  { path: '/clients', nom: 'Clients', perms: ['clients'] },
+  { path: '/clients?nouveau=1', nom: 'Nouveau client', perms: ['clients'] },
+  { path: '/stock', nom: 'Produits / Pièces & stock', perms: ['stock', 'stock:read'] },
+  { path: '/stock?nouveau=1', nom: 'Nouveau produit', perms: ['stock'] },
+  { path: '/stock?onglet=operations', nom: 'Transferts / inventaire', perms: ['stock'] },
+  { path: '/depenses', nom: 'Dépenses', perms: ['depenses'] },
+  { path: '/fin-de-journee', nom: 'Fin de journée', perms: ['caisse', 'clotures', 'clotures_rouvrir'] },
+  { path: '/fin-de-journee?onglet=clotures', nom: 'Clôtures', perms: ['clotures', 'clotures_rouvrir'] },
+  { path: '/statistiques', nom: 'Statistiques', perms: ['statistiques', 'rapports', 'rapport_commercial'] },
+  { path: '/catalogue', nom: 'Catalogue', perms: ['familles', 'categories', 'objets', 'marques', 'modeles'] },
+  { path: '/zones', nom: 'Zones', perms: ['zones', 'clients'] },
+  { path: '/users', nom: 'Utilisateurs', perms: ['users'] },
+  { path: '/boutiques', nom: 'Mes boutiques', owner: true },
+  { path: '/parametres-atelier', nom: 'Paramètres', perms: ['parametres_atelier'] },
+  { path: '/aide', nom: 'Aide & vidéos' },
+  // --- Ventes (module commercial) ---
+  { path: '/commerce', nom: 'Tableau de bord Vente', module: 'commercial', perms: ['rapport_commercial', 'rapports', 'ventes', 'ventes:read'] },
+  { path: '/comptoir', nom: 'Vente comptoir', module: 'commercial', perms: ['comptoir', 'ventes'] },
+  { path: '/ventes', nom: 'Factures & devis', module: 'commercial', perms: ['ventes', 'ventes:read'] },
+  { path: '/ventes?nouveau=FACTURE', nom: 'Nouvelle facture', module: 'commercial', perms: ['ventes'] },
+  { path: '/ventes?nouveau=DEVIS', nom: 'Nouveau devis', module: 'commercial', perms: ['ventes'] },
+  { path: '/reglements', nom: 'Paiements & créances', module: 'commercial', perms: ['reglements', 'ventes', 'ventes:read'] },
+  { path: '/fin-de-journee?onglet=caisse', nom: 'Caisse', module: 'commercial', perms: ['caisse', 'clotures_rouvrir'] },
+  { path: '/statistiques?onglet=ventes', nom: 'Statistiques des ventes', module: 'commercial', perms: ['rapport_commercial', 'rapports'] },
+  // --- Atelier ---
+  { path: '#nouvelle-reparation', nom: 'Nouvelle réparation', module: 'atelier', perms: ['reparations'] },
+  { path: '/dashboard', nom: 'Accueil atelier', module: 'atelier', perms: ['dashboard'] },
+  { path: '/reparations', nom: 'Réparations', module: 'atelier', perms: ['reparations'] },
+  { path: '/pannes', nom: 'Pannes', module: 'atelier', perms: ['pannes', 'pannes:read'] },
+  { path: '/statuses', nom: 'Statuts', module: 'atelier', perms: ['statuses'] },
+  { path: '/remuneration', nom: 'Rémunérations', module: 'atelier', perms: ['remuneration', 'remuneration_autrui', 'remuneration_regles', 'commissions_valider', 'paiements_reparateurs'] },
+  { path: '/ma-remuneration', nom: 'Ma rémunération', module: 'atelier' },
+  { path: '/mon-tableau-de-bord', nom: 'Mon tableau de bord', module: 'atelier', perms: ['mon_dashboard'] },
+  { path: '/statistiques?onglet=atelier', nom: 'Statistiques atelier', module: 'atelier', perms: ['statistiques', 'rapports'] },
+  // --- Achats ---
+  { path: '/achats', nom: 'Achats & fournisseurs', module: 'achats', perms: ['achats', 'depenses', 'fournisseurs'] },
+  { path: '/achats?onglet=fournisseurs', nom: 'Fournisseurs', module: 'achats', perms: ['fournisseurs', 'achats'] },
+];
+
+const VIDEOS = [
+  { id: 'presentation-vente', titre: "L'espace Vente (présentation complète)", module: 'commercial' },
+  { id: 'presentation-atelier', titre: "L'espace Atelier (présentation complète)", module: 'atelier' },
+  { id: 'vente-comptant', titre: 'Vente payée comptant', module: 'commercial' },
+  { id: 'vente-credit', titre: 'Vente à crédit', module: 'commercial' },
+  { id: 'vente-acompte', titre: 'Vente avec acompte', module: 'commercial' },
+  { id: 'retour-produit', titre: 'Retour de produit', module: 'commercial' },
+  { id: 'ajout-produit', titre: 'Ajouter un produit de vente', module: 'commercial' },
+  { id: 'entree-stock', titre: 'Entrée en stock' },
+  { id: 'facture-achat', titre: "Facture d'achat" },
+  { id: 'page-comptoir', titre: 'La page Vente comptoir', module: 'commercial' },
+  { id: 'page-ventes', titre: 'La page Factures & devis', module: 'commercial' },
+  { id: 'page-clients', titre: 'La page Clients' },
+  { id: 'page-produits', titre: 'La page Produits', module: 'commercial' },
+  { id: 'page-tableau-de-bord', titre: 'Le tableau de bord Vente', module: 'commercial' },
+];
+
+const FICHES = [
+  // ---------------- Se repérer ----------------
+  { titre: "Se repérer dans l'écran", texte: `
+- Menu à gauche (sur téléphone : bouton ☰ en haut à gauche).
+- En haut du menu : la bascule Atelier / Commerce (visible si la société a les deux), puis le gros bouton d'action : « Vente comptoir » dans l'espace Commerce, « Nouvelle réparation » dans l'espace Atelier.
+- Champ « Rechercher une page… » dans le menu (raccourci Ctrl K) : on tape le nom d'une page et Entrée.
+- En haut : bouton « + Nouveau » pour créer n'importe quoi depuis n'importe quel écran (Vente comptoir, Facture, Devis, Réparation, Client, Produit).
+- En haut : le choix de la boutique, les alertes (réparations en retard, stock bas), les messages d'équipe, le thème clair/sombre, le compte (profil, déconnexion), et le bouton ▶ « Vidéos d'aide » (point de couleur = vidéos pour la page affichée).
+- Espace Commerce : le menu montre Factures & devis, Clients, Produits ; toutes les autres pages sont dans la section « Plus » (à déplier).
+- Espace Atelier : menu en sections (Stock & achats, Argent, Analyses, Configuration).` },
+  { titre: 'Toutes les boutiques / vue globale', texte: `
+Si « Toutes les boutiques » est choisi en haut, c'est une vue de consultation : on ne peut rien créer. Pour vendre, créer une réparation ou un produit, choisir d'abord une boutique dans le sélecteur de boutique en haut.` },
+  { titre: "Page non visible / accès refusé", texte: `
+Chaque employé voit seulement les pages autorisées par l'administrateur (Configuration → Utilisateurs → modifier l'employé → cocher les droits). Si une page manque, demander à l'administrateur. Un module non souscrit par la société (Atelier, Ventes, Achats) n'apparaît pas du tout.` },
+
+  // ---------------- Produits & stock ----------------
+  { titre: 'Ajouter un produit', texte: `
+1. Menu « Produits » (espace Commerce) ou « Pièces & stock » (espace Atelier). Ou bouton « + Nouveau » en haut → « Produit ».
+2. Bouton « Nouveau produit » (ou « Nouvelle ligne » dans l'espace Atelier).
+3. Remplir : Désignation (le nom sur le ticket et la facture, obligatoire), Type (obligatoire, ex. Coque, Chargeur), Code / code-barres (facultatif, on peut le scanner), Prix d'achat, Prix de vente TTC (obligatoire), Quantité initiale, Seuil d'alerte.
+4. Enregistrer.
+Astuce : au comptoir, si la recherche ne trouve rien, le bouton « Créer ce produit » permet de le créer sur place.
+Le classement (type, famille…) d'un produit qui a déjà eu des mouvements de stock n'est plus modifiable.`, videos: ['ajout-produit', 'page-produits'] },
+  { titre: 'Recevoir de la marchandise (entrée en stock)', texte: `
+Méthode rapide : page Produits / Pièces & stock → sur la ligne du produit, bouton « Entrée en stock (quantité + prix d'achat) » → saisir Quantité, Prix d'achat HT ou TTC, Motif / fournisseur → « Valider l'entrée ». Le prix d'achat moyen est recalculé automatiquement.
+Avec facture du fournisseur (module Achats) : Achats & fournisseurs → « Nouvelle facture » → fournisseur, n° de sa facture, mode de paiement, lignes → valider : le stock et le coût moyen se mettent à jour.`, videos: ['entree-stock', 'facture-achat'] },
+  { titre: 'Corriger une quantité / inventaire / transfert', texte: `
+- Corriger la quantité d'un produit : page Produits / Pièces & stock → bouton « Ajuster » sur la ligne → saisir la bonne quantité → « Valider la quantité ».
+- Inventaire complet ou transfert entre boutiques : page Produits / Pièces & stock → onglet « Transferts / inventaire ».
+- Historique des mouvements d'un produit : bouton « Historique » sur la ligne.` },
+  { titre: 'Stock bas / alertes', texte: `
+Chaque produit a un « Seuil d'alerte ». Sous ce seuil, il apparaît dans la carte « En alerte » de la page Produits et dans l'alerte de stock en haut de l'écran. Pour réapprovisionner : faire une entrée en stock ou une facture d'achat.` },
+  { titre: 'Changer le prix de vente', texte: `
+Page Produits / Pièces & stock → modifier le produit (bouton Modifier sur la ligne) → changer « Prix de vente TTC » → enregistrer. Le prix d'achat moyen, lui, n'est pas saisi à la main : il est mis à jour par les entrées en stock et les factures d'achat.` },
+
+  // ---------------- Vendre ----------------
+  { module: 'commercial', titre: 'Vendre au comptoir (vente payée)', texte: `
+1. Bouton « Vente comptoir » en haut du menu (espace Commerce), ou « + Nouveau » → « Vente comptoir ».
+2. Ajouter les articles : toucher un produit dans la grille, ou le chercher / scanner dans « Scanner ou rechercher ». « Ligne libre (service) » pour un service sans article en stock.
+3. Client : facultatif pour une vente payée.
+4. Choisir le mode de paiement (Espèces, Chèque, Virement, Carte). En espèces, saisir le montant reçu (boutons rapides comme +50, ou « Compte juste ») : la monnaie à rendre est calculée. « Paiement mixte » pour payer avec plusieurs modes.
+5. « Encaisser » : le stock, la caisse et le ticket sont mis à jour en une fois (le ticket s'imprime si « Imprimer le ticket » est coché).
+« Personnaliser » permet de choisir les produits affichés dans la grille. « Vider le panier » recommence.`, videos: ['vente-comptant', 'page-comptoir'] },
+  { module: 'commercial', titre: 'Vendre à crédit ou avec acompte', texte: `
+Au comptoir : choisir obligatoirement un client (champ client ; le bouton + crée un client sur place). Saisir le montant reçu : 0 = vente entièrement à crédit, une partie = acompte. Le « Reste à crédit » s'affiche puis « Encaisser ».
+Le reste dû apparaît ensuite dans Clients → « Qui me doit » et dans Paiements & créances.`, videos: ['vente-credit', 'vente-acompte'] },
+  { module: 'commercial', titre: "Encaisser un client qui doit de l'argent", texte: `
+- Page Clients → carte « Qui me doit » → bouton « Encaisser » à côté du client : toutes ses factures impayées sont cochées, on saisit le montant et le mode.
+- Ou Paiements & créances → onglet « Qui me doit » → « Encaisser » sur la ligne du client.
+- Pour une seule facture : ouvrir la facture → « Marquer payée » (pour un ticket : « Encaisser le reste »).
+- « Encaissement » (Paiements & créances) : encaissement libre, avance, plusieurs factures. « Remboursement » : rendre de l'argent à un client.
+- Chèques et traites sont suivis jusqu'à l'encaissement en banque (onglet « Chèques & traites ») ; « Relevé client » donne l'historique du compte d'un client.`, videos: ['vente-credit'] },
+  { module: 'commercial', titre: 'Retour de produit / remboursement', texte: `
+- Au comptoir : bouton « Retour client » → choisir l'article rapporté, indiquer s'il est revendable (il revient alors en stock) et le montant remboursé (prix payé, modifiable).
+- Sur une facture : ouvrir la facture → « Retour / remboursement » pour une partie, ou « Annuler la facture » (un avoir est créé automatiquement).
+- Un avoir non remboursé devient un crédit du client, utilisable sur ses prochains achats.`, videos: ['retour-produit'] },
+  { module: 'commercial', titre: 'Faire une facture ou un devis', texte: `
+1. Menu « Factures & devis », ou « + Nouveau » → « Facture » / « Devis ».
+2. Choisir le client, ajouter les lignes : « Article du stock » ou ligne libre ; quantité, prix, remise.
+3. Valider. Un brouillon non validé reste à finaliser (badge sur « Factures & devis »).
+- Imprimer ou enregistrer en PDF : ouvrir le document → « Imprimer ».
+- Devis : suivre avec « Accepté » / « Refusé », puis « Créer la facture » en un clic.
+- La page a un onglet par type de document (factures, devis, tickets, retours) et des filtres (période, statut, paiement, recherche).
+- Une facture validée ne se modifie plus : on la corrige par un retour / avoir.`, videos: ['page-ventes'] },
+  { module: 'commercial', titre: 'Facture : en-tête, matricule fiscal, timbre, bons de livraison', texte: `
+Configuration → Paramètres → « Documents de vente » : raison sociale, matricule fiscal, registre de commerce, adresse, RIB, pied de page, timbre fiscal, validité des devis, délai de paiement. « Mode complet » ajoute les bons de commande et bons de livraison. Le matricule fiscal du client se saisit dans sa fiche client.` },
+  { module: 'commercial', titre: 'Caisse : ouvrir, entrée/sortie, fermer', texte: `
+- Ouvrir : Fin de journée → onglet « 1. Caisse » → « Ouvrir la caisse » (avec le fond de caisse). Aussi proposé au comptoir.
+- Si le paramètre « Caisse obligatoire » est activé, on ne peut pas encaisser en espèces sans caisse ouverte.
+- « Entrée » / « Sortie » : mouvement d'argent (monnaie, dépôt en banque…). Une dépense payée en espèces sort aussi de la caisse.
+- « Espèces théoriques » = ce qui doit être dans le tiroir (fond + ventes − remboursements − dépenses).
+- Le soir : « Fermer la caisse » → compter les espèces → l'écart s'affiche. L'historique des caisses montre les écarts.` },
+  { module: 'commercial', titre: 'Tableau de bord Vente', texte: `
+Menu « Tableau de bord » (espace Commerce, dans « Plus ») : ventes du jour, encaissé aujourd'hui par mode, raccourcis (vendre, facturer, encaisser un client, caisse).`, videos: ['page-tableau-de-bord', 'presentation-vente'] },
+
+  // ---------------- Clients ----------------
+  { titre: 'Ajouter ou retrouver un client', texte: `
+- Ajouter : menu Clients → bouton d'ajout, ou « + Nouveau » → « Client ». Nom complet et téléphone (8 chiffres) obligatoires ; téléphone 2, email, adresse, zone facultatifs.
+- Pendant une vente ou une réparation : dans le champ client, bouton + pour créer, ✎ pour modifier.
+- Retrouver : recherche par nom, téléphone, email ou code client. Un clic sur un client ouvre sa fiche (historique, ce qu'il doit).
+- Importer / exporter la liste en Excel : boutons « Importer » et « Exporter » de la page Clients.`, videos: ['page-clients'] },
+
+  // ---------------- Fin de journée, dépenses, stats ----------------
+  { titre: 'Fin de journée / clôture', texte: `
+Menu « Fin de journée » :
+1. (si le module Ventes est actif) onglet « 1. Caisse » : compter les espèces puis « Fermer la caisse ».
+2. Onglet « Clôtures » : « Clôturer » fige les chiffres du jour. La clôture est refusée tant qu'une caisse est ouverte. Une journée clôturée ne se modifie plus sans réouverture (droit réservé).` },
+  { titre: 'Enregistrer une dépense', texte: `
+Menu « Dépenses » (section Argent, ou « Plus » en Commerce) → « Nouvelle dépense » (loyer, électricité, transport…). Payée en espèces, elle sort de la caisse. La page montre le total, la TVA nette (collectée − déductible) et propose « Exporter en Excel » pour le comptable.` },
+  { titre: 'Voir les chiffres / bénéfice', texte: `
+Menu « Statistiques » : onglets Atelier, Ventes, et Vue globale (si « Toutes les boutiques » est choisi). Choisir la période (7, 30, 90 jours, année). Atelier : chiffre d'affaires, réparations, familles, appareils, réparateurs, « Bénéfice détaillé » (CA − pièces − commissions − dépenses), rapports. Ventes : meilleures ventes, clients qui doivent le plus, marge.` },
+
+  // ---------------- Atelier ----------------
+  { module: 'atelier', titre: 'Créer une réparation', texte: `
+1. Bouton « Nouvelle réparation » en haut du menu (espace Atelier), ou « + Nouveau » → « Réparation ».
+2. Client : chercher par téléphone, code client ou code fidélité, ou en créer un.
+3. Appareil : Catégorie, Objet, Marque (obligatoires), Modèle (facultatif). Une marque ou un modèle manquant peut être créé directement depuis le formulaire.
+4. Pannes (au moins une ; « Ajouter une panne personnalisée » si elle n'est pas dans la liste), description du problème.
+5. Prix, acompte éventuel, réparateur, statut.
+6. « Enregistrer » (raccourci Ctrl+S). Le reçu s'imprime depuis la liste (bouton Imprimer) ; il contient un QR code de suivi pour le client.`, videos: ['presentation-atelier'] },
+  { module: 'atelier', titre: "Suivre une réparation : statut, paiement, pièces, clôture", texte: `
+- Changer le statut : page Réparations → cliquer sur le statut de la ligne (une note peut être demandée).
+- Modifier (prix, pièces, paiement) : bouton « Modifier » de la réparation. Section Paiement pour l'acompte / le paiement ; « Pièces utilisées » pour sortir des pièces du stock.
+- « Diagnostic & Imprévus » : ajouter un coût découvert pendant la réparation, avec la décision du client (Accepté / Refusé / En attente).
+- Une réparation est clôturée quand elle passe au statut de sortie « Sortie réparé » et que le reste à payer est 0.
+- Réparations en retard : alerte en haut de l'écran (et rappel sonore si activé dans Paramètres).
+- Recherche : n° de reçu, téléphone, client, marque… Filtres : dates, famille, statut, réparateur, zone. Export « Excel ».`, videos: ['presentation-atelier'] },
+  { module: 'atelier', titre: 'Envoyer un SMS au client', texte: `
+Dans le formulaire de la réparation (« Nouvelle réparation » ou « Modifier »), cocher « 📱 Envoyer un SMS au client » puis « Enregistrer » : le SMS part à l'enregistrement, au numéro de téléphone du client (8 chiffres valides).
+Si le message « SMS non activés pour cette société » s'affiche : les SMS sont activés par le support Safiteck (ils sont désactivés pendant l'essai gratuit en ligne). Contacter le support.
+Si « SMS non envoyé » ou « SMS échoué » s'affiche, la réparation est quand même enregistrée : vérifier le numéro du client.` },
+  { module: 'atelier', titre: 'Facturer des réparations', texte: `
+Avec le module Ventes : Factures & devis → « Facturer des réparations » → choisir les réparations terminées du client. Les paiements de la facture sont reportés sur les réparations.` },
+  { module: 'atelier', titre: 'Statuts, pannes, catalogue des appareils', texte: `
+- Statuts (Configuration → Statuts) : « Nouveau statut » (couleur, ordre) ; « Définir » choisit le statut par défaut des nouvelles réparations.
+- Pannes (Configuration → Pannes) : « Nouvelle panne » ; elles sont proposées dans chaque réparation.
+- Catalogue (Configuration → Catalogue) : onglets dans l'ordre 1. Familles → 2. Catégories → 3. Objets → 4. Marques → 5. Modèles.` },
+  { module: 'atelier', titre: 'Rémunération des réparateurs', texte: `
+Menu « Rémunérations » (section Argent), onglets : Soldes (ce que chacun doit recevoir), Commissions (à valider), Règles (taux par famille ou catégorie), Contrats (salaire fixe, commission ou les deux), Primes, Avances & paiements. Un employé voit la sienne dans « Ma rémunération » et ses chiffres dans « Mon tableau de bord ».` },
+
+  // ---------------- Achats ----------------
+  { module: 'achats', titre: 'Achats et fournisseurs', texte: `
+Menu « Achats & fournisseurs » : onglet « Commandes & factures d'achat » (« Nouvelle facture » : fournisseur, n° de sa facture, mode de paiement, lignes avec article, quantité, prix, remise ; les factures en brouillon sont à valider ; pièces jointes possibles) et onglet « Fournisseurs ». Les bons de commande fournisseur sont dans la même page.`, videos: ['facture-achat'] },
+
+  // ---------------- Messages d'erreur (bouton « Pourquoi ? ») ----------------
+  { erreurs: true, titre: "Messages d'erreur fréquents : cause et solution", texte: `
+- « Une caisse est déjà ouverte » : une seule caisse ouverte par boutique ; continuer avec elle, ou la fermer dans Fin de journée → « 1. Caisse ».
+- « Caisse fermée : ouvrez la caisse… » : le paramètre « Caisse obligatoire » est activé ; ouvrir la caisse (Fin de journée → « 1. Caisse » → « Ouvrir la caisse », aussi proposé au comptoir).
+- « La caisse … est encore ouverte : fermez-la avant de clôturer la journée » : d'abord « Fermer la caisse » (comptage), ensuite « Clôturer ».
+- « La journée de cette caisse est clôturée » : la journée est figée ; un administrateur peut la rouvrir dans Fin de journée → Clôtures.
+- « Stock insuffisant » : la quantité en stock est trop faible ; faire une « Entrée en stock » ou corriger avec « Ajuster » (page Produits / Pièces & stock).
+- « Crédit client insuffisant » : le crédit du client (avoirs, avances) ne couvre pas le montant ; choisir un autre mode de paiement pour le reste.
+- « Il manque … Choisissez un client pour vendre à crédit » : le montant reçu est inférieur au total ; compléter le paiement, ou choisir un client pour laisser le reste à crédit.
+- « Client choisi : saisissez le montant reçu » : avec un client, le montant est obligatoire : « Compte juste » = tout payé, 0 = tout à crédit.
+- « Facture validée : modification impossible (faites un avoir) » : ouvrir la facture → « Retour / remboursement » ou « Annuler la facture ».
+- « Réparation facturée : le prix et le client ne sont plus modifiables » : corriger par un retour / avoir sur la facture.
+- « Clôture impossible : la réparation doit être en statut « Sortie réparé » avec un reste à payer de 0 » : encaisser le reste puis passer au statut « Sortie réparé ».
+- « Un client avec ce téléphone existe déjà » : le client existe ; le rechercher par son téléphone au lieu de le recréer.
+- « Le produit … existe déjà » ou « Le code … est déjà utilisé » : modifier le produit existant (ou changer le nom / le code).
+- « … figée : le produit a déjà eu des mouvements de stock » : TVA et classement ne changent plus après le premier mouvement ; créer un autre produit si besoin.
+- « Le module … n'est pas activé pour votre société » : module non compris dans l'abonnement ; contacter le support.
+- « Abonnement expiré … consultation seulement » ou « essai gratuit terminé » : renouveler ou choisir un abonnement auprès du support ; les données sont conservées.
+- « Session expirée pour inactivité » : un commercial est déconnecté après 10 minutes sans activité ; se reconnecter.
+- « Accès refusé » / « Permission requise » : droit non donné ; demander à l'administrateur (Configuration → Utilisateurs).
+- Message sur « toutes les boutiques » / vue globale : choisir une boutique en haut de l'écran pour créer ou modifier.
+- « Trop de tentatives de connexion » : attendre 2 minutes puis réessayer avec le bon mot de passe.
+- « Requête identique déjà en cours de traitement » : double clic ; attendre la fin, ne pas recliquer.` },
+
+  // ---------------- Administration ----------------
+  { titre: 'Ajouter un employé et ses droits', texte: `
+(Administrateur) Configuration → Utilisateurs → « Nouvel utilisateur » : nom, identifiant, mot de passe, Rôle (admin, commercial ou réparateur), Boutiques où il travaille, puis cocher les droits par module (Ventes, Atelier…). Un commercial est déconnecté automatiquement après 10 minutes d'inactivité.` },
+  { titre: 'Paramètres de la société', texte: `
+(Administrateur) Configuration → Paramètres : Documents de vente (en-tête des factures), Mode complet (bons de commande / livraison), Caisse obligatoire, Timbre fiscal, Gestion du stock (mode et méthode de valorisation : coût moyen pondéré recommandé), Bases de calcul (TVA, prix saisis TTC, bases des commissions), Rappel des réparations en retard. Les boutiques se gèrent dans « Mes boutiques » (propriétaire).` },
+];
+
+module.exports = { PAGES, VIDEOS, FICHES };
