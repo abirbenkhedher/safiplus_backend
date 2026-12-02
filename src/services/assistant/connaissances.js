@@ -43,6 +43,7 @@ const PAGES = [
   { path: '#nouvelle-reparation', nom: 'Nouvelle réparation', module: 'atelier', perms: ['reparations'] },
   { path: '/dashboard', nom: 'Accueil atelier', module: 'atelier', perms: ['dashboard'] },
   { path: '/reparations', nom: 'Réparations', module: 'atelier', perms: ['reparations'] },
+  { path: '/ventes-occasion', nom: 'Vente occasion', module: 'atelier', perms: ['ventes_occasion', 'reparations'] },
   { path: '/pannes', nom: 'Pannes', module: 'atelier', perms: ['pannes', 'pannes:read'] },
   { path: '/statuses', nom: 'Statuts', module: 'atelier', perms: ['statuses'] },
   { path: '/remuneration', nom: 'Rémunérations', module: 'atelier', perms: ['remuneration', 'remuneration_autrui', 'remuneration_regles', 'commissions_valider', 'paiements_reparateurs'] },
@@ -182,6 +183,12 @@ Menu « Statistiques » : onglets Atelier, Ventes, et Vue globale (si « Toutes 
 Dans le formulaire de la réparation (« Nouvelle réparation » ou « Modifier »), cocher « 📱 Envoyer un SMS au client » puis « Enregistrer » : le SMS part à l'enregistrement, au numéro de téléphone du client (8 chiffres valides).
 Si le message « SMS non activés pour cette société » s'affiche : les SMS sont activés par le support Safiteck (ils sont désactivés pendant l'essai gratuit en ligne). Contacter le support.
 Si « SMS non envoyé » ou « SMS échoué » s'affiche, la réparation est quand même enregistrée : vérifier le numéro du client.` },
+  { module: 'atelier', titre: "Vente occasion (téléphones et PC d'occasion)", texte: `
+Menu « Vente occasion » (sous Réparations) → « Nouvelle vente occasion » : client, catégorie (GSM occasion ou Informatique occasion), objet, marque, modèle, IMEI (écrire ou scanner), état (État neuf, Très bon état…), prix, acompte.
+Statut « Réservé » : l'appareil reste au magasin, le client paie le reste en tranches ; chaque tranche a sa date d'échéance (« Répartir le reste » les crée chaque mois). Statut « Vendu » : le client a pris l'appareil.
+Bouton « Encaisser » (main avec pièce) : paiement d'une tranche ; les espèces entrent dans la caisse. Quand tout est payé, cocher « passer en Vendu » ou utiliser le bouton « Remettre l'appareil ».
+À la date d'échéance d'une tranche non payée, une popup avec sonnerie s'affiche une seule fois pour chaque personne ; les échéances restent dans l'onglet « Échéances dépassées ».
+Annuler : motif obligatoire et montant rendu au client (0 = acompte gardé). Imprimer : bon de réservation / de vente avec l'échéancier.` },
   { module: 'atelier', titre: 'Facturer des réparations', texte: `
 Avec le module Ventes : Factures & devis → « Facturer des réparations » → choisir les réparations terminées du client. Les paiements de la facture sont reportés sur les réparations.` },
   { module: 'atelier', titre: 'Statuts, pannes, catalogue des appareils', texte: `

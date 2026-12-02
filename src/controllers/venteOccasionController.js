@@ -1,0 +1,77 @@
+const svc = require('../services/venteOccasionService');
+const { logAction } = require('../services/historyService');
+const { AppError } = require('../utils/appError');
+
+// ============================================================
+// ✅ VENTE OCCASION : /api/ventes-occasion
+// ============================================================
+const log = (req, doc, action, comment) =>
+  logAction({ entityType: 'VenteOccasion', entityId: doc._id, action, userId: req.user._id, req, comment });
+
+// Deux personnes modifient la même vente en même temps : la seconde doit recharger
+const sansConflit = async (fn) => {
+  try {
+    return await fn();
+  } catch (e) {
+    if (e?.name === 'VersionError') {
+      throw new AppError('Cette vente vient d\'être modifiée par quelqu\'un d\'autre : rechargez puis recommencez.', 409, 'CONFLIT');
+    }
+    throw e;
+  }
+};
+
+exports.referentiel = async (req, res) => {
+  res.json({ success: true, data: await svc.referentiel() });
+};
+
+// POST /etats { categorie, nom } → état ajouté, puis le référentiel à jour
+exports.ajouterEtat = async (req, res) => {
+  const nom = await svc.ajouterEtat(req.body);
+  res.status(201).json({ success: true, message: `État « ${nom} » ajouté`, nom, data: await svc.referentiel() });
+};
+
+exports.list = async (req, res) => {
+  res.json({ success: true, data: await svc.list(req.query) });
+};
+
+exports.getOne = async (req, res) => {
+  res.json({ success: true, data: await svc.getOne(req.params.id) });
+};
+
+exports.create = async (req, res) => {
+  const v = await svc.create(req.body, req.user._id);
+  await log(req, v, 'CREATE', `Vente occasion ${v.numero} — ${v.prix} DT (${v.statut === 'vendu' ? 'vendu' : 'réservé'})`);
+  res.status(201).json({ success: true, message: `Vente ${v.numero} enregistrée`, data: v });
+};
+
+exports.update = async (req, res) => {
+  const v = await sansConflit(() => svc.update(req.params.id, req.body));
+  await log(req, v, 'UPDATE', `Vente occasion ${v.numero} modifiée`);
+  res.json({ success: true, message: 'Vente modifiée', data: v });
+};
+
+exports.encaisser = async (req, res) => {
+  const v = await sansConflit(() => svc.encaisser(req.params.id, req.body, req.user._id));
+  await log(req, v, 'PAYMENT', `Vente occasion ${v.numero} : encaissement ${req.body.montant} DT — reste ${v.reste} DT`);
+  res.json({ success: true, message: 'Paiement enregistré', data: v });
+};
+
+exports.annuler = async (req, res) => {
+  const v = await sansConflit(() => svc.annuler(req.params.id, req.body, req.user._id));
+  await log(req, v, 'CANCEL', `Vente occasion ${v.numero} annulée : ${v.annulation?.motif} (remboursé ${v.annulation?.rembourse || 0} DT)`);
+  res.json({ success: true, message: 'Vente annulée', data: v });
+};
+
+exports.supprimer = async (req, res) => {
+  const v = await svc.supprimer(req.params.id);
+  await log(req, v, 'DELETE', `Vente occasion ${v.numero} supprimée`);
+  res.json({ success: true, message: 'Vente supprimée' });
+};
+
+exports.alertes = async (req, res) => {
+  res.json({ success: true, data: await svc.alertes(req.user._id) });
+};
+
+exports.marquerVu = async (req, res) => {
+  res.json({ success: true, data: await svc.marquerVu(req.user._id, req.body?.items) });
+};

@@ -1,0 +1,387 @@
+const mongoose = require('mongoose');
+const VenteOccasion = require('../models/VenteOccasion');
+const Counter = require('../models/Counter');
+const Famille = require('../models/Famille');
+const Categorie = require('../models/Categorie');
+const Panne = require('../models/Panne');
+const Client = require('../models/Client');
+const { requireBoutiqueId, assertPeriodeOuverte } = require('./atelierService');
+const { toM, fromM, round3 } = require('../utils/money');
+const { AppError } = require('../utils/appError');
+
+// ============================================================
+// ✅ VENTE OCCASION — règles métier
+//  - catégories : celles dont le nom contient « occasion » (famille VENTE OCCASION)
+//  - états : les « pannes » de ces catégories (État neuf, Très bon état…)
+//  - reste à payer > 0 → échéances obligatoires, dont la somme = reste
+//  - encaissement : réparti sur les échéances non soldées, de la plus ancienne à la plus récente
+//  - popup d'échéance : une seule fois par personne et par échéance (echeances[].vuPar)
+// ============================================================
+const OCCASION_RE = /occasion/i;
+const FAMILLE_OCCASION = 'VENTE OCCASION';
+const CATEGORIES_DEFAUT = ['GSM OCCASION', 'INFORMATIQUE OCCASION'];
+const ETATS_DEFAUT = ['État neuf', 'Très bon état', 'Bon état', 'État correct', 'Retour client', 'Accessoires manquants'];
+const MODES = VenteOccasion.MODES;
+
+const POPULATE = [
+  { path: 'client', select: 'nom phone code' },
+  { path: 'categorie', select: 'nom' },
+  { path: 'objet', select: 'nom' },
+  { path: 'marque', select: 'nom' },
+  { path: 'modele', select: 'nom' },
+  { path: 'createdBy', select: 'username firstName lastName' },
+  { path: 'paiements.par', select: 'username firstName lastName' },
+];
+
+const oid = (id, label = 'Identifiant') => {
+  if (!id || !mongoose.isValidObjectId(id)) throw new AppError(`${label} invalide`);
+  return new mongoose.Types.ObjectId(String(id));
+};
+const creer = async (Model, data) => {
+  try { return await Model.create(data); } catch (e) { if (e.code !== 11000) throw e; return null; }
+};
+
+/** Catégories occasion + leurs états. Crée famille / catégories / états s'il n'y en a aucun. */
+const referentiel = async () => {
+  let cats = await Categorie.find({ nom: OCCASION_RE }).sort({ ordre: 1, nom: 1 }).lean();
+  if (!cats.length) {
+    const fam = (await Famille.findOne({ nom: FAMILLE_OCCASION })) || (await creer(Famille, { nom: FAMILLE_OCCASION, ordre: 99 }))
+      || (await Famille.findOne({ nom: FAMILLE_OCCASION }));
+    for (const nom of CATEGORIES_DEFAUT) {
+      const c = (await Categorie.findOne({ famille: fam._id, nom })) || (await creer(Categorie, { famille: fam._id, nom }));
+      if (!c) continue;
+      for (const [i, etat] of ETATS_DEFAUT.entries()) await creer(Panne, { nom: etat, categorie: c._id, ordre: i });
+    }
+    cats = await Categorie.find({ nom: OCCASION_RE }).sort({ ordre: 1, nom: 1 }).lean();
+  }
+  const etats = await Panne.find({ categorie: { $in: cats.map((c) => c._id) }, isActive: { $ne: false } })
+    .sort({ ordre: 1, nom: 1 }).select('nom categorie').lean();
+  return {
+    famille: FAMILLE_OCCASION,
+    categories: cats.map((c) => ({
+      _id: c._id,
+      nom: c.nom,
+      etats: etats.filter((p) => String(p.categorie) === String(c._id)).map((p) => p.nom),
+    })),
+  };
+};
+
+/** Nouvel état pour une catégorie occasion (ex. « Écran rayé ») ; déjà présent → réutilisé. */
+const ajouterEtat = async (body) => {
+  const nom = String(body?.nom || '').trim().replace(/\s+/g, ' ');
+  if (nom.length < 2 || nom.length > 60) throw new AppError("Nom de l'état : 2 à 60 caractères");
+  const cat = await Categorie.findById(oid(body?.categorie, 'Catégorie')).select('nom').lean();
+  if (!cat || !OCCASION_RE.test(cat.nom)) throw new AppError('Catégorie occasion invalide');
+  const existe = await Panne.findOne({ categorie: cat._id, nom }).collation({ locale: 'fr', strength: 1 }).lean(); // sans casse ni accents
+  if (existe) {
+    if (existe.isActive === false) await Panne.updateOne({ _id: existe._id }, { $set: { isActive: true } });
+    return existe.nom;
+  }
+  const dernier = await Panne.findOne({ categorie: cat._id }).sort({ ordre: -1 }).select('ordre').lean();
+  const p = await creer(Panne, { nom, categorie: cat._id, ordre: (dernier?.ordre ?? -1) + 1 });
+  return p?.nom || nom;
+};
+
+const sommeM = (list, f) => list.reduce((t, x) => t + toM(f(x)), 0);
+const payeM = (v) => sommeM(v.paiements || [], (p) => p.montant);
+
+/** Échéances reçues du formulaire → [{ _id?, date, montant }] validées. */
+const lireEcheances = (list) => {
+  if (!Array.isArray(list)) return [];
+  return list.map((e, i) => {
+    const date = new Date(e.date);
+    if (!e.date || Number.isNaN(date.getTime())) throw new AppError(`Tranche ${i + 1} : date d'échéance invalide`);
+    const montant = round3(e.montant);
+    if (!(montant > 0)) throw new AppError(`Tranche ${i + 1} : montant invalide`);
+    return { _id: e._id && mongoose.isValidObjectId(e._id) ? String(e._id) : null, date, montant };
+  });
+};
+
+/**
+ * Applique la nouvelle liste d'échéances à la vente en gardant ce qui est déjà payé.
+ * Une tranche (partiellement) payée ne peut ni disparaître ni descendre sous ce qui est payé.
+ */
+const appliquerEcheances = (vente, saisies) => {
+  const anciennes = new Map((vente.echeances || []).map((e) => [String(e._id), e]));
+  const gardees = new Set();
+  const nouvelles = saisies.map((s, i) => {
+    const old = s._id ? anciennes.get(s._id) : null;
+    if (!old) return { date: s.date, montant: s.montant, montantPaye: 0, vuPar: [] };
+    gardees.add(s._id);
+    if (toM(s.montant) < toM(old.montantPaye)) {
+      throw new AppError(`Tranche ${i + 1} : le montant ne peut pas être inférieur à ce qui est déjà payé (${old.montantPaye} DT)`);
+    }
+    const memeDate = new Date(old.date).getTime() === s.date.getTime();
+    return {
+      _id: old._id, date: s.date, montant: s.montant, montantPaye: old.montantPaye,
+      payeeLe: toM(old.montantPaye) >= toM(s.montant) ? (old.payeeLe || new Date()) : null,
+      vuPar: memeDate ? old.vuPar : [], // nouvelle date → la popup revient pour tout le monde
+    };
+  });
+  for (const [id, e] of anciennes) {
+    if (!gardees.has(id) && toM(e.montantPaye) > 0) {
+      throw new AppError('Une tranche déjà (partiellement) payée ne peut pas être supprimée');
+    }
+  }
+  vente.echeances = nouvelles.sort((a, b) => a.date - b.date);
+};
+
+/** Le reste à payer doit être couvert exactement par les tranches non soldées. */
+const verifierCouverture = (vente) => {
+  if (vente.statut === 'annule') return;
+  const resteM = toM(vente.prix) - payeM(vente);
+  if (resteM < 0) throw new AppError(`Le prix ne peut pas être inférieur au montant déjà payé (${fromM(payeM(vente))} DT)`);
+  const duM = sommeM(vente.echeances || [], (e) => e.montant) - sommeM(vente.echeances || [], (e) => e.montantPaye);
+  if (resteM > 0 && !(vente.echeances || []).some((e) => toM(e.montantPaye) < toM(e.montant))) {
+    throw new AppError(`Reste à payer ${fromM(resteM)} DT : ajoutez au moins une tranche avec sa date d'échéance`);
+  }
+  if (duM !== resteM) {
+    throw new AppError(`Les tranches restantes (${fromM(duM)} DT) doivent être égales au reste à payer (${fromM(resteM)} DT)`);
+  }
+};
+
+const verifierCategorie = async (id) => {
+  const c = await Categorie.findById(oid(id, 'Catégorie')).select('nom').lean();
+  if (!c || !OCCASION_RE.test(c.nom)) throw new AppError('Catégorie occasion invalide (GSM occasion ou Informatique occasion)');
+};
+
+const lireMode = (m) => (MODES.includes(m) ? m : 'ESPECES');
+
+const champsAppareil = (body) => ({
+  client: oid(body.client, 'Client'),
+  categorie: oid(body.categorie, 'Catégorie'),
+  objet: oid(body.objet, 'Objet'),
+  marque: oid(body.marque, 'Marque'),
+  modele: body.modele ? oid(body.modele, 'Modèle') : null,
+  numeroSerie: String(body.numeroSerie || '').trim(),
+  etat: String(body.etat || '').trim(),
+  accessoires: String(body.accessoires || '').trim(),
+  note: String(body.note || '').trim(),
+});
+
+const charger = async (id) => {
+  const v = await VenteOccasion.findOne({ _id: oid(id), isDeleted: { $ne: true } });
+  if (!v) throw new AppError('Vente occasion introuvable', 404);
+  return v;
+};
+const avecDetails = (id) => VenteOccasion.findById(id).populate(POPULATE);
+
+// ------------------------------------------------------------
+const create = async (body, userId) => {
+  const boutique = requireBoutiqueId();
+  const data = champsAppareil(body);
+  if (!data.etat) throw new AppError("L'état de l'appareil est obligatoire");
+  await verifierCategorie(data.categorie);
+  if (!(await Client.exists({ _id: data.client }))) throw new AppError('Client introuvable');
+
+  const prix = round3(body.prix);
+  if (!(prix > 0)) throw new AppError('Le prix de vente est obligatoire');
+  const acompte = round3(body.acompte || 0);
+  if (acompte < 0 || toM(acompte) > toM(prix)) throw new AppError("L'acompte doit être entre 0 et le prix de vente");
+  const statut = body.statut === 'vendu' ? 'vendu' : 'reserve';
+  if (acompte > 0) await assertPeriodeOuverte(boutique);
+
+  const vente = new VenteOccasion({
+    ...data, boutique, prix, statut, createdBy: userId,
+    dateVente: statut === 'vendu' ? new Date() : null,
+    paiements: acompte > 0 ? [{ montant: acompte, mode: lireMode(body.modePaiement), type: 'acompte', par: userId }] : [],
+  });
+  appliquerEcheances(vente, toM(prix) > toM(acompte) ? lireEcheances(body.echeances) : []);
+  verifierCouverture(vente);
+
+  const year = new Date().getFullYear();
+  const seq = await Counter.next(`occasion:${boutique}:${year}`);
+  vente.numero = `VO-${year}-${String(seq).padStart(4, '0')}`;
+  await vente.save();
+  return avecDetails(vente._id);
+};
+
+const update = async (id, body) => {
+  const vente = await charger(id);
+  if (vente.statut === 'annule') throw new AppError('Vente annulée : modification impossible', 409);
+  const data = champsAppareil({ ...vente.toObject(), ...body });
+  if (!data.etat) throw new AppError("L'état de l'appareil est obligatoire");
+  if (String(data.categorie) !== String(vente.categorie)) await verifierCategorie(data.categorie);
+  Object.assign(vente, data);
+
+  if (body.prix !== undefined) {
+    const prix = round3(body.prix);
+    if (!(prix > 0)) throw new AppError('Le prix de vente est obligatoire');
+    vente.prix = prix;
+  }
+  if (body.statut === 'vendu' || body.statut === 'reserve') {
+    if (body.statut === 'vendu' && vente.statut !== 'vendu') vente.dateVente = new Date();
+    if (body.statut === 'reserve') vente.dateVente = null;
+    vente.statut = body.statut;
+  }
+  if (body.echeances !== undefined) {
+    appliquerEcheances(vente, toM(vente.prix) > payeM(vente) ? lireEcheances(body.echeances) : []);
+  }
+  verifierCouverture(vente);
+  await vente.save();
+  return avecDetails(vente._id);
+};
+
+/** Encaissement d'une tranche (ou d'un montant libre ≤ reste), réparti sur les échéances. */
+const encaisser = async (id, body, userId) => {
+  const vente = await charger(id);
+  if (vente.statut === 'annule') throw new AppError('Vente annulée', 409);
+  const montant = round3(body.montant);
+  const resteM = toM(vente.prix) - payeM(vente);
+  if (!(montant > 0)) throw new AppError('Montant invalide');
+  if (toM(montant) > resteM) throw new AppError(`Le montant dépasse le reste à payer (${fromM(resteM)} DT)`);
+  await assertPeriodeOuverte(vente.boutique);
+
+  vente.paiements.push({ montant, mode: lireMode(body.mode), type: 'tranche', par: userId, note: String(body.note || '').trim() });
+  let aRepartirM = toM(montant);
+  for (const e of [...vente.echeances].sort((a, b) => a.date - b.date)) {
+    if (aRepartirM <= 0) break;
+    const duM = toM(e.montant) - toM(e.montantPaye);
+    if (duM <= 0) continue;
+    const prisM = Math.min(duM, aRepartirM);
+    e.montantPaye = fromM(toM(e.montantPaye) + prisM);
+    if (prisM === duM) e.payeeLe = new Date();
+    aRepartirM -= prisM;
+  }
+  if (body.marquerVendu && vente.statut !== 'vendu') {
+    vente.statut = 'vendu';
+    vente.dateVente = new Date();
+  }
+  await vente.save();
+  return avecDetails(vente._id);
+};
+
+const annuler = async (id, body, userId) => {
+  const vente = await charger(id);
+  if (vente.statut === 'annule') throw new AppError('Vente déjà annulée', 409);
+  const motif = String(body.motif || '').trim();
+  if (!motif) throw new AppError("Le motif d'annulation est obligatoire");
+  const paye = fromM(payeM(vente));
+  const rembourse = round3(body.rembourse || 0);
+  if (rembourse < 0 || toM(rembourse) > toM(paye)) throw new AppError(`Le remboursement doit être entre 0 et ${paye} DT`);
+  if (rembourse > 0) {
+    await assertPeriodeOuverte(vente.boutique);
+    vente.paiements.push({ montant: -rembourse, mode: lireMode(body.mode), type: 'remboursement', par: userId, note: motif });
+  }
+  vente.statut = 'annule';
+  vente.annulation = { date: new Date(), par: userId, motif, rembourse };
+  await vente.save();
+  return avecDetails(vente._id);
+};
+
+/** Suppression (admin) : seulement sans aucun paiement, sinon annuler. */
+const supprimer = async (id) => {
+  const vente = await charger(id);
+  if ((vente.paiements || []).length) {
+    throw new AppError('Cette vente a des paiements : annulez-la au lieu de la supprimer', 409);
+  }
+  vente.isDeleted = true;
+  await vente.save();
+  return vente;
+};
+
+const echeancesDues = (v, now = new Date()) =>
+  (v.echeances || []).filter((e) => new Date(e.date) <= now && toM(e.montantPaye) < toM(e.montant));
+
+const list = async (query = {}) => {
+  const filtre = { isDeleted: { $ne: true } };
+  if (['reserve', 'vendu', 'annule'].includes(query.statut)) filtre.statut = query.statut;
+  const q = String(query.q || '').trim();
+  if (q) {
+    const re = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    const clients = await Client.find({ $or: [{ nom: re }, { phone: re }] }).select('_id').limit(200).lean();
+    filtre.$or = [{ numero: re }, { numeroSerie: re }, { etat: re }, { client: { $in: clients.map((c) => c._id) } }];
+  }
+  if (query.enRetard === '1') {
+    filtre.statut = { $ne: 'annule' };
+    filtre['echeances.date'] = { $lte: new Date() }; // « non payée » : filtré ci-dessous
+  }
+  let data = await VenteOccasion.find(filtre).populate(POPULATE).sort({ createdAt: -1 }).limit(500);
+  if (query.enRetard === '1') data = data.filter((v) => echeancesDues(v).length > 0);
+  return data;
+};
+
+/** Échéances arrivées et non payées que cet utilisateur n'a pas encore vues. */
+const alertes = async (userId) => {
+  const now = new Date();
+  const ventes = await VenteOccasion.find({
+    isDeleted: { $ne: true },
+    statut: { $ne: 'annule' },
+    echeances: { $elemMatch: { date: { $lte: now }, vuPar: { $ne: userId } } },
+  }).populate(POPULATE.slice(0, 5)).select('numero client categorie objet marque modele prix paiements statut echeances boutique').limit(100);
+  const lignes = [];
+  for (const v of ventes) {
+    for (const e of echeancesDues(v, now)) {
+      if ((e.vuPar || []).some((u) => String(u) === String(userId))) continue;
+      lignes.push({
+        vente: v._id,
+        echeance: e._id,
+        numero: v.numero,
+        client: v.client?.nom || '—',
+        telephone: v.client?.phone || '',
+        appareil: [v.marque?.nom, v.modele?.nom].filter(Boolean).join(' ') || v.objet?.nom || '—',
+        date: e.date,
+        du: fromM(toM(e.montant) - toM(e.montantPaye)),
+        reste: v.reste,
+        statut: v.statut,
+      });
+    }
+  }
+  return lignes.sort((a, b) => new Date(a.date) - new Date(b.date));
+};
+
+/** Marque des échéances comme vues par l'utilisateur (la popup ne revient plus pour lui). */
+const marquerVu = async (userId, items) => {
+  const liste = (Array.isArray(items) ? items : []).slice(0, 200)
+    .filter((x) => mongoose.isValidObjectId(x?.vente) && mongoose.isValidObjectId(x?.echeance));
+  // Lecture filtrée par le tenant (boutiques de l'utilisateur), puis écriture directe :
+  // « vu » est une préférence personnelle, autorisée aussi en vue « Toutes les boutiques ».
+  const autorisees = new Set((await VenteOccasion.find({ _id: { $in: liste.map((x) => x.vente) } }).select('_id').lean())
+    .map((v) => String(v._id)));
+  for (const x of liste) {
+    if (!autorisees.has(String(x.vente))) continue;
+    await VenteOccasion.collection.updateOne(
+      { _id: new mongoose.Types.ObjectId(String(x.vente)), 'echeances._id': new mongoose.Types.ObjectId(String(x.echeance)) },
+      { $addToSet: { 'echeances.$.vuPar': new mongoose.Types.ObjectId(String(userId)) } }
+    );
+  }
+  return liste.length;
+};
+
+/**
+ * Paiements de ventes occasion d'une boutique sur [from, to] (pour la caisse).
+ *   total / details = espèces (remboursements en négatif) ; autresModes = info.
+ */
+const paiementsCaisse = async (boutique, from, to) => {
+  const ventes = await VenteOccasion.find({
+    boutique,
+    paiements: { $elemMatch: { date: { $gte: from, $lte: to } } },
+  }).select('numero paiements').lean();
+  let totalM = 0;
+  const details = [];
+  const autresM = {};
+  for (const v of ventes) {
+    for (const p of v.paiements || []) {
+      const d = new Date(p.date);
+      if (d < from || d > to) continue;
+      const m = toM(p.montant);
+      if ((p.mode || 'ESPECES') === 'ESPECES') {
+        totalM += m;
+        details.push({ venteOccasion: v._id, numero: v.numero, montant: fromM(m) });
+      } else {
+        autresM[p.mode] = (autresM[p.mode] || 0) + m;
+      }
+    }
+  }
+  return {
+    total: fromM(totalM),
+    details,
+    autresModes: Object.fromEntries(Object.entries(autresM).map(([k, m]) => [k, fromM(m)])),
+  };
+};
+
+module.exports = {
+  OCCASION_RE, referentiel, ajouterEtat, create, update, encaisser, annuler, supprimer, list, alertes, marquerVu,
+  paiementsCaisse,
+  getOne: async (id) => { await charger(id); return avecDetails(id); },
+};

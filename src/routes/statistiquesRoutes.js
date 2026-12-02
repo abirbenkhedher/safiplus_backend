@@ -37,4 +37,7 @@ router.get("/benefice", statistiquesController.getBenefice);
 // ✅ Bénéfice détaillé par famille / catégorie
 router.get("/benefice-familles", statistiquesController.getBeneficeFamilles);
 
+// ✅ Vente occasion (ventes, encaissements, échéances dépassées)
+router.get("/ventes-occasion", statistiquesController.getVentesOccasion);
+
 module.exports = router;

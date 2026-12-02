@@ -23,7 +23,7 @@ const moduleDeRequete = (req) => {
   const url = String(req.originalUrl || '').split('?')[0];
   if (/^\/api\/reparations\/public\//.test(url)) return null; // suivi client public
   if (/^\/api\/remuneration\/clotures(\/|$)/.test(url)) return null; // fin de journée : commune aux deux espaces
-  if (/^\/api\/(reparations|pannes|statuses|remuneration|mon-dashboard)(\/|$)/.test(url)) return 'atelier';
+  if (/^\/api\/(reparations|ventes-occasion|pannes|statuses|remuneration|mon-dashboard)(\/|$)/.test(url)) return 'atelier';
   if (/^\/api\/(ventes|reglements|caisse|rapport-commercial)(\/|$)/.test(url)) return 'commercial';
   if (/^\/api\/(commandes-fournisseurs|atelier\/fournisseurs)(\/|$)/.test(url)) return 'achats';
   // Factures d'achat = dépenses de type ACHAT (création, modification, validation)

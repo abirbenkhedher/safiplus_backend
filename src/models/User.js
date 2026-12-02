@@ -9,6 +9,7 @@ const AVAILABLE_MODULES = [
   'mon_dashboard',          // tableau de bord personnel
   'clients',
   'reparations',
+  'ventes_occasion',        // vente occasion (réservations, tranches) — « réparations » y donne aussi accès
   'paiements',
   'familles',
   'familles:read',

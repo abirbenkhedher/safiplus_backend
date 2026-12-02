@@ -211,11 +211,12 @@ const vueGlobale = async ({ from, to }) => {
   const ids = ctx.boutiques || [];
   const boutiques = await Boutique.find({ _id: { $in: ids } }).select('nom code').lean();
 
+  const { resume: resumeOccasion } = require('./statsOccasionService');
   const lignes = [];
   for (const b of boutiques) {
     const params = await getParametres(b._id);
     const base = params.prixTTC === false ? 'HT' : 'TTC';
-    const [reps, docs, regs] = await Promise.all([
+    const [reps, docs, regs, occ] = await Promise.all([
       Reparation.find({
         boutique: b._id, isDeleted: false,
         $or: [{ dateReception: { $gte: from, $lte: to } }, { dateReception: null, createdAt: { $gte: from, $lte: to } }],
@@ -223,6 +224,7 @@ const vueGlobale = async ({ from, to }) => {
       DocumentVente.find({ boutique: b._id, type: { $in: ['FACTURE', 'TICKET', 'AVOIR'] }, statut: 'valide', isDeleted: false, date: { $gte: from, $lte: to } })
         .select('type lignes').lean(),
       Reglement.find({ boutique: b._id, statut: 'valide', mode: { $ne: 'AVOIR' }, date: { $gte: from, $lte: to } }).select('sens montant affectations').lean(),
+      resumeOccasion(from, to, { boutique: b._id }),
     ]);
     const repCaM = reps.reduce((t, r) => t + toM(prixTotalReparation(r)), 0);
     const repEncM = reps.reduce((t, r) => t + toM(r.acompte), 0);
@@ -248,7 +250,8 @@ const vueGlobale = async ({ from, to }) => {
       boutique: { _id: b._id, nom: b.nom, code: b.code }, base,
       reparations: { nombre: reps.length, ca: fromM(repCaM), encaisse: fromM(repEncM), facturees: fromM(repFactureeM) },
       commerce: { documents: nbDocs, ca: fromM(comCaM), encaisse: fromM(comEncM) },
-      total: { ca: fromM(repCaM + comCaM), encaisse: fromM(repEncM + comEncM) },
+      occasion: { nombre: occ.nb_ventes, ca: occ.ca, encaisse: occ.encaisse },
+      total: { ca: fromM(repCaM + comCaM + toM(occ.ca)), encaisse: fromM(repEncM + comEncM + toM(occ.encaisse)) },
     });
   }
   const somme = (f) => fromM(lignes.reduce((t, l) => t + toM(f(l)), 0));
@@ -259,6 +262,7 @@ const vueGlobale = async ({ from, to }) => {
     totaux: {
       reparations: { nombre: lignes.reduce((t, l) => t + l.reparations.nombre, 0), ca: somme((l) => l.reparations.ca), encaisse: somme((l) => l.reparations.encaisse), facturees: somme((l) => l.reparations.facturees) },
       commerce: { documents: lignes.reduce((t, l) => t + l.commerce.documents, 0), ca: somme((l) => l.commerce.ca), encaisse: somme((l) => l.commerce.encaisse) },
+      occasion: { nombre: lignes.reduce((t, l) => t + l.occasion.nombre, 0), ca: somme((l) => l.occasion.ca), encaisse: somme((l) => l.occasion.encaisse) },
       total: { ca: somme((l) => l.total.ca), encaisse: somme((l) => l.total.encaisse) },
     },
   };

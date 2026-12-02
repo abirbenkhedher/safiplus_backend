@@ -196,12 +196,16 @@ exports.getOverview = async (from, to) => {
     { $project: { _id: 0, nom: "$_id", ca: 1 } }
   ]);
 
+  // --- Vente occasion (module à part : hors CA des réparations) ---
+  const occasion = await require("./statsOccasionService").resume(from, to);
+
   return {
     ...current,
     variations,
     evolution,
     ca_par_famille: caParFamille,
     top_reparations: topPannes,
+    occasion,
   };
 };
 

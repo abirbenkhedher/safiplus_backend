@@ -11,6 +11,7 @@ const historySchema = new mongoose.Schema({
       'RegleCommission', 'ContratReparateur', 'Commission', 'EcritureRemuneration',
       'PaiementReparateur', 'Cloture',
       'DocumentVente', 'Reglement', 'SessionCaisse', 'MouvementCaisse',
+      'VenteOccasion',
     ],
     required: true
   },

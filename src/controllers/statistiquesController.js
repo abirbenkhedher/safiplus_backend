@@ -31,6 +31,19 @@ exports.getOverview = async (req, res) => {
 };
 
 // ============================================================
+// GET /api/statistiques/ventes-occasion
+// ============================================================
+exports.getVentesOccasion = async (req, res) => {
+  try {
+    const { from, to } = getPeriod(req);
+    res.json(await require("../services/statsOccasionService").statistiques(from, to));
+  } catch (error) {
+    console.error("Erreur getVentesOccasion:", error);
+    res.status(500).json({ message: "Erreur lors du chargement des statistiques de vente occasion" });
+  }
+};
+
+// ============================================================
 // GET /api/statistiques/reparations
 // ============================================================
 exports.getReparations = async (req, res) => {

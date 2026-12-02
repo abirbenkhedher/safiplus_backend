@@ -8,6 +8,7 @@ const { requireBoutiqueId, assertPeriodeOuverte, isPeriodeCloturee } = require('
 const { withTransaction, so } = require('./transaction');
 const { toM, fromM, round3 } = require('../utils/money');
 const { AppError } = require('../utils/appError');
+const { paiementsCaisse: paiementsOccasion } = require('./venteOccasionService');
 
 // ============================================================
 // ✅ CAISSE JOURNALIÈRE (espèces)
@@ -87,7 +88,7 @@ const depensesEspeces = async (boutique, from, to) => {
 /** Calcul du théorique d'une session (jusqu'à maintenant si ouverte). */
 const calculer = async (s) => {
   const fin = s.fermeLe || new Date();
-  const [regs, mvts, acomptes, depenses, autres] = await Promise.all([
+  const [regs, mvts, acomptes, depenses, autres, occasion] = await Promise.all([
     Reglement.find({ sessionCaisse: s._id, statut: 'valide' }).select('sens montant affectations.document affectations.direct affectations.reparations.montant').lean(),
     MouvementCaisse.find({ session: s._id, statut: 'valide' }).select('type montant').lean(),
     acomptesReparations(s.boutique, s.ouvertureLe, fin),
@@ -96,6 +97,7 @@ const calculer = async (s) => {
       { $match: { boutique: s.boutique, statut: 'valide', mode: { $nin: ['ESPECES', 'AVOIR'] }, date: { $gte: s.ouvertureLe, $lte: fin } } },
       { $group: { _id: { mode: '$mode', sens: '$sens' }, total: { $sum: '$montant' } } },
     ]),
+    paiementsOccasion(s.boutique, s.ouvertureLe, fin),
   ]);
   const sumM = (list) => list.reduce((t, x) => t + toM(x.montant), 0);
   const encM = sumM(regs.filter((r) => r.sens === 'ENCAISSEMENT'));
@@ -120,10 +122,15 @@ const calculer = async (s) => {
     autresModes[k] = fromM(toM(autresModes[k] || 0) + (a._id.sens === 'REMBOURSEMENT' ? -1 : 1) * toM(a.total));
   });
   // Acomptes de dossier payés par carte, chèque… : information, hors espèces
+  // Ventes occasion payées par carte, chèque… : information, hors espèces
+  Object.entries(occasion.autresModes || {}).forEach(([k, v]) => {
+    autresModes[k] = fromM(toM(autresModes[k] || 0) + toM(v));
+  });
   Object.entries(acomptes.autresModes || {}).forEach(([k, v]) => {
     autresModes[k] = fromM(toM(autresModes[k] || 0) + toM(v));
   });
   const depM = toM(depenses.total);
+  const occM = toM(occasion.total);
   return {
     encaissementsEspeces: fromM(encM),
     remboursementsEspeces: fromM(rembM),
@@ -131,11 +138,13 @@ const calculer = async (s) => {
     sorties: fromM(sorM),
     acomptesReparations: acomptes.total,
     acomptesDetails: acomptes.details,
+    ventesOccasion: occasion.total,
+    occasionDetails: occasion.details,
     depensesEspeces: depenses.total,
     depensesDetails: depenses.details,
     dontReparations: fromM(repRegM + acM),
-    dontVentes: fromM(encM - repRegM - rembM),
-    theorique: fromM(toM(s.fondInitial) + encM - rembM + entM - sorM + acM - depM),
+    dontVentes: fromM(encM - repRegM - rembM + occM),
+    theorique: fromM(toM(s.fondInitial) + encM - rembM + entM - sorM + acM + occM - depM),
     autresModes,
   };
 };
@@ -241,8 +250,8 @@ const fermer = async (sessionId, body, userId) => {
 
   s.fermeLe = new Date();
   const t = await calculer(s);
-  const { acomptesDetails, depensesDetails, ...totaux } = t;
-  void acomptesDetails; void depensesDetails;
+  const { acomptesDetails, depensesDetails, occasionDetails, ...totaux } = t;
+  void acomptesDetails; void depensesDetails; void occasionDetails;
   const r = await SessionCaisse.findOneAndUpdate(
     { _id: s._id, statut: 'ouverte' },
     {
@@ -293,6 +302,7 @@ const detail = async (s) => {
     ...(s.totaux || {}),
     acomptesDetails: (await acomptesReparations(s.boutique, s.ouvertureLe, s.fermeLe)).details,
     depensesDetails: (await depensesEspeces(s.boutique, s.ouvertureLe, s.fermeLe)).details,
+    occasionDetails: (await paiementsOccasion(s.boutique, s.ouvertureLe, s.fermeLe)).details,
   };
   return { ...(s.toObject ? s.toObject() : s), calcul: live, mouvements, reglements };
 };

@@ -223,6 +223,7 @@ const cloturerJour = async (jour, userId) => {
     remiseBanque: somme((c) => c.remiseBanque),
     encaissementsEspeces: somme((c) => c.totaux?.encaissementsEspeces),
     depensesEspeces: somme((c) => c.totaux?.depensesEspeces),
+    ventesOccasion: somme((c) => c.totaux?.ventesOccasion),
   } : null;
 
   const calcul = await commissionService.calculerPeriode({ from: d0, to: d1, userId });

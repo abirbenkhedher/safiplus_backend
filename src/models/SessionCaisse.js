@@ -32,6 +32,7 @@ const sessionCaisseSchema = new mongoose.Schema({
     entrees: Number,
     sorties: Number,
     acomptesReparations: Number,
+    ventesOccasion: Number, // paiements en espèces des ventes occasion (remboursements déduits)
     depensesEspeces: Number, // dépenses payées en espèces pendant la session (hors sorties de caisse)
     // ✅ Origine des espèces : réparations (factures de réparation + acomptes de dossier) / ventes
     dontReparations: Number,

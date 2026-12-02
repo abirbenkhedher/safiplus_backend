@@ -14,6 +14,7 @@ const objetRoutes = require('./src/routes/objetRoutes');
 const statusRoutes = require('./src/routes/statusRoutes');
 const clientRoutes = require('./src/routes/clientRoutes');
 const reparationRoutes = require('./src/routes/reparationRoutes');
+const venteOccasionRoutes = require('./src/routes/venteOccasionRoutes'); // ✅ vente occasion (module à part)
 const dashboardRoutes = require('./src/routes/dashboardRoutes');
 const exportRoutes = require('./src/routes/exportRoutes');
 const historyRoutes = require('./src/routes/historyRoutes');
@@ -95,6 +96,7 @@ app.use('/api/objets', objetRoutes);
 app.use('/api/statuses', statusRoutes);
 app.use('/api/clients', clientRoutes);
 app.use('/api/reparations', reparationRoutes);
+app.use('/api/ventes-occasion', venteOccasionRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/export', exportRoutes);
 app.use('/api/history', historyRoutes);

@@ -35,10 +35,12 @@ const STATUTS = [
 
 // Familles → catégories (clé = nom dans seed/pannes.js, valeur = nom affiché)
 const FAMILLES = [
-  { nom: 'GSM', categories: { 'GSM-LCD': 'GSM-LCD', 'GSM-Hard': 'GSM-HARD', 'GSM-AUTRE': 'GSM-AUTRE', 'VENTE GSM OCCASION': 'VENTE GSM OCCASION' } },
+  { nom: 'GSM', categories: { 'GSM-LCD': 'GSM-LCD', 'GSM-Hard': 'GSM-HARD', 'GSM-AUTRE': 'GSM-AUTRE' } },
   { nom: 'GSM SOFT', categories: { 'GSM-SOFT': 'GSM-SOFT' } },
-  { nom: 'INFORMATIQUE', categories: { 'INFORMATIQUE-HARD': 'INFORMATIQUE-HARD', 'INFORMATIQUE-SOFT': 'INFORMATIQUE-SOFT', 'INFORMATIQUE-AUTRE': 'INFORMATIQUE-AUTRE', 'VENTE PC OCCASION': 'VENTE PC OCCASION' } },
+  { nom: 'INFORMATIQUE', categories: { 'INFORMATIQUE-HARD': 'INFORMATIQUE-HARD', 'INFORMATIQUE-SOFT': 'INFORMATIQUE-SOFT', 'INFORMATIQUE-AUTRE': 'INFORMATIQUE-AUTRE' } },
   { nom: 'ELECTRONIQUE', categories: { ELECTRONIQUE: 'ELECTRONIQUE', 'recepteur bein': 'RECEPTEUR SATELLITE' } },
+  // Vente occasion : module à part (menu « Vente occasion »), les « pannes » sont les états
+  { nom: 'VENTE OCCASION', categories: { 'VENTE GSM OCCASION': 'GSM OCCASION', 'VENTE PC OCCASION': 'INFORMATIQUE OCCASION' } },
 ];
 
 const TYPES_ARTICLES = ['Écran', 'Batterie', 'Connecteur de charge', 'Vitre arrière', 'Accessoire'];
