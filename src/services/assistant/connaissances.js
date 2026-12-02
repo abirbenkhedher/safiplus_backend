@@ -188,7 +188,7 @@ Menu « Vente occasion » (sous Réparations) → « Nouvelle vente occasion » 
 Statut « Réservé » : l'appareil reste au magasin, le client paie le reste en tranches ; chaque tranche a sa date d'échéance : choisir le nombre de tranches (1, 2, 3, 4, 6…) et la date de la 1re échéance, les tranches mensuelles sont calculées toutes seules (« Modifier les dates ou les montants » pour les changer à la main). Statut « Vendu » : le client a pris l'appareil.
 Bouton « Encaisser » (main avec pièce) : paiement d'une tranche ; les espèces entrent dans la caisse. Quand tout est payé, cocher « passer en Vendu » ou utiliser le bouton « Remettre l'appareil ».
 À la date d'échéance d'une tranche non payée, une popup avec sonnerie s'affiche une seule fois pour chaque personne ; les échéances restent dans l'onglet « Échéances dépassées ».
-Annuler : motif obligatoire et montant rendu au client (0 = acompte gardé). Imprimer : bon de réservation / de vente avec l'échéancier.` },
+Annuler : motif obligatoire et montant rendu au client (0 = acompte gardé). Imprimer : bon de réservation / de vente avec l'échéancier.`, videos: ['vente-occasion'] },
   { module: 'atelier', titre: 'Facturer des réparations', texte: `
 Avec le module Ventes : Factures & devis → « Facturer des réparations » → choisir les réparations terminées du client. Les paiements de la facture sont reportés sur les réparations.` },
   { module: 'atelier', titre: 'Statuts, pannes, catalogue des appareils', texte: `
