@@ -420,6 +420,24 @@ async function main() {
       const evo = b.evolution.reduce((s, x) => s + x.benefice, 0);
       check('Évolution journalière : somme = bénéfice net', near(evo, b.benefice_net, 0.05), [evo, b.benefice_net]);
 
+      // Vue « clôturé » : réparations clôturées sur la période, mêmes dépenses de la période
+      const cl = b.cloture;
+      check('Clôturé : présent dans l\'onglet Bénéfices', cl && typeof cl.revenu === 'number' && typeof cl.benefice === 'number', cl);
+      check('Clôturé : mêmes dépenses de la période que le bénéfice net', near(cl.depenses_total, b.depenses_total), [cl.depenses_total, b.depenses_total]);
+      check('Clôturé : bénéfice = revenu − pièces − commissions − dépenses',
+        near(cl.benefice, cl.revenu - cl.cout_pieces - cl.commissions - cl.depenses_total), cl);
+      check('Clôturé : revenu ≤ revenu TTC', cl.revenu <= cl.revenu_ttc + 0.001, cl);
+      // r1, r2, r3 : reçues ET clôturées sur la période → même revenu que le CA de l'onglet
+      check('Clôturé : les 3 réparations clôturées du test sont comptées (revenu = CA reçu)',
+        cl.nb_reparations === b.nb_reparations && cl.nb_reparations >= 3 && near(cl.revenu, b.ca_total), [cl.nb_reparations, b.nb_reparations, cl.revenu, b.ca_total]);
+      const sommeCl = f.familles.reduce((s, x) => s + x.benefice_cloture, 0);
+      check('Clôturé par famille : total = bénéfice clôturé de l\'onglet Bénéfices',
+        near(f.totaux.benefice_cloture, cl.benefice) && near(f.totaux.ca_cloture, cl.revenu) && f.totaux.nb_cloturees === cl.nb_reparations,
+        [f.totaux.benefice_cloture, cl.benefice, f.totaux.ca_cloture, cl.revenu]);
+      check('Clôturé par famille : somme des familles = total', near(sommeCl, f.totaux.benefice_cloture), [sommeCl, f.totaux.benefice_cloture]);
+      const telCatsCl = fTel.categories.reduce((s, c) => s + c.ca_cloture, 0);
+      check('Clôturé : somme des catégories = famille (revenu)', near(telCatsCl, fTel.ca_cloture), [telCatsCl, fTel.ca_cloture]);
+
       // Consommer une pièce : le coût des pièces augmente du coût d'achat, le bénéfice baisse d'autant (hors commission)
       const c1 = (await api('POST', '/stock/consommer', o({ body: { reparationId: S.r3._id, stockId: aff, quantite: 1 } }))).body;
       await api('POST', '/remuneration/commissions/calculate', o({ body: range }));

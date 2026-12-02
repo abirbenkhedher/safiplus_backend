@@ -1039,11 +1039,19 @@ const pct = (num, den) => (den > 0 ? Math.round((num / den) * 1000) / 10 : 0);
 const SANS_FAMILLE = "__sans_famille__";
 const dayExpr = (field) => ({ $dateToString: { format: "%Y-%m-%d", date: field } });
 
-const baseBenefice = async (from, to) => {
+// mode "reception" (défaut) : réparations REÇUES sur la période (date de réception)
+// mode "cloture"            : réparations CLÔTURÉES sur la période (sorties réparées et payées,
+//                             date de clôture) → revenu / bénéfice « clôturés »
+// Coûts des pièces et commissions : ceux des réparations retenues ; dépenses : celles de la période
+// (identiques dans les deux modes).
+const baseBenefice = async (from, to, mode = "reception") => {
   const Commission = require("../models/Commission");
-  const match = buildMatch(from, to);
   const start = new Date(from);
   const end = new Date(to + "T23:59:59.999Z");
+  const parCloture = mode === "cloture";
+  const match = parCloture
+    ? { isDeleted: false, dateCloture: { $gte: start, $lte: end } }
+    : buildMatch(from, to);
 
   // 1. Réparations de la période (une ligne par réparation)
   // ✅ PERFORMANCE : catégories / familles (petits référentiels) lues une fois et
@@ -1063,7 +1071,7 @@ const baseBenefice = async (from, to) => {
       $project: {
         boutique: 1,
         categorieId: "$categorie",
-        jour: dayExpr({ $ifNull: ["$dateReception", "$createdAt"] }),
+        jour: dayExpr(parCloture ? "$dateCloture" : { $ifNull: ["$dateReception", "$createdAt"] }),
         ca: getPrixTotalExpr(),
         encaisse: { $ifNull: ["$acompte", 0] },
         pieces: {
@@ -1191,7 +1199,12 @@ exports.getBenefice = async (from, to) => {
 
   // Période précédente (même calcul) pour les variations
   const prevDates = getPreviousPeriod(from, to);
-  const prev = totauxBenefice(await baseBenefice(prevDates.from, prevDates.to));
+  const [prev, tc, prevC] = await Promise.all([
+    baseBenefice(prevDates.from, prevDates.to).then(totauxBenefice),
+    // ✅ Vue « clôturé » : réparations clôturées sur la période (même calcul)
+    baseBenefice(from, to, "cloture").then(totauxBenefice),
+    baseBenefice(prevDates.from, prevDates.to, "cloture").then(totauxBenefice),
+  ]);
   const variations = {
     ca_total: calcVariation(t.ca, prev.ca),
     depenses_total: calcVariation(t.coutsDirects + t.depDiverse, prev.coutsDirects + prev.depDiverse),
@@ -1315,6 +1328,24 @@ exports.getBenefice = async (from, to) => {
     encaissements: m2(t.encaisse),
 
     variations,
+    // ---- Réparations CLÔTURÉES sur la période (sorties réparées et payées) ----
+    //      bénéfice = revenu − pièces − commissions de ces réparations − dépenses de la période
+    cloture: {
+      nb_reparations: tc.nb,
+      revenu: m2(tc.ca), // HT
+      revenu_ttc: m2(tc.caTTC),
+      encaisse: m2(tc.encaisse),
+      cout_pieces: m2(tc.coutPieces),
+      commissions: m2(tc.commissions),
+      depenses_total: m2(tc.depensesTotal),
+      marge_brute: m2(tc.margeBrute),
+      benefice: m2(tc.beneficeNet),
+      taux_marge_nette: tc.ca > 0 ? Math.round((tc.beneficeNet / tc.ca) * 1000) / 10 : 0,
+      variations: {
+        revenu: calcVariation(tc.ca, prevC.ca),
+        benefice: calcVariation(tc.beneficeNet, prevC.beneficeNet),
+      },
+    },
     evolution,
     marge_par_famille: margeFamille,
     depenses_par_famille: depensesParFamille,
@@ -1334,8 +1365,40 @@ exports.getBenefice = async (from, to) => {
 // Dans une famille, ses dépenses propres sont réparties entre ses catégories
 // au prorata de leur CA. Somme des familles = bénéfice net de l'onglet Bénéfices.
 // ============================================================
+// ✅ + vue « clôturé » : même calcul sur les réparations CLÔTURÉES de la période
+//    (revenu clôturé et net clôturé par famille / catégorie ; total = bénéfice clôturé).
 exports.getBeneficeFamilles = async (from, to) => {
-  const base = await baseBenefice(from, to);
+  const [rec, clo] = await Promise.all([baseBenefice(from, to), baseBenefice(from, to, "cloture")]);
+  // Familles / catégories qui n'ont que des clôtures sur la période : lignes à zéro côté réception
+  const enPlus = new Map();
+  for (const r of clo.reps) {
+    if (!enPlus.has(r.cle)) enPlus.set(r.cle, { nom: r.famille, categories: new Set() });
+    enPlus.get(r.cle).categories.add(r.categorie);
+  }
+  const R = calculFamilles(rec, enPlus);
+  const C = calculFamilles(clo);
+
+  const resume = (x) => ({
+    nb_cloturees: x?.nb_reparations || 0,
+    ca_cloture: x?.ca || 0,
+    benefice_cloture: x?.benefice || 0,
+    taux_benefice_cloture: x?.taux_benefice || 0,
+  });
+  const cParCle = new Map(C.familles.map((f) => [f.cle, f]));
+  const familles = R.familles.map((f) => {
+    const c = cParCle.get(f.cle);
+    const cats = new Map((c?.categories || []).map((x) => [x.categorie, x]));
+    return {
+      ...f,
+      ...resume(c),
+      categories: f.categories.map((cat) => ({ ...cat, ...resume(cats.get(cat.categorie)) })),
+    };
+  });
+  return { periode: { from, to }, ...R, totaux: { ...R.totaux, ...resume(C.totaux) }, familles };
+};
+
+/** Bénéfice par famille / catégorie d'une base (enPlus : familles à afficher même sans réparation). */
+const calculFamilles = (base, enPlus = new Map()) => {
   const { reps, depenses, nomsFamilles } = base;
 
   const vide = () => ({ nb: 0, ca: 0, caTTC: 0, encaisse: 0, cout_pieces: 0, commissions: 0, pieces_sans_cout: 0 });
@@ -1360,6 +1423,10 @@ exports.getBeneficeFamilles = async (from, to) => {
     const f = famille(r.cle, r.famille);
     if (!f.categories.has(r.categorie)) f.categories.set(r.categorie, vide());
     add(f, r); add(f.categories.get(r.categorie), r); add(total, r);
+  }
+  for (const [cle, x] of enPlus) {
+    const f = famille(cle, x.nom);
+    for (const cat of x.categories) if (!f.categories.has(cat)) f.categories.set(cat, vide());
   }
   // Dépenses rattachées à une famille (même si elle n'a aucune réparation sur la période)
   const generales = videDep();
@@ -1405,10 +1472,11 @@ exports.getBeneficeFamilles = async (from, to) => {
   };
   const scale = (dep, k) => ({ reparation: dep.reparation * k, diverse: dep.diverse * k, achats: dep.achats * k });
 
-  const lignes = [...familles.values()]
-    .map((f) => {
+  const lignes = [...familles.entries()]
+    .map(([cle, f]) => {
       const p = part(f);
       return {
+        cle,
         famille: f.nom,
         ...finaliser(f, p, f.dep),
         categories: [...f.categories.entries()]
@@ -1422,7 +1490,6 @@ exports.getBeneficeFamilles = async (from, to) => {
     .sort((a, b) => b.benefice - a.benefice);
 
   return {
-    periode: { from, to },
     cle_repartition: parCA ? "ca" : "nb_reparations",
     depenses_a_repartir: {
       reparation: r3(generales.reparation),
