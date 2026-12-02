@@ -147,6 +147,7 @@ exports.getAll = async (req, res) => {
         (st) =>
           (st.designation || '').toLowerCase().includes(s) ||
           (st.code || '').toLowerCase().includes(s) ||
+          (st.reference || '').toLowerCase().includes(s) ||
           (st.categorie?.nom || '').toLowerCase().includes(s) ||
           (st.objet?.nom || '').toLowerCase().includes(s) ||
           (st.typeArticle?.nom || '').toLowerCase().includes(s) ||
@@ -324,6 +325,7 @@ exports.create = async (req, res) => {
       observation: observation || '',
       // ✅ Fiche article
       code: code ? String(code).trim().toUpperCase() : null,
+      reference: String(req.body.reference || '').trim(),
       unite: unite || 'pièce',
       coutManuel: coutManuel !== undefined && coutManuel !== null && coutManuel !== '' ? Number(coutManuel) : null,
       commissionActive: commissionActive !== false,
@@ -382,7 +384,35 @@ exports.update = async (req, res) => {
     // ✅ Champs fiche article
     const { code, unite, coutManuel, commissionActive, isActive } = req.body;
     if (code !== undefined) stock.code = code ? String(code).trim().toUpperCase() : null;
+    if (req.body.reference !== undefined) stock.reference = String(req.body.reference || '').trim();
     if (req.body.designation !== undefined) stock.designation = req.body.designation;
+
+    // ✅ « Modifier tous les champs » (ADMIN ou permission stock_modifier_tout) :
+    //    classement, TVA même figée, CMP (historisé). Sinon ces champs sont ignorés / refusés comme avant.
+    const peutTout = ['ADMIN', 'SUPER_ADMIN'].includes(req.user.role) || (req.user.permissions || []).includes('stock_modifier_tout');
+    const avantTout = { categorie: stock.categorie, typeArticle: stock.typeArticle, objet: stock.objet, marque: stock.marque, modele: stock.modele, cmp: stock.cmp, tauxTVA: stock.tauxTVA };
+    if (peutTout) {
+      const refs = [['categorie', Categorie, true], ['typeArticle', TypeArticle, true], ['objet', Objet, false], ['marque', Marque, false], ['modele', Modele, false]];
+      for (const [champ, Modele_, obligatoire] of refs) {
+        if (req.body[champ] === undefined) continue;
+        const v = req.body[champ] === '' ? null : req.body[champ];
+        if (String(v ?? '') === String(stock[champ] ?? '')) continue;
+        if (!v) {
+          if (obligatoire) return res.status(400).json({ success: false, message: `${champ === 'categorie' ? 'Catégorie' : "Type d'article"} obligatoire` });
+          stock[champ] = null;
+          continue;
+        }
+        if (!mongoose.isValidObjectId(v) || !(await Modele_.exists({ _id: v }))) {
+          return res.status(400).json({ success: false, message: `Valeur invalide pour « ${champ} »` });
+        }
+        stock[champ] = v;
+      }
+      if (req.body.cmp !== undefined) {
+        const c = req.body.cmp === null || req.body.cmp === '' ? null : Number(req.body.cmp);
+        if (c !== null && !(c >= 0)) return res.status(400).json({ success: false, message: 'CMP invalide' });
+        stock.cmp = c;
+      }
+    }
     if (unite !== undefined) stock.unite = unite;
     if (coutManuel !== undefined) stock.coutManuel = coutManuel === null || coutManuel === '' ? null : Number(coutManuel);
     if (commissionActive !== undefined) stock.commissionActive = !!commissionActive;
@@ -397,7 +427,7 @@ exports.update = async (req, res) => {
       const t = req.body.tauxTVA === null || req.body.tauxTVA === '' ? null : Number(req.body.tauxTVA);
       if (t !== null && !(t >= 0 && t <= 100)) return res.status(400).json({ success: false, message: 'Taux de TVA invalide' });
       // ✅ TVA figée dès le premier mouvement (hors création de la ligne)
-      if (t !== stock.tauxTVA && await tvaVerrouillee(stock._id)) {
+      if (t !== stock.tauxTVA && !peutTout && await tvaVerrouillee(stock._id)) {
         return res.status(409).json({ success: false, code: 'TVA_FIGEE', message: 'La TVA de ce produit est figée : il a déjà eu des mouvements de stock.' });
       }
       stock.tauxTVA = t;
@@ -433,6 +463,17 @@ exports.update = async (req, res) => {
     if (observation !== undefined) stock.observation = observation;
 
     await stock.save();
+
+    // Historique des changements « sensibles » (classement, TVA, CMP)
+    const changes = {};
+    for (const k of Object.keys(avantTout)) {
+      if (String(avantTout[k] ?? '') !== String(stock[k] ?? '')) changes[k] = { old: avantTout[k] ?? null, new: stock[k] ?? null };
+    }
+    if (Object.keys(changes).length) {
+      try {
+        await logAction({ entityType: 'Stock', entityId: stock._id, action: 'UPDATE', userId: req.user._id, changes, req });
+      } catch (e) { logger.warn(`Historique stock non enregistré : ${e.message}`); }
+    }
 
     const populated = await populateStock(Stock.findById(stock._id));
 

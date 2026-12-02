@@ -206,7 +206,8 @@ exports.parametres = async (req, res) => {
   if (typeof commerce.modeComplet !== 'boolean') {
     commerce.modeComplet = !!(await DocumentVente.exists({ boutique, isDeleted: false, type: { $in: ['BC', 'BL'] } }));
   }
-  res.json({ success: true, data: { prixTTC: p.prixTTC, tauxTVA: p.tauxTVA, tauxTVAAutorises: p.tauxTVAAutorises, commerce, modeStock: p.modeStock } });
+  const { raccourcisEffectifs } = require('../utils/raccourcis');
+  res.json({ success: true, data: { prixTTC: p.prixTTC, tauxTVA: p.tauxTVA, tauxTVAAutorises: p.tauxTVAAutorises, commerce, modeStock: p.modeStock, raccourcis: raccourcisEffectifs(p.raccourcis) } });
 };
 
 // ============================================================
@@ -218,14 +219,14 @@ exports.articlesComptoir = async (req, res) => {
   const boutique = requireBoutiqueId();
   const q = { boutique, isActive: { $ne: false }, ...Stock.filtreUsage('vente') };
   const list = await Stock.find(q)
-    .select('code designation quantite prixIndicatif prixVente unite typeArticle marque modele categorie tauxTVA')
+    .select('code reference designation quantite prixIndicatif prixVente unite typeArticle marque modele categorie tauxTVA')
     .populate('typeArticle marque modele categorie', 'nom')
     .lean();
   const s = String(req.query.search || '').trim().toLowerCase();
   const label = (a) => Stock.nomDe(a);
   const data = list
-    .map((a) => ({ _id: a._id, code: a.code || '', designation: label(a) || a.code || 'Article', categorie: a.categorie?.nom || '', quantite: a.quantite, prix: Stock.prixVenteDe(a), unite: a.unite || '', tauxTVA: a.tauxTVA ?? null }))
-    .filter((a) => !s || a.code.toLowerCase() === s || `${a.code} ${a.designation} ${a.categorie}`.toLowerCase().includes(s))
+    .map((a) => ({ _id: a._id, code: a.code || '', reference: a.reference || '', designation: label(a) || a.code || 'Article', categorie: a.categorie?.nom || '', quantite: a.quantite, prix: Stock.prixVenteDe(a), unite: a.unite || '', tauxTVA: a.tauxTVA ?? null }))
+    .filter((a) => !s || a.code.toLowerCase() === s || a.reference.toLowerCase() === s || `${a.code} ${a.reference} ${a.designation} ${a.categorie}`.toLowerCase().includes(s))
     .sort((a, b) => a.designation.localeCompare(b.designation, 'fr'))
     .slice(0, 50);
   res.json({ success: true, data });

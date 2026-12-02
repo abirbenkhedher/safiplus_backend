@@ -91,6 +91,8 @@ const depenseSchema = new mongoose.Schema({
   // Métadonnées (communes)
   fournisseur: { type: String, trim: true, default: '' },
   factureNumero: { type: String, trim: true, default: '' },
+  // ✅ Ce que représente la dépense (ex. « Réparation climatiseur », « Achat câbles »)
+  designation: { type: String, trim: true, default: '', maxlength: 300 },
   dateDepense: { type: Date, default: Date.now, index: true },
 
   modePaiement: {

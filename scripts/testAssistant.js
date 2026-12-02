@@ -38,6 +38,7 @@ const api = async (method, url, { token, body } = {}) => {
 
 // ---------- Faux fournisseur (format OpenAI chat completions) ----------
 let dernierAppel = null;
+let nbAppels = 0; // appels réels au fournisseur (le cache n'en fait pas)
 const reponses = {
   normal: JSON.stringify({
     reponse: '1. Cliquez sur « Vente comptoir »\n2. **Encaisser**',
@@ -54,6 +55,7 @@ const faux = http.createServer((rq, rs) => {
   rq.on('data', (d) => { b += d; });
   rq.on('end', () => {
     dernierAppel = { url: rq.url, auth: rq.headers.authorization, body: JSON.parse(b || '{}') };
+    nbAppels += 1;
     const q = dernierAppel.body.messages?.at(-1)?.content || '';
     if (q.includes('sature') && (!q.includes('secours') || dernierAppel.body.model === 'modele-test')) { rs.writeHead(429); return rs.end('{}'); }
     if (q.includes('panne')) { rs.writeHead(500); return rs.end('boom'); }
@@ -217,6 +219,50 @@ async function main() {
     check('Backoffice : « traité » retire le retour de la liste à traiter', r.status === 200 && apres.body.data.liste.length === 0 && apres.body.data.synthese.AVIS_NEGATIF_A_TRAITER === 0, apres.body);
     r = await api('PATCH', '/assistant/retours/pas-un-id', { token: sup, body: { traite: true } });
     check('Backoffice : identifiant invalide → 400', r.status === 400, r.status);
+
+    // ---------- Cache des réponses (économie de tokens) ----------
+    let avant = nbAppels;
+    r = await question(owner, { question: 'Comment ajouter un produit ? normal', page: '/stock', espace: 'commerce' });
+    check('Cache : 1re question → appel à l\x27IA', r.status === 200 && nbAppels === avant + 1, nbAppels - avant);
+    await wait(200);
+    avant = nbAppels;
+    r = await question(owner, { question: '  comment AJOUTER un produit normal  ', page: '/stock', espace: 'commerce' });
+    check('Cache : même question (casse, ponctuation, espaces différents) → AUCUN appel, même réponse',
+      r.status === 200 && nbAppels === avant && /Vente comptoir/.test(r.body.data.reponse) && typeof r.body.data.restant === 'number', { appels: nbAppels - avant, r: r.body });
+    r = await question(owner, { question: 'Comment ajouter un produit ? normal', page: '/stock', espace: 'commerce', historique: [{ role: 'user', texte: 'avant' }] });
+    check('Cache : question dans une conversation → toujours l\x27IA (le contexte compte)', r.status === 200 && nbAppels === avant + 1);
+    avant = nbAppels;
+    r = await question(vend, { question: 'Comment ajouter un produit ? normal', page: '/stock', espace: 'commerce' });
+    check('Cache : autre rôle / autres droits → réponse séparée (appel à l\x27IA)', r.status === 200 && nbAppels === avant + 1);
+    avant = nbAppels;
+    r = await question(vend, { question: 'question inconnu du bot', page: '/stock' });
+    check('Cache : question sans réponse jamais mise en cache', r.status === 200 && nbAppels === avant + 1);
+    await wait(300);
+
+    // ---------- Journal de toutes les questions (super admin) ----------
+    r = await api('GET', '/assistant/journal/employes', { token: owner });
+    check('Journal : refusé au propriétaire d\x27une société (403)', r.status === 403, r.status);
+    r = await api('GET', '/assistant/journal', { token: vend });
+    check('Journal : refusé à un employé (403)', r.status === 403, r.status);
+    r = await api('GET', '/assistant/journal/employes', { token: sup });
+    const eVend = (r.body?.data?.employes || []).find((e) => String(e.user) === String(S.vend._id));
+    const eOwner = (r.body?.data?.employes || []).find((e) => String(e.user) === String(S.owner._id));
+    check('Journal par employé : nom, rôle, société, boutique, nombre de questions',
+      r.status === 200 && eVend?.userNom === 'vend_ia T' && eVend.role === 'COMMERCIAL' && eVend.organisation?.nom === 'Org Assistant' && eVend.nb >= 5, eVend);
+    check('Journal par employé : sans réponse et erreurs comptées, réponses du cache comptées',
+      eVend?.sansReponse >= 3 && eOwner?.depuisCache >= 1, { eVend, eOwner });
+    check('Journal : totaux (questions, employés, depuis le cache)',
+      r.body.data.totaux.employes >= 2 && r.body.data.totaux.depuisCache >= 1 && r.body.data.societes.some((x) => x.nom === 'Org Assistant'), r.body.data.totaux);
+    r = await api('GET', `/assistant/journal?user=${S.vend._id}`, { token: sup });
+    const lv = r.body?.data || [];
+    check('Journal d\x27un employé : seulement ses questions, avec la réponse donnée',
+      r.status === 200 && lv.length >= 5 && lv.every((x) => String(x.user) === String(S.vend._id)) && lv.some((x) => x.reponse && x.source === 'ia'), lv.length);
+    check('Journal : erreur du fournisseur tracée (source erreur, code)', lv.some((x) => x.source === 'erreur' && x.codeErreur === 'ASSISTANT_ERREUR'), lv.map((x) => x.source));
+    r = await api('GET', `/assistant/journal?user=${S.vend._id}&sansReponse=oui`, { token: sup });
+    check('Journal : filtre « sans réponse »', r.status === 200 && r.body.data.length >= 1 && r.body.data.every((x) => x.trouve === false || x.source === 'erreur'), r.body.data?.length);
+    r = await api('GET', '/assistant/journal/frequentes', { token: sup });
+    const fq = (r.body?.data || []).find((x) => /ajouter un produit/i.test(x.question));
+    check('Questions fréquentes : regroupées malgré casse / ponctuation, avec nb d\x27employés', r.status === 200 && fq?.nb >= 4 && fq.employes === 2 && fq.depuisCache >= 1, fq);
 
     while (n < QUOTA) { r = await question(vend, { question: 'normal' }); }
     check(`${QUOTA}e question : encore acceptée`, r.status === 200 && r.body.data.restant === 0, r);

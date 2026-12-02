@@ -280,6 +280,27 @@ async function main() {
       check('Ticket boutique A : son logo et son nom échappé', htmlA.includes(`<img src="${LOGO}"`) && htmlA.includes('Répar &lt;b&gt;Sami&lt;/b&gt;'));
     }
 
+    // ---------- Pannes : création rapide depuis le dossier de réparation (bouton +) ----------
+    {
+      const [Famille, Categorie] = ['Famille', 'Categorie'].map((n) => req(`src/models/${n}`));
+      const cat = await runAsSystem(async () => {
+        const fam = await Famille.create({ organisation: S.org._id, nom: 'GSM' });
+        return Categorie.create({ organisation: S.org._id, famille: fam._id, nom: 'Téléphone' });
+      });
+      await runAsSystem(async () => {
+        await User.create({ username: 'rep_perso', password: 'secret123', firstName: 'R', lastName: 'P', role: 'REPARATEUR', organisation: S.org._id, boutiques: [S.A._id], permissions: ['reparations'] });
+        await User.create({ username: 'sans_rep', password: 'secret123', firstName: 'S', lastName: 'R', role: 'COMMERCIAL', organisation: S.org._id, boutiques: [S.A._id], permissions: ['clients'] });
+      });
+      const tRep = { token: (await login('rep_perso')).body.data?.accessToken, boutique: A };
+      r = await api('POST', '/pannes', { ...tRep, body: { nom: 'Écran cassé', categorie: String(cat._id) } });
+      check('Panne créée depuis une réparation (permission « réparations » seule)', r.status === 201 && r.body?.data?.nom === 'Écran cassé', r.body);
+      r = await api('POST', '/pannes', { ...tRep, body: { nom: 'écran CASSÉ', categorie: String(cat._id) } });
+      check('Panne déjà existante (casse différente) refusée sans doublon (400)', r.status === 400, r.body);
+      const tSans = { token: (await login('sans_rep')).body.data?.accessToken, boutique: A };
+      r = await api('POST', '/pannes', { ...tSans, body: { nom: 'Batterie', categorie: String(cat._id) } });
+      check('Création de panne refusée sans « réparations » ni « pannes » (403)', r.status === 403, r.status);
+    }
+
     // ---------- Sauvegarde / restauration ----------
     const { sauvegarder, restaurer, listerSauvegardes } = req('src/services/backupService');
     const avant = {};

@@ -28,6 +28,7 @@ const AVAILABLE_MODULES = [
   'zones',
   'stock',
   'stock:read',
+  'stock_modifier_tout',    // modifier tous les champs d'un produit (classement, TVA figée, quantité, CMP)
   'depenses',
   'statistiques',
   'users',

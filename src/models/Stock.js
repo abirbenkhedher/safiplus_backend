@@ -55,7 +55,9 @@ const stockSchema = new mongoose.Schema({
   // ============================================================
   // ✅ FICHE ARTICLE (cahier des charges §4.1) — champs additionnels
   // ============================================================
-  code: { type: String, trim: true, uppercase: true, default: null },
+  code: { type: String, trim: true, uppercase: true, default: null }, // code-barres (douchette / caméra)
+  // ✅ Référence libre (fournisseur ou interne), distincte du code-barres ; recherchable
+  reference: { type: String, trim: true, default: '' },
   // ✅ Nom libre du produit (« Chargeur Samsung 25W »). null = nom construit
   //    Type + Marque + Modèle (pièces de réparation, articles existants).
   //    '' est ramené à null : l'index d'unicité traite « absent » et null pareil.

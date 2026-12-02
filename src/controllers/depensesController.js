@@ -140,6 +140,7 @@ exports.getAll = async (req, res) => {
         { numero: { $regex: s, $options: 'i' } },
         { fournisseur: { $regex: s, $options: 'i' } },
         { factureNumero: { $regex: s, $options: 'i' } },
+        { designation: { $regex: s, $options: 'i' } },
         { motifDiverse: { $regex: s, $options: 'i' } },
         { 'lignes.designation': { $regex: s, $options: 'i' } },
       ];
@@ -243,6 +244,7 @@ exports.create = async (req, res) => {
     fournisseur: fournisseur || '',
     fournisseurRef: fournisseurRef || null,
     factureNumero: factureNumero || '',
+    designation: String(req.body.designation || '').trim(),
     dateDepense: dateDepense ? new Date(dateDepense) : new Date(),
     modePaiement: modePaiement || 'ESPECES',
     observation: observation || '',
@@ -280,7 +282,7 @@ exports.update = async (req, res) => {
 
   const allowed = [
     'categorieDiverse', 'motifDiverse', 'fournisseur', 'fournisseurRef',
-    'factureNumero', 'dateDepense', 'modePaiement', 'observation',
+    'factureNumero', 'designation', 'dateDepense', 'modePaiement', 'observation',
   ];
   if (req.body.famille !== undefined) depense.famille = await checkFamille(req.body.famille);
   if (depense.type !== 'ACHAT') allowed.push('montant');

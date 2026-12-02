@@ -220,7 +220,8 @@ async function main() {
     check('Filtre statut annulé', r.body.data?.length === 1 && r.body.data[0].numero === v2.numero, r.body.data?.length);
 
     // ---------- Statistiques ----------
-    const per = `from=${jour(-1)}&to=${jour(0)}`;
+    // Période large (hier → demain) : vue globale en jours locaux, statistiques en jours UTC (test lancé vers minuit)
+    const per = `from=${jour(-1)}&to=${jour(1)}`;
     r = await api('GET', `/statistiques/ventes-occasion?${per}`, o());
     let st = r.body;
     check('Stats : 1 vente (hors annulée et supprimée), CA 1000', r.status === 200 && st.nb_ventes === 1 && st.ca === 1000, st);

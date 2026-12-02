@@ -17,13 +17,16 @@ const EDITABLE = [
   'commerce', // ✅ en-tête des documents de vente
   'rappelRetard', // ✅ rappel des réparations en retard (employés, délai)
   'logo', // ✅ logo imprimé sur les tickets de réparation (data URL, contrôlé)
+  'raccourcis', // ✅ raccourcis clavier (documents de vente, comptoir) — contrôlés
 ];
+const { normaliserRaccourcis, raccourcisEffectifs } = require('../utils/raccourcis');
 
 exports.getParametres = async (req, res) => {
   const boutique = requireBoutiqueId();
   const data = await getParametres(boutique);
   const avecLogo = await ParametresAtelier.findOne({ boutique }).select('+logo').lean();
   data.logo = avecLogo?.logo || '';
+  data.raccourcis = raccourcisEffectifs(data.raccourcis);
   res.json({
     success: true,
     data,
@@ -70,14 +73,17 @@ const appliquerParametres = async (boutique, body, req) => {
   const before = doc.toObject();
 
   if (body.tauxTVAAutorises !== undefined) {
+    // ✅ Ordre de saisie conservé : le PREMIER taux est la TVA par défaut (nouveaux produits, lignes libres)
     const l = [...new Set((Array.isArray(body.tauxTVAAutorises) ? body.tauxTVAAutorises : String(body.tauxTVAAutorises).split(/[;, ]+/))
-      .filter((x) => x !== '' && x !== null).map(Number))].sort((a, b) => a - b);
-    if (!l.length || l.some((t) => !(t >= 0 && t <= 100))) throw new AppError('Taux de TVA autorisés invalides (ex. : 7, 19)');
-    body = { ...body, tauxTVAAutorises: l };
+      .filter((x) => x !== '' && x !== null).map(Number))];
+    if (!l.length || l.some((t) => !(t >= 0 && t <= 100))) throw new AppError('Taux de TVA autorisés invalides (ex. : 19, 7)');
+    body = { ...body, tauxTVAAutorises: l, tauxTVA: l[0] };
   }
   if (body.logo !== undefined) body = { ...body, logo: normaliserLogo(body.logo) };
   if (body.rappelRetard !== undefined) body = { ...body, rappelRetard: await normaliserRappel(body.rappelRetard, req) };
+  if (body.raccourcis !== undefined) body = { ...body, raccourcis: normaliserRaccourcis(body.raccourcis) };
   for (const k of EDITABLE) if (body[k] !== undefined) doc[k] = body[k];
+  if (body.raccourcis !== undefined) doc.markModified('raccourcis');
 
   // §5 : changement de mode de stock = validation explicite + historique
   const { modeStock, confirmationModeStock, motifModeStock } = body;
@@ -96,7 +102,10 @@ const appliquerParametres = async (boutique, body, req) => {
 
   const changes = {};
   for (const k of [...EDITABLE, 'modeStock']) {
-    if (String(before[k]) !== String(doc[k])) {
+    const differ = k === 'raccourcis'
+      ? JSON.stringify(before[k] || {}) !== JSON.stringify(doc[k] || {})
+      : String(before[k]) !== String(doc[k]);
+    if (differ) {
       // Le logo (image) n'est pas recopié dans l'historique : seulement le fait qu'il a changé
       changes[k] = k === 'logo' ? { old: before.logo ? 'logo' : '', new: doc.logo ? 'nouveau logo' : '' } : { old: before[k], new: doc[k] };
     }

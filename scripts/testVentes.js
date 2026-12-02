@@ -118,6 +118,31 @@ async function main() {
     let mc = await api('GET', '/ventes/parametres', o());
     check('Mode simple par défaut (boutique sans BC / BL)', mc.status === 200 && mc.body.data.commerce.modeComplet === false, mc.body);
 
+    // ---------- Raccourcis clavier (Paramètres > Raccourcis clavier) ----------
+    {
+      const rc = mc.body.data.raccourcis;
+      check('Raccourcis par défaut : F1 enregistrer, F2 valider (documents), F2 encaisser (comptoir)',
+        rc?.document?.enregistrer === 'F1' && rc?.document?.valider === 'F2' && rc?.comptoir?.encaisser === 'F2', rc);
+      check('Raccourcis par défaut : achats (F2 valider, F4 fournisseur) et nouvelle pièce (F2 enregistrer + nouvelle)',
+        rc?.achat?.valider === 'F2' && rc?.achat?.fournisseur === 'F4' && rc?.piece?.enregistrerNouveau === 'F2', rc);
+      let x = await api('PUT', '/atelier/parametres', o({ body: { raccourcis: { document: { enregistrer: 'F5' } } } }));
+      check('Raccourci F5 (recharge la page) refusé (400)', x.status === 400, x.body);
+      x = await api('PUT', '/atelier/parametres', o({ body: { raccourcis: { document: { enregistrer: 'F2' } } } }));
+      check('Touche déjà utilisée par une autre action refusée (400)', x.status === 400, x.body);
+      x = await api('PUT', '/atelier/parametres', o({ body: { raccourcis: { document: { ligneLibre: 'A' } } } }));
+      check('Lettre seule refusée (gênerait la saisie)', x.status === 400, x.body);
+      x = await api('PUT', '/atelier/parametres', o({ body: { raccourcis: { document: { enregistrer: 'F8', ligneLibre: 'Alt+L' }, comptoir: { reimprimer: '' } } } }));
+      check('Raccourcis modifiés enregistrés', x.status === 200, x.body);
+      const apres = (await api('GET', '/ventes/parametres', o())).body.data.raccourcis;
+      check('Raccourcis lus par la vente : modifiés + défauts + désactivé',
+        apres.document.enregistrer === 'F8' && apres.document.ligneLibre === 'Alt+L' && apres.document.valider === 'F2' && apres.comptoir.reimprimer === '' && apres.comptoir.encaisser === 'F2', apres);
+      const atelier = (await api('GET', '/atelier/parametres', o())).body.data.raccourcis;
+      check('Raccourcis renvoyés à l\'écran des paramètres', atelier?.document?.enregistrer === 'F8', atelier);
+      await api('PUT', '/atelier/parametres', o({ body: { raccourcis: {} } })); // retour aux valeurs par défaut
+      const reset = (await api('GET', '/ventes/parametres', o())).body.data.raccourcis;
+      check('Raccourcis remis par défaut', reset.document.enregistrer === 'F1' && reset.comptoir.reimprimer === 'F9', reset);
+    }
+
     // ---------- Paramètres + stock ----------
     let r = await api('PUT', '/atelier/parametres', o({ body: {
       modeStock: 'detaille', confirmationModeStock: true, prixTTC: true, tauxTVA: 19,
@@ -165,8 +190,12 @@ async function main() {
     check('Sans mouvement : TVA modifiable (19 → 7)', r.status === 200 && r.body.data.tauxTVA === 7, r.body);
     await api('POST', `/stock/${piece}/increment`, o({ body: { delta: 1 } }));
     await api('POST', `/stock/${piece}/increment`, o({ body: { delta: -1 } }));
+    r = await api('PUT', `/stock/${piece}`, { token: tRep, boutique: A, body: { tauxTVA: 19 } });
+    check('Après un mouvement : TVA figée pour un réparateur (409 TVA_FIGEE)', r.status === 409 && r.body.code === 'TVA_FIGEE', r.body);
+    // ✅ ADMIN (« modifier tous les champs ») : TVA modifiable même figée, changement historisé
     r = await api('PUT', `/stock/${piece}`, o({ body: { tauxTVA: 19 } }));
-    check('Après un mouvement : TVA figée (409 TVA_FIGEE)', r.status === 409 && r.body.code === 'TVA_FIGEE', r.body);
+    check('Admin : TVA figée modifiable quand même (19)', r.status === 200 && r.body.data.tauxTVA === 19, r.body);
+    r = await api('PUT', `/stock/${piece}`, o({ body: { tauxTVA: 7 } }));
     r = await api('PUT', `/stock/${piece}`, o({ body: { tauxTVA: 7, prixVente: 125 } }));
     check('Même TVA renvoyée : pas de blocage (autres champs modifiés)', r.status === 200 && r.body.data.prixVente === 125, r.body);
     r = await api('GET', '/stock?usage=mixte', o());
@@ -189,8 +218,37 @@ async function main() {
     r = await api('POST', `/stock/${piece}/entree`, { token: tVend, boutique: A, body: { quantite: 1, coutUnitaireHT: 10 } });
     check('Entrée en stock sans permission stock → 403', r.status === 403, r.status);
 
+    // ---- Modifier tous les champs (ADMIN / permission stock_modifier_tout), référence ----
+    {
+      r = await api('PUT', `/stock/${piece}`, o({ body: { reference: 'REF-ECRAN-01', code: 'ECR1' } }));
+      check('Référence enregistrée, distincte du code-barres', r.status === 200 && r.body.data.reference === 'REF-ECRAN-01' && r.body.data.code === 'ECR1', r.body.data);
+      r = await api('GET', '/ventes/comptoir/articles?search=ref-ecran-01', o());
+      check('Comptoir : article trouvé par sa référence', (r.body.data || []).length === 1 && r.body.data[0].reference === 'REF-ECRAN-01', r.body.data);
+      r = await api('GET', '/stock?search=REF-ECRAN', o());
+      check('Liste du stock : recherche par référence', (r.body.data || []).some((x) => String(x._id) === String(piece)), r.body.data?.length);
+      // Réparateur sans la permission : classement et CMP ignorés
+      r = await api('PUT', `/stock/${piece}`, { token: tRep, boutique: A, body: { typeArticle: S.ta2._id, cmp: 1 } });
+      check('Sans permission : type et CMP non modifiés', r.status === 200 && String(r.body.data.typeArticle?._id || r.body.data.typeArticle) === String(S.ta._id) && r.body.data.cmp !== 1, r.body.data);
+      r = await api('PUT', `/stock/${piece}`, o({ body: { typeArticle: S.ta2._id, cmp: 55 } }));
+      check('Admin : type d\'article et CMP modifiés', r.status === 200 && String(r.body.data.typeArticle?._id || r.body.data.typeArticle) === String(S.ta2._id) && r.body.data.cmp === 55, r.body.data);
+      r = await api('PUT', `/stock/${piece}`, o({ body: { typeArticle: '' } }));
+      check('Admin : type d\'article obligatoire (400)', r.status === 400, r.body);
+      r = await api('PUT', `/stock/${piece}`, o({ body: { typeArticle: S.ta._id, cmp: 57 } })); // état d'avant
+      check('Admin : retour à l\'état d\'avant', r.status === 200 && r.body.data.cmp === 57, r.body.data);
+      // Dépense : désignation (« c'est quoi cette dépense »)
+      r = await api('POST', '/depenses', o({ body: { type: 'DIVERSE', categorieDiverse: 'Autre', montant: 12, factureNumero: 'F-77', designation: 'Réparation climatiseur' } }));
+      check('Dépense : désignation enregistrée', r.status === 201 && r.body.data?.designation === 'Réparation climatiseur', r.body);
+      r = await api('GET', '/depenses?search=climatiseur', o());
+      const lDep = r.body.data || r.body.depenses || [];
+      check('Dépenses : recherche par désignation', lDep.some((d) => d.designation === 'Réparation climatiseur'), r.body);
+    }
+
     r = await api('PUT', '/atelier/parametres', o({ body: { tauxTVAAutorises: '19, 7' } }));
-    check('Paramètre « taux proposés » : 7, 19 (trié)', r.status === 200 && JSON.stringify(r.body.data?.tauxTVAAutorises) === '[7,19]', r.body.data?.tauxTVAAutorises);
+    check('Taux proposés : ordre de saisie gardé (19, 7), le 1er = TVA par défaut',
+      r.status === 200 && JSON.stringify(r.body.data?.tauxTVAAutorises) === '[19,7]' && r.body.data?.tauxTVA === 19, r.body.data);
+    r = await api('PUT', '/atelier/parametres', o({ body: { tauxTVAAutorises: '7, 19' } }));
+    check('Taux proposés « 7, 19 » : TVA par défaut = 7', r.status === 200 && r.body.data?.tauxTVA === 7, r.body.data);
+    r = await api('PUT', '/atelier/parametres', o({ body: { tauxTVAAutorises: '19, 7' } })); // défaut 19 pour la suite
     r = await api('POST', '/stock', o({ body: { categorie: S.cat._id, typeArticle: S.ta2._id, quantite: 5, prixIndicatif: 30, code: 'CABLE1', usage: 'vente', tauxTVA: 7, coutUnitaire: 20 } }));
     const cable = r.body.data?._id;
     check('Produit : TVA 7 %, coût d\'achat 20 → CMP et dernier coût 20', r.body.data?.tauxTVA === 7 && r.body.data.cmp === 20 && r.body.data.dernierCoutAchat === 20, r.body.data);

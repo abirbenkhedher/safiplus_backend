@@ -46,11 +46,14 @@ router.get('/:id', (req, res, next) => {
 // ============================================================
 // ✅ POST/PUT : Écriture accessible avec "pannes" OU ADMIN
 // ============================================================
+// ✅ Création aussi avec "reparations" (bouton + du dossier de réparation, comme les marques) :
+//    une panne saisie dans une réparation était déjà créée automatiquement à l'enregistrement.
 router.post('/', (req, res, next) => {
   const user = req.user;
   const hasAccess =
     ['ADMIN', 'SUPER_ADMIN'].includes(user.role) ||
-    user.permissions?.includes('pannes');
+    user.permissions?.includes('pannes') ||
+    user.permissions?.includes('reparations');
 
   if (!hasAccess) {
     return res.status(403).json({
