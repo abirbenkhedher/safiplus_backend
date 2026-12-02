@@ -17,7 +17,7 @@ const DEFAULTS = {
   commissionSurSAV: false,
   periodicitePaie: 'mensuelle',
   commerce: {
-    raisonSociale: '', matriculeFiscal: '', registreCommerce: '', adresse: '', telephone: '',
+    raisonSociale: '', matriculeFiscal: '', registreCommerce: '', adresse: '', telephone: '', telephone2: '',
     email: '', rib: '', piedPage: '', timbreFiscal: 1, validiteDevisJours: 15, delaiPaiementJours: 0,
     caisseObligatoire: false, prixTTC: true, modeComplet: false,
   },

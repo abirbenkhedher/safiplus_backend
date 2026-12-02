@@ -64,7 +64,7 @@ const documentVenteSchema = new mongoose.Schema({
   },
   vendeurSnapshot: {
     raisonSociale: String, matriculeFiscal: String, registreCommerce: String, adresse: String,
-    telephone: String, email: String, rib: String, piedPage: String, boutique: String,
+    telephone: String, telephone2: String, email: String, rib: String, piedPage: String, boutique: String,
   },
 
   prixSaisis: { type: String, enum: ['HT', 'TTC'], default: 'TTC' },

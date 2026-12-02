@@ -656,7 +656,7 @@ const generateTicketHTML = async (reparation, options = {}) => {
     <div class="shop-info">
       ${boutiqueName ? `<div class="shop-name">${esc(boutiqueName)}</div>` : ''}
       ${boutiqueAddress ? `<div class="shop-address">${esc(boutiqueAddress)}</div>` : ''}
-      ${boutiquePhone ? `<div class="shop-phones">Tél : ${esc(boutiquePhone)}</div>` : ''}
+      ${boutiquePhone ? `<div class="shop-phones">${esc(boutiquePhone)}</div>` : ''}
       ${boutiqueEmail ? `<div class="shop-phones">${esc(boutiqueEmail)}</div>` : ''}
     </div>
 

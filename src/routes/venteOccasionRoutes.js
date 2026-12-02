@@ -11,6 +11,7 @@ const router = express.Router();
 router.use(requireAuth, requireModule('atelier'), requireAnyPermission(['ventes_occasion', 'reparations']));
 
 router.get('/referentiel', c.referentiel);
+router.get('/identite', c.identite);
 router.post('/etats', c.ajouterEtat);
 router.get('/alertes', c.alertes);
 router.post('/alertes/vu', c.marquerVu);

@@ -30,6 +30,13 @@ exports.ajouterEtat = async (req, res) => {
   res.status(201).json({ success: true, message: `État « ${nom} » ajouté`, nom, data: await svc.referentiel() });
 };
 
+// GET /identite : en-tête du bon imprimé (nom, adresse, les deux téléphones) de la boutique active
+exports.identite = async (req, res) => {
+  const { identiteBoutique } = require('../services/identiteBoutique');
+  const { requireBoutiqueId } = require('../services/atelierService');
+  res.json({ success: true, data: await identiteBoutique({ boutique: requireBoutiqueId() }) });
+};
+
 exports.list = async (req, res) => {
   res.json({ success: true, data: await svc.list(req.query) });
 };

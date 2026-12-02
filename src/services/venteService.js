@@ -665,7 +665,7 @@ const snapshotVendeur = (params, boutique) => {
   return {
     raisonSociale: c.raisonSociale || boutique?.nom || '', matriculeFiscal: c.matriculeFiscal || '',
     registreCommerce: c.registreCommerce || '', adresse: c.adresse || boutique?.adresse || '',
-    telephone: c.telephone || boutique?.telephone || '', email: c.email || boutique?.email || '',
+    telephone: c.telephone || boutique?.telephone || '', telephone2: c.telephone2 || '', email: c.email || boutique?.email || '',
     rib: c.rib || '', piedPage: c.piedPage || '', boutique: boutique?.nom || '',
   };
 };

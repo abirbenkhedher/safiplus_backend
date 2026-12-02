@@ -34,6 +34,7 @@ const parametresSchema = new mongoose.Schema({
     registreCommerce: { type: String, trim: true, default: '' },
     adresse: { type: String, trim: true, default: '' },
     telephone: { type: String, trim: true, default: '' },
+    telephone2: { type: String, trim: true, default: '' }, // 2e numéro imprimé à côté du premier
     email: { type: String, trim: true, default: '' },
     rib: { type: String, trim: true, default: '' },
     piedPage: { type: String, trim: true, default: '' },
