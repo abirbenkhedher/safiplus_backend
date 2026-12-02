@@ -57,6 +57,10 @@ const parametresSchema = new mongoose.Schema({
     utilisateurs: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
   },
 
+  // ✅ Logo de la boutique (image data URL, ≤ 150 Ko) imprimé sur les tickets de réparation.
+  //    Non chargé par défaut (select: false) : les calculs courants n'en ont pas besoin.
+  logo: { type: String, default: '', select: false },
+
   // ✅ Grille de la vente comptoir choisie par la boutique (ordre = affichage). Vide = automatique (plus vendus)
   grilleComptoir: [{ type: mongoose.Schema.Types.ObjectId, ref: "Stock" }],
 

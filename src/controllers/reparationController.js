@@ -13,6 +13,7 @@ const commissionService = require('../services/commissionService');
 const { getParametres } = require('../services/atelierService');
 const pdfService = require('../services/pdfService');
 const smsService = require('../services/smsService');
+const { identiteBoutique } = require('../services/identiteBoutique');
 const venteService = require('../services/venteService');
 
 // ✅ Statuts : libellés normalisés (accents, tirets, réparé/réparée...)
@@ -1557,6 +1558,12 @@ exports.delete = async (req, res) => {
 // ============================================================
 // GET - Générer le PDF du reçu
 // ============================================================
+// ✅ En-tête du ticket = identité de la boutique du dossier (jamais celle de la plateforme)
+const optionsIdentite = async (reparation) => {
+  const id = await identiteBoutique(reparation, { avecLogo: true });
+  return { boutiqueName: id.nom, boutiqueAddress: id.adresse, boutiquePhone: id.telephone, boutiqueEmail: id.email, logo: id.logo };
+};
+
 exports.generatePDF = async (req, res) => {
   try {
     const reparation = await getFullPopulate(Reparation.findById(req.params.id));
@@ -1567,10 +1574,7 @@ exports.generatePDF = async (req, res) => {
     await assurerSuiviToken(reparation); // ✅ anciens dossiers : code de suivi créé à la demande
 
     const options = {
-      boutiqueName: process.env.BOUTIQUE_NAME || 'ATELIER PRO',
-      boutiqueAddress: process.env.BOUTIQUE_ADDRESS || 'Adresse',
-      boutiquePhone: process.env.BOUTIQUE_PHONE || 'Tél',
-      boutiqueEmail: process.env.BOUTIQUE_EMAIL || '',
+      ...(await optionsIdentite(reparation)),
       footerMessage: process.env.TICKET_FOOTER || 'Merci de votre confiance!',
       offsetLeft: parseFloat(req.query.offsetLeft) || 0.2,
       offsetRight: parseFloat(req.query.offsetRight) || 0.2,
@@ -1600,10 +1604,7 @@ exports.getTicketHTML = async (req, res) => {
     await assurerSuiviToken(reparation); // ✅ anciens dossiers : code de suivi créé à la demande
 
     const options = {
-      boutiqueName: process.env.BOUTIQUE_NAME || 'ATELIER PRO',
-      boutiqueAddress: process.env.BOUTIQUE_ADDRESS || 'Adresse',
-      boutiquePhone: process.env.BOUTIQUE_PHONE || 'Tél',
-      boutiqueEmail: process.env.BOUTIQUE_EMAIL || '',
+      ...(await optionsIdentite(reparation)),
       footerMessage: process.env.TICKET_FOOTER || 'Merci de votre confiance!',
     };
 

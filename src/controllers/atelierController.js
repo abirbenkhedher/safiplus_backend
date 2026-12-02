@@ -16,11 +16,14 @@ const EDITABLE = [
   'prixTTC', 'tauxTVA', 'tauxTVAAutorises', 'remisesDeduites', 'commissionSurSAV', 'periodicitePaie',
   'commerce', // ✅ en-tête des documents de vente
   'rappelRetard', // ✅ rappel des réparations en retard (employés, délai)
+  'logo', // ✅ logo imprimé sur les tickets de réparation (data URL, contrôlé)
 ];
 
 exports.getParametres = async (req, res) => {
   const boutique = requireBoutiqueId();
   const data = await getParametres(boutique);
+  const avecLogo = await ParametresAtelier.findOne({ boutique }).select('+logo').lean();
+  data.logo = avecLogo?.logo || '';
   res.json({
     success: true,
     data,
@@ -50,9 +53,19 @@ const normaliserRappel = async (r, req) => {
   return { actif: r.actif !== false, intervalleMinutes: intervalle, tous, utilisateurs: visibles.map((u) => u._id) };
 };
 
+// ✅ Logo : image PNG / JPEG / WebP en data URL, 150 Ko max ('' = pas de logo)
+const LOGO_MAX = 150 * 1024;
+const normaliserLogo = (logo) => {
+  const v = String(logo ?? '').trim();
+  if (!v) return '';
+  if (!/^data:image\/(png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/.test(v)) throw new AppError('Logo invalide : choisissez une image PNG, JPEG ou WebP');
+  if (v.length > LOGO_MAX) throw new AppError('Logo trop lourd (150 Ko maximum) : choisissez une image plus petite');
+  return v;
+};
+
 /** Applique les paramètres reçus à UNE boutique (dans le contexte tenant courant). */
 const appliquerParametres = async (boutique, body, req) => {
-  let doc = await ParametresAtelier.findOne({ boutique });
+  let doc = await ParametresAtelier.findOne({ boutique }).select('+logo');
   if (!doc) doc = new ParametresAtelier({ boutique });
   const before = doc.toObject();
 
@@ -62,6 +75,7 @@ const appliquerParametres = async (boutique, body, req) => {
     if (!l.length || l.some((t) => !(t >= 0 && t <= 100))) throw new AppError('Taux de TVA autorisés invalides (ex. : 7, 19)');
     body = { ...body, tauxTVAAutorises: l };
   }
+  if (body.logo !== undefined) body = { ...body, logo: normaliserLogo(body.logo) };
   if (body.rappelRetard !== undefined) body = { ...body, rappelRetard: await normaliserRappel(body.rappelRetard, req) };
   for (const k of EDITABLE) if (body[k] !== undefined) doc[k] = body[k];
 
@@ -82,7 +96,10 @@ const appliquerParametres = async (boutique, body, req) => {
 
   const changes = {};
   for (const k of [...EDITABLE, 'modeStock']) {
-    if (String(before[k]) !== String(doc[k])) changes[k] = { old: before[k], new: doc[k] };
+    if (String(before[k]) !== String(doc[k])) {
+      // Le logo (image) n'est pas recopié dans l'historique : seulement le fait qu'il a changé
+      changes[k] = k === 'logo' ? { old: before.logo ? 'logo' : '', new: doc.logo ? 'nouveau logo' : '' } : { old: before[k], new: doc[k] };
+    }
   }
   await logAction({ entityType: 'ParametresAtelier', entityId: doc._id, action: 'UPDATE', userId: req.user._id, changes, req });
 };

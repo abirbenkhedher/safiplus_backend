@@ -136,7 +136,7 @@ Le reste dû apparaît ensuite dans Clients → « Qui me doit » et dans Paieme
 - La page a un onglet par type de document (factures, devis, tickets, retours) et des filtres (période, statut, paiement, recherche).
 - Une facture validée ne se modifie plus : on la corrige par un retour / avoir.`, videos: ['page-ventes'] },
   { module: 'commercial', titre: 'Facture : en-tête, matricule fiscal, timbre, bons de livraison', texte: `
-Configuration → Paramètres → « Documents de vente » : raison sociale, matricule fiscal, registre de commerce, adresse, RIB, pied de page, timbre fiscal, validité des devis, délai de paiement. « Mode complet » ajoute les bons de commande et bons de livraison. Le matricule fiscal du client se saisit dans sa fiche client.` },
+Configuration → Paramètres → onglet « Atelier & stock », carte « Identité de la boutique » : nom affiché (raison sociale), adresse, téléphone, email et logo (imprimés sur les tickets de réparation et les factures, et en signature des SMS). Onglet « Ventes & documents » : matricule fiscal, registre de commerce, RIB, pied de page, timbre fiscal, validité des devis, délai de paiement. « Mode complet » ajoute les bons de commande et bons de livraison. Le matricule fiscal du client se saisit dans sa fiche client.` },
   { module: 'commercial', titre: 'Caisse : ouvrir, entrée/sortie, fermer', texte: `
 - Ouvrir : Fin de journée → onglet « 1. Caisse » → « Ouvrir la caisse » (avec le fond de caisse). Aussi proposé au comptoir.
 - Si le paramètre « Caisse obligatoire » est activé, on ne peut pas encaisser en espèces sans caisse ouverte.
@@ -223,7 +223,7 @@ Menu « Achats & fournisseurs » : onglet « Commandes & factures d'achat » («
   { titre: 'Ajouter un employé et ses droits', texte: `
 (Administrateur) Configuration → Utilisateurs → « Nouvel utilisateur » : nom, identifiant, mot de passe, Rôle (admin, commercial ou réparateur), Boutiques où il travaille, puis cocher les droits par module (Ventes, Atelier…). Un commercial est déconnecté automatiquement après 10 minutes d'inactivité.` },
   { titre: 'Paramètres de la société', texte: `
-(Administrateur) Configuration → Paramètres : Documents de vente (en-tête des factures), Mode complet (bons de commande / livraison), Caisse obligatoire, Timbre fiscal, Gestion du stock (mode et méthode de valorisation : coût moyen pondéré recommandé), Bases de calcul (TVA, prix saisis TTC, bases des commissions), Rappel des réparations en retard. Les boutiques se gèrent dans « Mes boutiques » (propriétaire).` },
+(Administrateur) Configuration → Paramètres : Identité de la boutique (nom, adresse, téléphone, logo du ticket), Documents de vente (mentions des factures), Mode complet (bons de commande / livraison), Caisse obligatoire, Timbre fiscal, Gestion du stock (mode et méthode de valorisation : coût moyen pondéré recommandé), Bases de calcul (TVA, prix saisis TTC, bases des commissions), Rappel des réparations en retard. Les boutiques se gèrent dans « Mes boutiques » (propriétaire).` },
 ];
 
 module.exports = { PAGES, VIDEOS, FICHES };

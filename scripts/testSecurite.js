@@ -206,7 +206,7 @@ async function main() {
     check('Import .xls : message clair (enregistrer en .xlsx)', r.status >= 400 && /\.xlsx/.test(r.body?.message || JSON.stringify(r.body)), r);
 
     // ---------- Abonnement par organisation ----------
-    const SA = (await login('super_s')).body.data?.accessToken;
+    const SA =(await login('super_s')).body.data?.accessToken;
     const jourRel = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
     const majAbo = (abonnement, extra = {}) => api('PUT', `/organisations/${S.org._id}`, { token: SA, body: { abonnement, ...extra } });
     const etat = async () => (await api('GET', '/auth/me', o)).body.data?.organisation?.abonnement;
@@ -246,6 +246,39 @@ async function main() {
     r = await api('GET', '/organisations', { token: SA });
     check('Liste des organisations : état de l\'abonnement fourni', r.body.data?.find((x) => String(x._id) === String(S.org._id))?.etatAbonnement?.statut === 'illimite', r.body.data?.[0]?.etatAbonnement);
     await majAbo({}, { maxUtilisateurs: 0 });
+
+    // ---------- Ticket de réparation : identité propre à chaque boutique ----------
+    const oT = { token: (await login('owner_s')).body.data.accessToken, boutique: A }; // jeton neuf (expiration 3 s)
+    const LOGO = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    r = await api('PUT', '/atelier/parametres', { ...oT, body: { commerce: { raisonSociale: 'Répar <b>Sami</b>', adresse: 'Rue du Test', telephone: '71 000 000' }, logo: LOGO } });
+    check('Paramètres : en-tête + logo de la boutique enregistrés', r.status === 200, r);
+    r = await api('PUT', '/atelier/parametres', { ...oT, body: { logo: 'javascript:alert(1)' } });
+    check('Logo qui n\'est pas une image refusé (400)', r.status === 400, r.status);
+    r = await api('PUT', '/atelier/parametres', { ...oT, body: { logo: `data:image/png;base64,${'A'.repeat(200 * 1024)}` } });
+    check('Logo de plus de 150 Ko refusé (400)', r.status === 400, r.status);
+    r = await api('GET', '/atelier/parametres', oT);
+    check('Paramètres : logo renvoyé à l\'écran des paramètres', r.body?.data?.logo === LOGO, r.body?.data?.logo?.slice(0, 40));
+    {
+      const { identiteBoutique } = req('src/services/identiteBoutique');
+      const { generateTicketHTML } = req('src/services/pdfService');
+      const [Organisation, Boutique] = ['Organisation', 'Boutique'].map((n) => req(`src/models/${n}`));
+      const idA = await runAsSystem(() => identiteBoutique({ boutique: S.A._id }, { avecLogo: true }));
+      check('Identité boutique A = son en-tête (nom, adresse, téléphone, logo)', idA.nom === 'Répar <b>Sami</b>' && idA.adresse === 'Rue du Test' && idA.telephone === '71 000 000' && idA.logo === LOGO, idA);
+      const idB = await runAsSystem(async () => {
+        const orgB = await Organisation.create({ nom: 'Autre Société' });
+        const B = await Boutique.create({ organisation: orgB._id, nom: 'Agence B', code: 'TSTB', telephone: '98 111 222' });
+        return identiteBoutique({ boutique: B._id }, { avecLogo: true });
+      });
+      check('Autre société sans en-tête : son propre nom et téléphone, aucun logo', idB.nom === 'Autre Société' && idB.telephone === '98 111 222' && idB.logo === '', idB);
+      const html = await generateTicketHTML(
+        { numero: 'TSTB-R1', createdAt: new Date(), client: { nom: '<script>alert(1)</script>', phone: '20000000' }, observation: '<img src=x onerror=alert(1)>', prix: 10, acompte: 0 },
+        { boutiqueName: idB.nom, boutiquePhone: idB.telephone, logo: idB.logo }
+      );
+      check('Ticket d\'une autre société : rien de la boutique A ni de la plateforme', html.includes('Autre Société') && html.includes('98 111 222') && !/Sami|Haouaria|20 417 056|alt="Logo"/.test(html), html.slice(-600));
+      check('Ticket : données saisies échappées (pas de script exécuté à l\'impression)', !html.includes('<script>alert') && !html.includes('<img src=x') && html.includes('&lt;script&gt;'));
+      const htmlA = await generateTicketHTML({ numero: 'TSTS-R1', createdAt: new Date(), client: { nom: 'X' } }, { boutiqueName: idA.nom, logo: idA.logo });
+      check('Ticket boutique A : son logo et son nom échappé', htmlA.includes(`<img src="${LOGO}"`) && htmlA.includes('Répar &lt;b&gt;Sami&lt;/b&gt;'));
+    }
 
     // ---------- Sauvegarde / restauration ----------
     const { sauvegarder, restaurer, listerSauvegardes } = req('src/services/backupService');

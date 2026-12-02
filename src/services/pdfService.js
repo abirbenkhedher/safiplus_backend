@@ -1,6 +1,4 @@
 const PDFDocument = require('pdfkit');
-const fs = require('fs');
-const path = require('path');
 const logger = require('../config/logger');
 const QRCode = require('qrcode');
 
@@ -75,60 +73,27 @@ const formatPannes = (pannes) => {
 };
 
 // ============================================================
-// ✅ Helper : lire le logo en base64
-// ============================================================
-const getLogoDataUrl = () => {
-  try {
-    const possiblePaths = [
-      path.join(__dirname, '..', 'assets', 'logo.png'),
-      path.join(__dirname, '..', '..', 'assets', 'logo.png'),
-      path.join(__dirname, '..', 'public', 'logo.png'),
-    ];
+// ✅ Échappement HTML : toutes les données saisies (client, observation, boutique…) passent par esc()
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-    for (const logoPath of possiblePaths) {
-      if (fs.existsSync(logoPath)) {
-        const logoBuffer = fs.readFileSync(logoPath);
-        const base64 = logoBuffer.toString('base64');
-        const ext = path.extname(logoPath).slice(1).toLowerCase();
-        const mimeType =
-          ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : 'image/png';
-        return `data:${mimeType};base64,${base64}`;
-      }
-    }
-
-    console.warn('⚠️ Logo introuvable dans les chemins :', possiblePaths);
-    return null;
-  } catch (err) {
-    console.error('Erreur lecture logo:', err);
-    return null;
-  }
-};
+// ✅ Logo de la boutique : uniquement une image en data URL (pas d'URL externe ni de HTML)
+const logoValide = (logo) => (/^data:image\/(png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/.test(String(logo || '')) ? logo : '');
 
 const generateTicketContent = (reparation, options = {}) => {
   const {
-    boutiqueName = process.env.BOUTIQUE_NAME || 'ATELIER PRO',
-    boutiqueAddress = process.env.BOUTIQUE_ADDRESS || 'Adresse non configurée',
-    boutiquePhone = process.env.BOUTIQUE_PHONE || 'Tél: XX XXX XXX',
-    boutiqueEmail = process.env.BOUTIQUE_EMAIL || '',
+    boutiqueName = '',
+    boutiqueAddress = '',
+    boutiquePhone = '',
+    boutiqueEmail = '',
     width = 48,
     footerMessage = 'Merci de votre confiance!',
   } = options;
 
   const lines = [];
 
-  lines.push({
-    text: centerText(boutiqueName, width),
-    size: 'large',
-    bold: true,
-  });
-  lines.push({
-    text: centerText(boutiqueAddress, width),
-    size: 'small',
-  });
-  lines.push({
-    text: centerText(boutiquePhone, width),
-    size: 'small',
-  });
+  if (boutiqueName) lines.push({ text: centerText(boutiqueName, width), size: 'large', bold: true });
+  if (boutiqueAddress) lines.push({ text: centerText(boutiqueAddress, width), size: 'small' });
+  if (boutiquePhone) lines.push({ text: centerText(boutiquePhone, width), size: 'small' });
   if (boutiqueEmail) {
     lines.push({
       text: centerText(boutiqueEmail, width),
@@ -309,10 +274,10 @@ const generateTicketPDF = (reparation, options = {}) => {
  */
 const generateTicketHTML = async (reparation, options = {}) => {
   const {
-    boutiqueName = process.env.BOUTIQUE_NAME || 'ATELIER PRO',
-    boutiqueAddress = process.env.BOUTIQUE_ADDRESS || 'Adresse non configurée',
-    boutiquePhone = process.env.BOUTIQUE_PHONE || 'Tél: XX XXX XXX',
-    boutiqueEmail = process.env.BOUTIQUE_EMAIL || '',
+    boutiqueName = '',
+    boutiqueAddress = '',
+    boutiquePhone = '',
+    boutiqueEmail = '',
     footerMessage = 'Merci de votre confiance!',
     offsetTop = 4,
     offsetLeft = 0,
@@ -320,6 +285,7 @@ const generateTicketHTML = async (reparation, options = {}) => {
     ticketWidth = 74,
     paperWidth = 80,
     fontSize = 12,           // ✅ Police plus grande par défaut (12 au lieu de 10)
+    logo = '',
   } = options;
 
   const reparationData = reparation.toObject
@@ -348,7 +314,7 @@ const generateTicketHTML = async (reparation, options = {}) => {
     console.error('Erreur génération QR:', err);
   }
 
-  const logoDataUrl = getLogoDataUrl();
+  const logoDataUrl = logoValide(logo);
   const marqueNom = getNom(reparationData.marque) || 'N/A';
   const modeleNom = getNom(reparationData.modele);
   const pannesTexte = formatPannes(reparationData.panneType);
@@ -366,7 +332,7 @@ const generateTicketHTML = async (reparation, options = {}) => {
 <html>
 <head>
   <meta charset="UTF-8">
-  <title>Reçu ${reparationData.numero}</title>
+  <title>Reçu ${esc(reparationData.numero)}</title>
   <style>
     @page {
       size: ${paperWidth}mm auto;
@@ -600,7 +566,7 @@ const generateTicketHTML = async (reparation, options = {}) => {
       <div class="header-infos">
         <div class="info-line">
           <span class="label">N° :</span>
-          <span class="value">${reparationData.numero || 'N/A'}</span>
+          <span class="value">${esc(reparationData.numero || 'N/A')}</span>
         </div>
         <div class="info-line">
           <span class="label">Créé le :</span>
@@ -610,7 +576,7 @@ const generateTicketHTML = async (reparation, options = {}) => {
         </div>
         <div class="info-line">
           <span class="label">Créé par :</span>
-          <span class="value">${createurNom}</span>
+          <span class="value">${esc(createurNom)}</span>
         </div>
       </div>
     </div>
@@ -619,35 +585,29 @@ const generateTicketHTML = async (reparation, options = {}) => {
 
     <!-- CLIENT -->
     <div class="section-title">Client</div>
-    <div class="row small"><span>Nom:</span><span>${
-      reparationData.client?.nom || 'N/A'
-    }</span></div>
-    <div class="row small"><span>Code:</span><span>${
-      reparationData.client?.code || 'N/A'
-    }</span></div>
-    <div class="row small"><span>Tél:</span><span>${
-      reparationData.client?.phone || 'N/A'
-    }</span></div>
+    <div class="row small"><span>Nom:</span><span>${esc(reparationData.client?.nom || 'N/A')}</span></div>
+    <div class="row small"><span>Code:</span><span>${esc(reparationData.client?.code || 'N/A')}</span></div>
+    <div class="row small"><span>Tél:</span><span>${esc(reparationData.client?.phone || 'N/A')}</span></div>
     <div class="separator"></div>
 
     <!-- APPAREIL -->
     <div class="section-title">Appareil</div>
     ${
       reparationData.objet
-        ? `<div class="row small"><span>Type:</span><span>${reparationData.objet.nom}</span></div>`
+        ? `<div class="row small"><span>Type:</span><span>${esc(reparationData.objet.nom)}</span></div>`
         : ''
     }
     ${
       reparationData.categorie
-        ? `<div class="row small"><span>Catégorie:</span><span>${reparationData.categorie.nom}</span></div>`
+        ? `<div class="row small"><span>Catégorie:</span><span>${esc(reparationData.categorie.nom)}</span></div>`
         : ''
     }
-    <div class="row small"><span>Marque:</span><span>${marqueNom}</span></div>
+    <div class="row small"><span>Marque:</span><span>${esc(marqueNom)}</span></div>
     <div class="separator"></div>
 
     <!-- PANNE -->
     <div class="section-title">Type de panne</div>
-    <div class="small" style="font-weight: 600; margin: 4px 0;">${pannesTexte}</div>
+    <div class="small" style="font-weight: 600; margin: 4px 0;">${esc(pannesTexte)}</div>
     <div class="separator"></div>
 
     <!-- FINANCES -->
@@ -667,7 +627,7 @@ const generateTicketHTML = async (reparation, options = {}) => {
         ? `
     <div class="separator"></div>
     <div class="section-title">Observation</div>
-    <div class="small" style="font-weight: 600;">${reparationData.observation}</div>
+    <div class="small" style="font-weight: 600;">${esc(reparationData.observation)}</div>
     `
         : ''
     }
@@ -680,7 +640,7 @@ const generateTicketHTML = async (reparation, options = {}) => {
     <div class="qr-code">
       <img src="${qrCodeDataUrl}" alt="QR Code" />
       <div class="small" style="margin-top: 4px; font-weight: 600;">📱 Scannez pour suivre votre réparation</div>
-      <div class="qr-code-url">${qrData}</div>
+      <div class="qr-code-url">${esc(qrData)}</div>
     </div>
     `
         : ''
@@ -694,12 +654,10 @@ const generateTicketHTML = async (reparation, options = {}) => {
 
     <!-- INFOS BOUTIQUE -->
     <div class="shop-info">
-      <div class="shop-name">${boutiqueName}</div>
-      <div class="shop-address">Avenue Habib Bourguiba - Haouaria 8045</div>
-      <div class="shop-phones">
-        GSM Technique Haouaria : 20 417 056<br/>
-        GSM Technique Saheb Jebel : 95 832 935
-      </div>
+      ${boutiqueName ? `<div class="shop-name">${esc(boutiqueName)}</div>` : ''}
+      ${boutiqueAddress ? `<div class="shop-address">${esc(boutiqueAddress)}</div>` : ''}
+      ${boutiquePhone ? `<div class="shop-phones">Tél : ${esc(boutiquePhone)}</div>` : ''}
+      ${boutiqueEmail ? `<div class="shop-phones">${esc(boutiqueEmail)}</div>` : ''}
     </div>
 
   </div>

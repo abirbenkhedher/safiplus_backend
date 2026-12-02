@@ -106,6 +106,7 @@ exports.sendStatusSMS = async (reparation, statusLabel, userId) => {
     hasApiKey: Boolean(process.env.TEXTBEE_API_KEY),
   });
 
+  let signatureSMS = 'Votre réparateur'; // remplacé par le nom de la boutique du dossier
   const baseError = {
     statut: statusLabel,
     statutId: reparation?.status?._id || reparation?.status || null,
@@ -160,7 +161,10 @@ exports.sendStatusSMS = async (reparation, statusLabel, userId) => {
     }
 
     // 5. Construire le message
-    const boutiqueName = process.env.BOUTIQUE_NAME || 'safi info +';
+    // ✅ Signature = nom de la société / boutique du dossier (jamais un nom commun à la plateforme)
+    const { identiteBoutique } = require('./identiteBoutique');
+    signatureSMS = (await identiteBoutique(reparation)).nom || signatureSMS;
+    const boutiqueName = signatureSMS;
     const messageBody = template(
       reparation.client.nom || 'Client',
       reparation.numero,
@@ -221,7 +225,7 @@ exports.sendStatusSMS = async (reparation, statusLabel, userId) => {
         ? template(
             reparation?.client?.nom || 'Client',
             reparation?.numero || '',
-            process.env.BOUTIQUE_NAME || 'safi info +'
+            signatureSMS
           )
         : 'SMS',
       erreur: error.message,
