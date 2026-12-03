@@ -225,10 +225,10 @@ async function main() {
     r = await api('PUT', '/atelier/parametres', o({ body: { commerce: { ...commerce, raisonSociale: 'GSM Test', telephone: '22 123 456', telephone2: '98 765 432' } } }));
     check('Paramètres : 2e téléphone enregistré', r.status === 200 && r.body.data?.commerce?.telephone2 === '98 765 432', r.body);
     r = await api('GET', '/ventes-occasion/identite', rp());
-    check('Identité imprimée : « 22 123 456 / 98 765 432 »', r.status === 200 && r.body.data?.telephone === '22 123 456 / 98 765 432', r.body);
+    check('Identité imprimée : 2e numéro SOUS le premier (une ligne chacun)', r.status === 200 && r.body.data?.telephone === '22 123 456\n98 765 432', r.body);
     await api('PUT', '/atelier/parametres', o({ body: { commerce: { ...commerce, raisonSociale: 'GSM Test', telephone: '22 123 456', telephone2: '' } } }));
     r = await api('GET', '/ventes-occasion/identite', rp());
-    check('Un seul numéro : pas de « / »', r.body.data?.telephone === '22 123 456', r.body);
+    check('Un seul numéro : une seule ligne', r.body.data?.telephone === '22 123 456', r.body);
 
     // ---------- Statistiques ----------
     // Période large (hier → demain) : vue globale en jours locaux, statistiques en jours UTC (test lancé vers minuit)

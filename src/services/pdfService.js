@@ -93,7 +93,8 @@ const generateTicketContent = (reparation, options = {}) => {
 
   if (boutiqueName) lines.push({ text: centerText(boutiqueName, width), size: 'large', bold: true });
   if (boutiqueAddress) lines.push({ text: centerText(boutiqueAddress, width), size: 'small' });
-  if (boutiquePhone) lines.push({ text: centerText(boutiquePhone, width), size: 'small' });
+  // Un numéro par ligne (le 2e sous le premier)
+  String(boutiquePhone || '').split('\n').filter(Boolean).forEach((tel) => lines.push({ text: centerText(tel, width), size: 'small' }));
   if (boutiqueEmail) {
     lines.push({
       text: centerText(boutiqueEmail, width),
@@ -656,7 +657,7 @@ const generateTicketHTML = async (reparation, options = {}) => {
     <div class="shop-info">
       ${boutiqueName ? `<div class="shop-name">${esc(boutiqueName)}</div>` : ''}
       ${boutiqueAddress ? `<div class="shop-address">${esc(boutiqueAddress)}</div>` : ''}
-      ${boutiquePhone ? `<div class="shop-phones">${esc(boutiquePhone)}</div>` : ''}
+      ${String(boutiquePhone || '').split('\n').filter(Boolean).map((tel) => `<div class="shop-phones">${esc(tel)}</div>`).join('')}
       ${boutiqueEmail ? `<div class="shop-phones">${esc(boutiqueEmail)}</div>` : ''}
     </div>
 

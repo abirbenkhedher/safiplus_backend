@@ -13,7 +13,8 @@ const idDe = (v) => (v && v._id ? v._id : v) || null;
 
 /**
  * @returns {Promise<{nom, adresse, telephone, email, logo}>}
- *  : les deux numéros de la boutique, séparés par « / » (sans « Tél »).
+ * `telephone` : les numéros de la boutique, UN PAR LIGNE (séparés par "\n", sans « Tél ») :
+ *   le 2e numéro s'imprime sous le premier.
  * `logo` seulement si `avecLogo` (data URL ou '').
  */
 const identiteBoutique = async ({ boutique, organisation } = {}, { avecLogo = false } = {}) => {
@@ -32,7 +33,7 @@ const identiteBoutique = async ({ boutique, organisation } = {}, { avecLogo = fa
   return {
     nom: premier(c.raisonSociale, org?.nom, b?.nom),
     adresse: premier(c.adresse, b?.adresse),
-    telephone: [premier(c.telephone, b?.telephone), premier(c.telephone2)].filter(Boolean).join(' / '),
+    telephone: [premier(c.telephone, b?.telephone), premier(c.telephone2)].filter(Boolean).join('\n'),
     email: premier(c.email, b?.email),
     logo: avecLogo ? params?.logo || '' : '',
   };
