@@ -293,6 +293,8 @@ const snapshotRegle = (rule) => ({
 });
 
 const montantSouhait = async (s, existingCreatedAt = null) => {
+  // ✅ Bénéfice partagé : la part de chacun est déjà calculée (répartition au millime près)
+  if (s.montantImpose !== undefined) return { montant: s.montantImpose, baseMontant: s.bases[s.rule.base] ?? 0 };
   const periode = periodeKey(s.dateSource);
   const rangDebut = s.rule.typeCalcul === 'palier'
     ? await rangAvant(s.reparateur, periode, s.rule._id, existingCreatedAt)
@@ -470,22 +472,91 @@ const beneficeMois = async (f, boutique, mois, userId) => {
         const rule = cands[0];
         if (!rule) continue;
         const k = `${reparateur}|${sid(rule._id)}`;
-        if (!groupes.has(k)) groupes.set(k, { reparateur, rule, parFamille: new Map(), reparations: new Set() });
+        if (!groupes.has(k)) groupes.set(k, { reparateur, rule, parFamille: new Map(), reparations: new Set(), nbPondere: 0 });
         const g = groupes.get(k);
         g.parFamille.set(l.famille, (g.parFamille.get(l.famille) || 0) + Math.round((l.margeM * part) / 100));
         g.reparations.add(l.rep.numero || sid(l.rep._id));
+        g.nbPondere += part / 100;
       }
     }
 
-    for (const g of groupes.values()) {
+    // Marge et dépenses (au prorata de la marge dans chaque famille) d'un ensemble famille → marge
+    const margeEtDepenses = (parFamille) => {
       let margeM = 0; let depM = 0;
-      for (const [fam, m] of g.parFamille) {
+      for (const [fam, m] of parFamille) {
         margeM += m;
         const totalFam = margeFamilleM.get(fam) || 0;
         const depFam = fam ? (depFamilleM.get(fam) || 0) : 0;
         if (depFam && totalFam > 0) depM += Math.round((depFam * m) / totalFam);
         else if (depFam && totalFam <= 0) depM += depFam; // marge nulle : toute la dépense pèse
       }
+      return { margeM, depM };
+    };
+
+    // ✅ Règles « bénéfice clôturé de toute la cible » (chacun / partagé) : regroupées par règle
+    const pools = new Map();
+    for (const g of groupes.values()) {
+      const mode = g.rule.repartitionBenefice || 'propre';
+      if (mode === 'propre') continue;
+      const k = sid(g.rule._id);
+      if (!pools.has(k)) pools.set(k, { rule: g.rule, membres: [] });
+      pools.get(k).membres.push(g);
+    }
+    const dansCible = (r, l) => (r.categorie ? sid(r.categorie) === sid(l.rep.categorie)
+      : r.famille ? sid(r.famille) === l.famille : true);
+
+    for (const { rule, membres } of pools.values()) {
+      // Bénéfice de TOUTE la cible : toutes les réparations clôturées du mois (tous réparateurs)
+      const scope = lignes.filter((l) => dansCible(rule, l));
+      const parFamille = new Map();
+      for (const l of scope) parFamille.set(l.famille, (parFamille.get(l.famille) || 0) + l.margeM);
+      const { margeM, depM } = margeEtDepenses(parFamille);
+      const beneficeM = margeM - depM;
+      const benefPosM = Math.max(0, beneficeM);
+      const partage = rule.repartitionBenefice === 'partage';
+      const cle = rule.cleRepartition || 'prorata_marge';
+
+      // Parts (partagé) : égal / marge apportée / nb de réparations ; à défaut de poids → égal
+      let poids = membres.map((g) => {
+        if (cle === 'egal') return 1;
+        if (cle === 'prorata_nb') return g.nbPondere;
+        return Math.max(0, [...g.parFamille.values()].reduce((s, m) => s + m, 0));
+      });
+      if (poids.reduce((s, p) => s + p, 0) <= 0) poids = membres.map(() => 1);
+      const totalPoids = poids.reduce((s, p) => s + p, 0);
+      const potM = Math.round((benefPosM * (Number(rule.taux) || 0)) / 100);
+      // Répartition au millime près (plus forts restes) : la somme des parts = le pot
+      const exacts = poids.map((p) => (potM * p) / totalPoids);
+      const parts = exacts.map(Math.floor);
+      let reste = potM - parts.reduce((s, x) => s + x, 0);
+      exacts.map((x, i) => [x - Math.floor(x), i]).sort((a, b) => b[0] - a[0])
+        .forEach(([, i]) => { if (reste > 0) { parts[i]++; reste--; } });
+
+      const numeros = scope.map((l) => l.rep.numero || sid(l.rep._id));
+      membres.forEach((g, i) => {
+        const partPct = partage ? Math.round((poids[i] / totalPoids) * 10000) / 100 : 100;
+        souhaits.push({
+          cleBase: `B:${sid(boutique)}:${periode}:${g.reparateur}:${sid(rule._id)}`, sourceType: 'BENEFICE_NET',
+          boutique, reparation: null, sourceLigneId: null, article: null, panne: null,
+          reparateur: g.reparateur, dateSource: to, quantite: 1, part: partPct, rule,
+          bases: { benefice_net: money.fromM(benefPosM) },
+          ...(partage ? { montantImpose: money.fromM(parts[i]) } : {}),
+          details: {
+            periode, mode: rule.repartitionBenefice, cle: partage ? cle : null,
+            marge: money.fromM(margeM), depenses: money.fromM(depM), benefice: money.fromM(beneficeM),
+            nbReparations: scope.length, reparations: numeros.slice(0, 50),
+            participants: membres.length, pot: partage ? money.fromM(potM) : null,
+            margePropre: money.fromM([...g.parFamille.values()].reduce((s, m) => s + m, 0)),
+            nbReparationsPropres: g.reparations.size,
+            famille: sid(rule.famille), categorie: sid(rule.categorie), ttc: true,
+          },
+        });
+      });
+    }
+
+    for (const g of groupes.values()) {
+      if ((g.rule.repartitionBenefice || 'propre') !== 'propre') continue;
+      const { margeM, depM } = margeEtDepenses(g.parFamille);
       const beneficeM = margeM - depM;
       souhaits.push({
         cleBase: `B:${sid(boutique)}:${periode}:${g.reparateur}:${sid(g.rule._id)}`, sourceType: 'BENEFICE_NET',

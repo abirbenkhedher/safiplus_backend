@@ -62,7 +62,7 @@ exports.listReparateurs = async (req, res) => {
 // ------------------------------------------------------------
 // Règles de commission (versionnées)
 // ------------------------------------------------------------
-const RULE_FIELDS = ['nom', 'reparateur', 'boutiqueCible', 'article', 'categorie', 'famille', 'typeArticle', 'panne', 'typeCalcul', 'base', 'taux', 'montantFixe', 'paliers', 'validFrom', 'validTo', 'priorite'];
+const RULE_FIELDS = ['nom', 'reparateur', 'boutiqueCible', 'article', 'categorie', 'famille', 'typeArticle', 'panne', 'typeCalcul', 'base', 'taux', 'montantFixe', 'paliers', 'validFrom', 'validTo', 'priorite', 'repartitionBenefice', 'cleRepartition'];
 const pickRule = (b) => {
   const o = {};
   for (const k of RULE_FIELDS) if (b[k] !== undefined) o[k] = b[k] === '' ? null : b[k];

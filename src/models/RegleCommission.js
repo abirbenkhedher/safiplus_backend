@@ -35,6 +35,14 @@ const regleSchema = new mongoose.Schema({
   montantFixe: { type: Number, default: 0, min: 0 },
   paliers: { type: [palierSchema], default: [] },
 
+  // ✅ Bénéfice (base « benefice_net ») : sur quel bénéfice et comment le répartir
+  //    propre   : taux × bénéfice des réparations clôturées DU réparateur
+  //    chacun   : taux × bénéfice clôturé de TOUTE la cible (famille…), pour chaque participant
+  //    partage  : taux × bénéfice clôturé de toute la cible, divisé entre les participants
+  //    Participants = réparateurs ayant ≥ 1 réparation clôturée de la cible dans le mois.
+  repartitionBenefice: { type: String, enum: ['propre', 'chacun', 'partage'], default: 'propre' },
+  cleRepartition: { type: String, enum: ['egal', 'prorata_marge', 'prorata_nb'], default: 'prorata_marge' },
+
   validFrom: { type: Date, required: true },
   validTo: { type: Date, default: null },
   priorite: { type: Number, default: 0 },
@@ -60,8 +68,9 @@ regleSchema.pre('validate', function () {
     if (this.article || this.typeArticle || this.panne) {
       this.invalidate('base', 'Bénéfice net : choisissez une famille, une catégorie ou une règle générale');
     }
-  } else if (this.famille) {
-    this.invalidate('famille', 'La cible « famille » est réservée à la base « bénéfice net »');
+  } else {
+    if (this.famille) this.invalidate('famille', 'La cible « famille » est réservée à la base « bénéfice net »');
+    this.repartitionBenefice = 'propre'; // répartition : base « bénéfice » uniquement
   }
   if (this.typeCalcul === 'forfait_intervention' && (this.article || this.categorie || this.typeArticle)) {
     this.invalidate('typeCalcul', 'Un forfait par intervention cible une panne/intervention ou est général');

@@ -657,6 +657,46 @@ async function main() {
       await api('POST', '/depenses', o({ body: { type: 'DIVERSE', categorieDiverse: 'Autre', montant: 200, famille: famBN._id, dateDepense: new Date().toISOString() } }));
       bn = await comBN();
       check('Bénéfice négatif (140 − 240) → commission 0', bn.length === 1 && bn[0].montant === 0 && bn[0].details?.benefice === -100, bn);
+
+      // ---- Bénéfice CLÔTURÉ de toute la famille : « pour chacun » / « partagé » ----
+      // Famille dédiée : réparation de repBN marge 200 (300 − 100), de rep2 marge 100 → bénéfice famille 300
+      const { famP, catP } = await runAsSystem(async () => {
+        const f0 = await req('src/models/Famille').create({ organisation: S.r1.organisation, nom: 'Informatique Pool' });
+        const c0 = await req('src/models/Categorie').create({ organisation: S.r1.organisation, nom: 'PC Pool', famille: f0._id });
+        return { famP: f0, catP: c0 };
+      });
+      const rep2 = (await api('POST', '/users', o({ body: { username: 'rep_pool_t', password: 'secret123', firstName: 'Pool', lastName: 'T', role: 'REPARATEUR', boutiques: [A] } }))).body.data?._id;
+      const mkRepP = (tech, prix, pieces) => runAsSystem(() => Reparation.create({
+        organisation: S.r1.organisation, boutique: S.A._id, client: S.r1.client, categorie: catP._id, objet: S.obj._id, marque: S.mar._id,
+        panneType: ['Disque'], status: S.r1.status, createdBy: S.owner._id, reparateur: tech, prix, acompte: prix, piecesStock: pieces,
+      }));
+      await setCloture((await mkRepP(repBN, 300, [pieceBN(100)]))._id);
+      await setCloture((await mkRepP(rep2, 100, []))._id);
+      r = await api('POST', '/remuneration/regles', o({ body: { nom: 'Info pool 25 %', famille: famP._id, typeCalcul: 'pourcentage', base: 'benefice_net', taux: 25, repartitionBenefice: 'chacun', validFrom: from } }));
+      check('Règle « 25 % du bénéfice clôturé, pour chacun » créée', r.status === 201 && r.body.data?.repartitionBenefice === 'chacun', r.body);
+      const regleP = r.body.data?._id;
+      const comPool = async () => {
+        await api('POST', '/remuneration/commissions/calculate', o({ body: range }));
+        const l = (await api('GET', '/remuneration/commissions?' + new URLSearchParams(range), o())).body.data || [];
+        const mine = l.filter((c) => c.sourceType === 'BENEFICE_NET' && c.statut !== 'annulee' && c.details?.famille === String(famP._id));
+        const de = (u) => mine.filter((c) => String(c.reparateur?._id || c.reparateur) === String(u));
+        return { all: mine, a: de(repBN), b: de(rep2) };
+      };
+      let p = await comPool();
+      check('Pour chacun : 25 % × 300 = 75 DT pour CHAQUE réparateur', p.all.length === 2 && p.a[0]?.montant === 75 && p.b[0]?.montant === 75
+        && p.a[0]?.details?.benefice === 300 && p.a[0]?.details?.participants === 2, p.all);
+      r = await api('PUT', `/remuneration/regles/${regleP}`, o({ body: { repartitionBenefice: 'partage', cleRepartition: 'prorata_marge', validFrom: jour } }));
+      check('Passage en « partagé » (nouvelle version)', r.status === 200, r.body);
+      p = await comPool();
+      check('Partagé au prorata de la marge : pot 75 → 50 (200/300) + 25 (100/300)', p.all.length === 2 && p.a[0]?.montant === 50 && p.b[0]?.montant === 25
+        && p.a[0]?.details?.pot === 75, p.all);
+      const regleP2 = r.body.data?._id;
+      r = await api('PUT', `/remuneration/regles/${regleP2}`, o({ body: { cleRepartition: 'egal', validFrom: jour } }));
+      p = await comPool();
+      check('Partagé à parts égales : 37,5 + 37,5 (total = pot)', p.all.length === 2 && p.a[0]?.montant === 37.5 && p.b[0]?.montant === 37.5, p.all);
+      r = await api('PUT', `/remuneration/regles/${r.body.data?._id}`, o({ body: { cleRepartition: 'prorata_nb', validFrom: jour } }));
+      p = await comPool();
+      check('Partagé au nombre de réparations (1 / 1) : 37,5 chacun', p.all.length === 2 && p.a[0]?.montant === 37.5 && p.b[0]?.montant === 37.5, p.all);
       await api('PUT', '/atelier/parametres', o({ body: { prixTTC: prixTTCAvant !== false } }));
     }
 

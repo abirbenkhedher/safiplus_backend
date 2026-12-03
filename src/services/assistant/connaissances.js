@@ -196,7 +196,7 @@ Avec le module Ventes : Factures & devis → « Facturer des réparations » →
 - Pannes (Configuration → Pannes) : « Nouvelle panne » ; elles sont proposées dans chaque réparation.
 - Catalogue (Configuration → Catalogue) : onglets dans l'ordre 1. Familles → 2. Catégories → 3. Objets → 4. Marques → 5. Modèles.` },
   { module: 'atelier', titre: 'Rémunération des réparateurs', texte: `
-Menu « Rémunérations » (section Argent), onglets : Soldes (ce que chacun doit recevoir), Commissions (à valider), Règles (taux par famille ou catégorie), Contrats (salaire fixe, commission ou les deux), Primes, Avances & paiements. Un employé voit la sienne dans « Ma rémunération » et ses chiffres dans « Mon tableau de bord ».` },
+Menu « Rémunérations » (section Argent), onglets : Soldes (ce que chacun doit recevoir), Commissions (à valider), Règles (taux par famille ou catégorie), Contrats (salaire fixe, commission ou les deux), Primes, Avances & paiements. Un employé voit la sienne dans « Ma rémunération » et ses chiffres dans « Mon tableau de bord ».`, videos: ['remuneration-contrats', 'remuneration-regles', 'remuneration-benefice'] },
 
   // ---------------- Achats ----------------
   { module: 'achats', titre: 'Achats et fournisseurs', texte: `
