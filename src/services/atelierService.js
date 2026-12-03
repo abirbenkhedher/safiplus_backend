@@ -60,7 +60,7 @@ const isPeriodeCloturee = async (boutiqueId, date, session = null) => {
 const assertPeriodeOuverte = async (boutiqueId, date = new Date(), session = null) => {
   if (await isPeriodeCloturee(boutiqueId, date, session)) {
     throw new AppError(
-      `La période du ${jourKey(date)} est clôturée : rien ne peut plus y être enregistré. Pour corriger, rouvrez la journée (menu « Fin de journée » → onglet Clôtures → Rouvrir, permission « Rouvrir une clôture »).`,
+      `La période du ${jourKey(date)} est clôturée : rien ne peut plus y être enregistré. Pour corriger, rouvrez la journée (menu « Caisse » → onglet Clôtures → Rouvrir, permission « Rouvrir une clôture »).`,
       409,
       'PERIODE_CLOTUREE'
     );

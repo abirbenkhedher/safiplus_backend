@@ -21,7 +21,7 @@ const PAGES = [
   { path: '/stock?nouveau=1', nom: 'Nouveau produit', perms: ['stock'] },
   { path: '/stock?onglet=operations', nom: 'Transferts / inventaire', perms: ['stock'] },
   { path: '/depenses', nom: 'Dépenses', perms: ['depenses'] },
-  { path: '/fin-de-journee', nom: 'Fin de journée', perms: ['caisse', 'clotures', 'clotures_rouvrir'] },
+  { path: '/fin-de-journee', nom: 'Caisse', perms: ['caisse', 'clotures', 'clotures_rouvrir'] },
   { path: '/fin-de-journee?onglet=clotures', nom: 'Clôtures', perms: ['clotures', 'clotures_rouvrir'] },
   { path: '/statistiques', nom: 'Statistiques', perms: ['statistiques', 'rapports', 'rapport_commercial'] },
   { path: '/catalogue', nom: 'Catalogue', perms: ['familles', 'categories', 'objets', 'marques', 'modeles'] },
@@ -139,7 +139,7 @@ Le reste dû apparaît ensuite dans Clients → « Qui me doit » et dans Paieme
   { module: 'commercial', titre: 'Facture : en-tête, matricule fiscal, timbre, bons de livraison', texte: `
 Configuration → Paramètres → onglet « Atelier & stock », carte « Identité de la boutique » : nom affiché (raison sociale), adresse, téléphone, email et logo (imprimés sur les tickets de réparation et les factures, et en signature des SMS). Onglet « Ventes & documents » : matricule fiscal, registre de commerce, RIB, pied de page, timbre fiscal, validité des devis, délai de paiement. « Mode complet » ajoute les bons de commande et bons de livraison. Le matricule fiscal du client se saisit dans sa fiche client.` },
   { module: 'commercial', titre: 'Caisse : ouvrir, entrée/sortie, fermer', texte: `
-- Ouvrir : Fin de journée → onglet « 1. Caisse » → « Ouvrir la caisse » (avec le fond de caisse). Aussi proposé au comptoir.
+- Ouvrir : Caisse → onglet « 1. Caisse » → « Ouvrir la caisse » (avec le fond de caisse). Aussi proposé au comptoir.
 - Si le paramètre « Caisse obligatoire » est activé, on ne peut pas encaisser en espèces sans caisse ouverte.
 - « Entrée » / « Sortie » : mouvement d'argent (monnaie, dépôt en banque…). Une dépense payée en espèces sort aussi de la caisse.
 - « Espèces théoriques » = ce qui doit être dans le tiroir (fond + ventes − remboursements − dépenses).
@@ -155,8 +155,8 @@ Menu « Tableau de bord » (espace Commerce, dans « Plus ») : ventes du jour, 
 - Importer / exporter la liste en Excel : boutons « Importer » et « Exporter » de la page Clients.`, videos: ['page-clients'] },
 
   // ---------------- Fin de journée, dépenses, stats ----------------
-  { titre: 'Fin de journée / clôture', texte: `
-Menu « Fin de journée » :
+  { titre: 'Caisse / clôture de la journée', texte: `
+Menu « Caisse » :
 1. (si le module Ventes est actif) onglet « 1. Caisse » : compter les espèces puis « Fermer la caisse ».
 2. Onglet « Clôtures » : « Clôturer » fige les chiffres du jour. La clôture est refusée tant qu'une caisse est ouverte. Une journée clôturée ne se modifie plus sans réouverture (droit réservé).` },
   { titre: 'Enregistrer une dépense', texte: `
@@ -204,10 +204,10 @@ Menu « Achats & fournisseurs » : onglet « Commandes & factures d'achat » («
 
   // ---------------- Messages d'erreur (bouton « Pourquoi ? ») ----------------
   { erreurs: true, titre: "Messages d'erreur fréquents : cause et solution", texte: `
-- « Une caisse est déjà ouverte » : une seule caisse ouverte par boutique ; continuer avec elle, ou la fermer dans Fin de journée → « 1. Caisse ».
-- « Caisse fermée : ouvrez la caisse… » : le paramètre « Caisse obligatoire » est activé ; ouvrir la caisse (Fin de journée → « 1. Caisse » → « Ouvrir la caisse », aussi proposé au comptoir).
+- « Une caisse est déjà ouverte » : une seule caisse ouverte par boutique ; continuer avec elle, ou la fermer dans Caisse → « 1. Caisse ».
+- « Caisse fermée : ouvrez la caisse… » : le paramètre « Caisse obligatoire » est activé ; ouvrir la caisse (Caisse → « 1. Caisse » → « Ouvrir la caisse », aussi proposé au comptoir).
 - « La caisse … est encore ouverte : fermez-la avant de clôturer la journée » : d'abord « Fermer la caisse » (comptage), ensuite « Clôturer ».
-- « La journée de cette caisse est clôturée » : la journée est figée ; un administrateur peut la rouvrir dans Fin de journée → Clôtures.
+- « La journée de cette caisse est clôturée » : la journée est figée ; un administrateur peut la rouvrir dans Caisse → Clôtures.
 - « Stock insuffisant » : la quantité en stock est trop faible ; faire une « Entrée en stock » ou corriger avec « Ajuster » (page Produits / Pièces & stock).
 - « Crédit client insuffisant » : le crédit du client (avoirs, avances) ne couvre pas le montant ; choisir un autre mode de paiement pour le reste.
 - « Il manque … Choisissez un client pour vendre à crédit » : le montant reçu est inférieur au total ; compléter le paiement, ou choisir un client pour laisser le reste à crédit.
