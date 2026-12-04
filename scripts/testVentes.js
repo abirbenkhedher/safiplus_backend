@@ -431,7 +431,7 @@ async function main() {
     r = await api('POST', '/ventes/comptoir', c({ key: 'tk-1', body: { lignes: [{ stock: coque, quantite: 2 }], paiements: [{ mode: 'ESPECES', montant: 250 }] } }));
     const tk1 = r.body.data;
     check(`Ticket TK-${year}-0001 : 200 TTC sans timbre, rendu 50`, r.status === 201 && tk1.ticket.numero === `TK-${year}-0001` && tk1.ticket.netAPayer === 200 && tk1.rendu === 50, r.body);
-    check('Ticket : client comptoir, payé, 1 règlement espèces de 200', tk1?.ticket?.client?.nom === 'Client comptoir' && tk1.ticket.paiement?.etat === 'paye' && tk1.reglements.length === 1 && tk1.reglements[0].montant === 200, tk1?.ticket);
+    check('Ticket : client comptoir, payé, 1 règlement espèces de 200', tk1?.ticket?.client?.nom === 'Client Comptoir' && tk1.ticket.paiement?.etat === 'paye' && tk1.reglements.length === 1 && tk1.reglements[0].montant === 200, tk1?.ticket);
     check('Ticket : stock −2, coût figé 40', (await qte()).quantite === stock0 - 2 && tk1.ticket.lignes[0].coutUnitaire === 40, tk1?.ticket?.lignes);
     const rep2 = await api('POST', '/ventes/comptoir', c({ key: 'tk-1', body: { lignes: [{ stock: coque, quantite: 2 }], paiements: [{ mode: 'ESPECES', montant: 250 }] } }));
     check('Double clic (même clé) : pas de second ticket', rep2.headers.get('idempotent-replay') === 'true' && (await qte()).quantite === stock0 - 2, rep2.status);
@@ -512,6 +512,322 @@ async function main() {
     r = await api('GET', `/reglements/solde/${S.cli._id}`, o());
     check('Solde client : seule la facture compte (pas le BC)', r.body.data.solde > soldeAvantBC, { avant: soldeAvantBC, apres: r.body.data.solde });
 
+    // ---------- §2.2 Référence interne obligatoire et unique ----------
+    {
+      const mk = (body, extra = {}) => api('POST', '/stock', o({ body: { typeArticle: S.ta2._id, usage: 'vente', prixVente: 10, quantite: 1, coutUnitaire: 4, ...body }, ...extra }));
+      r = await api('GET', `/stock/reference/apercu?typeArticle=${S.ta2._id}`, o());
+      const apercu = r.body.data?.reference;
+      r = await mk({ designation: 'Ref Auto Un' });
+      const a1 = r.body.data;
+      check('Référence : générée automatiquement (préfixe du type « Câble » → CAB-…)', r.status === 201 && /^CAB-\d{4}$/.test(a1?.reference), r.body);
+      check('Référence : l\'aperçu annonçait la bonne', apercu === a1?.reference, { apercu, ref: a1?.reference });
+      r = await mk({ designation: 'Ref Auto Deux' });
+      const n1 = Number(a1.reference.split('-')[1]);
+      check('Référence : numéro suivant pour le même type', r.body.data?.reference === `CAB-${String(n1 + 1).padStart(4, '0')}`, r.body.data?.reference);
+      r = await mk({ designation: 'Ref Manuelle', reference: ' ch 045 ' });
+      const man = r.body.data;
+      check('Référence manuelle normalisée (« ch 045 » → CH-045)', r.status === 201 && man.reference === 'CH-045', r.body);
+      r = await mk({ designation: 'Ref Doublon', reference: 'ch-045' });
+      check('Référence déjà utilisée dans la boutique : refusée', r.status === 400 && r.body.code === 'REFERENCE_DEJA_UTILISEE', r.body);
+      r = await api('PUT', `/stock/${man._id}`, o({ body: { reference: '' } }));
+      check('Référence vidée à la modification : conservée', r.status === 200 && r.body.data.reference === 'CH-045', r.body);
+      r = await api('PUT', `/stock/${a1._id}`, o({ body: { reference: 'CH-045' } }));
+      check('Modification vers une référence prise : refusée', r.status === 400 && r.body.code === 'REFERENCE_DEJA_UTILISEE', r.body);
+      r = await mk({ designation: 'Autre produit B', reference: 'CH-045' }, { boutique: B });
+      check('Autre boutique, autre produit, même référence : refusé', r.status === 400 && r.body.code === 'REFERENCE_DEJA_UTILISEE', r.body);
+      r = await mk({ designation: 'Ref Manuelle', reference: 'CH-045' }, { boutique: B });
+      check('Autre boutique, MÊME produit : même référence acceptée', r.status === 201 && r.body.data.reference === 'CH-045', r.body);
+      r = await api('PUT', `/typearticles/${S.ta2._id}`, o({ body: { prefixeReference: 'c!' } }));
+      check('Préfixe invalide refusé', r.status === 400, r.body);
+      r = await api('PUT', `/typearticles/${S.ta2._id}`, o({ body: { prefixeReference: 'cbl' } }));
+      check('Préfixe du type modifié (CBL)', r.status === 200 && r.body.data.prefixeReference === 'CBL', r.body);
+      r = await mk({ designation: 'Ref Apres Prefixe' });
+      check('Nouveau préfixe : CBL-0001 ; anciennes références inchangées',
+        r.body.data?.reference === 'CBL-0001' && (await api('GET', `/stock/${a1._id}/cout`, o())).status === 200, r.body.data?.reference);
+      await api('PUT', `/typearticles/${S.ta2._id}`, o({ body: { prefixeReference: 'CAB' } }));
+
+      // Lot 2 : une seule recherche, doublons
+      r = await api('GET', `/ventes/comptoir/articles?search=${encodeURIComponent('un AUTO réf')}`, o());
+      check('Recherche : mots dans le désordre, sans accents (« un AUTO réf » → Ref Auto Un)', r.body.data?.[0]?._id === String(a1._id), r.body.data?.slice(0, 3));
+      r = await api('GET', `/ventes/comptoir/articles?search=${a1.reference.replace('-', '').toLowerCase()}`, o());
+      check('Recherche : référence sans tiret ni majuscules → l\'article en tête', r.body.data?.[0]?._id === String(a1._id), r.body.data?.slice(0, 3));
+      r = await api('GET', `/stock?search=${encodeURIComponent(a1.reference)}`, o());
+      check('Liste du stock : référence exacte en tête', String(r.body.data?.[0]?._id) === String(a1._id), r.body.data?.slice(0, 2).map((x) => x.reference));
+      r = await mk({ designation: 'Ref Code Conflit', code: 'CH-045' });
+      check('Code-barres égal à la référence d\'un autre article : refusé', r.status === 400 && r.body.code === 'CODE_REFERENCE_CONFLIT', r.body);
+      await mk({ designation: 'Ref Avec Code', code: 'CODEX1' });
+      r = await mk({ designation: 'Ref Conflit Inverse', reference: 'codex1' });
+      check('Référence égale au code-barres d\'un autre article : refusée', r.status === 400 && r.body.code === 'CODE_REFERENCE_CONFLIT', r.body);
+      r = await mk({ designation: 'ref auto-UN' });
+      check('Nom très proche d\'un article existant : confirmation demandée (409)', r.status === 409 && r.body.code === 'DESIGNATION_PROCHE' && String(r.body.existingId) === String(a1._id), r.body);
+      r = await mk({ designation: 'ref auto-UN', confirmerDoublon: true });
+      check('Nom proche confirmé : article créé', r.status === 201, r.body);
+      r = await api('PUT', `/stock/${man._id}`, o({ body: { designation: 'Ref-Auto  Deux' } }));
+      check('Renommer vers un nom très proche : confirmation demandée', r.status === 409 && r.body.code === 'DESIGNATION_PROCHE', r.body);
+
+      // Lot 3 : code-barres généré (EAN-13 interne 200…)
+      const cleEan = (d) => String((10 - (d.split('').reduce((t, c, i) => t + Number(c) * (i % 2 ? 3 : 1), 0) % 10)) % 10);
+      r = await api('POST', '/stock/code-barres/generer', o());
+      const g1 = r.body.data?.code;
+      r = await api('POST', '/stock/code-barres/generer', o());
+      const g2 = r.body.data?.code;
+      check('Code-barres généré : EAN-13 interne (200…) avec clé valide', /^200\d{10}$/.test(g1) && cleEan(g1.slice(0, 12)) === g1[12], g1);
+      check('Code-barres généré : deux appels → deux codes différents', g1 && g2 && g1 !== g2, [g1, g2]);
+      r = await api('POST', '/stock/code-barres/completer', o({ body: { ids: [a1._id, man._id] } }));
+      const complets = r.body.data || [];
+      check('Avant étiquettes : codes générés pour les articles qui n\'en ont pas',
+        r.status === 200 && r.body.generes === 2 && complets.every((x) => /^200\d{10}$/.test(x.code)) && complets[0].code !== complets[1].code, r.body);
+      r = await api('POST', '/stock/code-barres/completer', o({ body: { ids: [a1._id] } }));
+      check('Article qui a déjà un code : inchangé', r.body.generes === 0 && r.body.data?.[0]?.code === complets.find((x) => String(x._id) === String(a1._id))?.code, r.body);
+      r = await api('GET', `/ventes/comptoir/articles?search=${complets[0].code}`, o());
+      check('Code généré : retrouvé au comptoir (scan)', r.body.data?.[0]?.code === complets[0].code, r.body.data?.[0]);
+
+      // Migration des anciens articles (écriture brute, comme avant le §2.2)
+      const Stock = req('src/models/Stock');
+      const { spawnSync } = require('child_process');
+      const base = { organisation: S.org._id, boutique: S.A._id, categorie: S.cat._id, objet: null, typeArticle: S.ta._id, marque: null, modele: null, quantite: 3, createdBy: a1.createdBy, usage: 'vente', isActive: true, createdAt: new Date(), updatedAt: new Date() };
+      await Stock.collection.insertMany([
+        { ...base, designation: 'Ancien sans ref 1', reference: '' },
+        { ...base, designation: 'Ancien sans ref 2' },
+        { ...base, designation: 'Ancien doublon 1', reference: 'vieux 1' },
+        { ...base, designation: 'Ancien doublon 2', reference: 'VIEUX-1' },
+        { ...base, boutique: S.B._id, designation: 'Ancien sans ref 1', reference: '' },
+      ]);
+      const mig = spawnSync(process.execPath, ['scripts/migrateReferences.js', '--apply'], { cwd: BACK, env: { ...process.env, MIGRATE_MONGODB_URI: URI }, encoding: 'utf8' });
+      const anciens = await Stock.collection.find({ designation: /^Ancien/ }).sort({ _id: 1 }).toArray();
+      const refs = anciens.map((x) => x.reference);
+      check('Migration : tous les anciens articles ont une référence', mig.status === 0 && refs.every((x) => /^[A-Z0-9]+-[0-9A-Z-]+$/.test(x)), { out: mig.stdout?.slice(-600), err: mig.stderr?.slice(-600), refs });
+      check('Migration : référence normalisée gardée par le plus ancien, doublon renuméroté', refs[2] === 'VIEUX-1' && refs[3] !== 'VIEUX-1' && /^COQ-\d{4}$/.test(refs[3]), refs);
+      check('Migration : même produit dans 2 boutiques → même référence', refs[4] === refs[0], refs);
+      const idx = await Stock.collection.indexes();
+      check('Migration : index d\'unicité des références créé', idx.some((i) => i.name === 'stock_reference_unique'), idx.map((i) => i.name));
+      await Stock.collection.deleteMany({ designation: /^Ancien/ });
+    }
+
+    // ---------- §2.3 Catalogue d'articles (arbre facultatif, 4 niveaux) ----------
+    {
+      r = await api('GET', '/catalogue/parametres', o());
+      check('Catalogue : désactivé par défaut, niveaux par défaut', r.body.data?.actif === false && r.body.data.niveaux?.length === 4, r.body);
+      r = await api('PUT', '/catalogue/parametres', { token: tVend, boutique: A, body: { actif: true } });
+      check('Catalogue : activation réservée à l\'administrateur', r.status === 403, r.status);
+      r = await api('PUT', '/catalogue/parametres', o({ body: { actif: true, niveaux: ['Produit', 'Connectique', 'Marque', 'Puissance'] } }));
+      check('Catalogue : activé, niveaux renommés', r.body.data?.actif === true && r.body.data.niveaux[2] === 'Marque', r.body);
+      const noeud = async (nom, parent) => (await api('POST', '/catalogue', o({ body: { nom, parent } }))).body.data;
+      const chargeurs = await noeud('Chargeurs');
+      const typeC = await noeud('Type C', chargeurs._id);
+      const inkax = await noeud('Inkax', typeC._id);
+      const w20 = await noeud('20W', inkax._id);
+      check('Catalogue : 4 niveaux, chemin complet', w20?.niveau === 4 && w20.chemin === 'Chargeurs › Type C › Inkax › 20W', w20);
+      r = await api('POST', '/catalogue', o({ body: { nom: 'Trop', parent: w20._id } }));
+      check('Catalogue : 5e niveau refusé', r.status === 400, r.body);
+      r = await api('POST', '/catalogue', o({ body: { nom: 'type c', parent: chargeurs._id } }));
+      check('Catalogue : même nom au même endroit refusé', r.status === 409, r.body);
+      const cables = await noeud('Câbles');
+      r = await api('POST', '/catalogue', o({ body: { nom: 'Type C', parent: cables._id } }));
+      check('Catalogue : même nom ailleurs accepté (Câbles › Type C)', r.status === 201, r.body);
+
+      const mkc = (body) => api('POST', '/stock', o({ body: { typeArticle: S.ta2._id, usage: 'vente', prixVente: 20, quantite: 5, coutUnitaire: 8, ...body } }));
+      r = await mkc({ designation: 'Cat Inkax 20W blanc', catalogue: w20._id });
+      const c1 = r.body.data;
+      check('Article créé dans le catalogue (fiche)', r.status === 201 && c1.catalogue?.chemin === w20.chemin, r.body);
+      const c2 = (await mkc({ designation: 'Cat Inkax 35W' })).body.data;
+      const c3 = (await mkc({ designation: 'Cat Samsung Type C' })).body.data;
+      r = await api('POST', '/catalogue/classer', o({ body: { ids: [c2._id], noeud: inkax._id } }));
+      await api('POST', '/catalogue/classer', o({ body: { ids: [c3._id], noeud: typeC._id } }));
+      check('Classement groupé : articles classés', r.status === 200 && r.body.data?.modifies === 1, r.body);
+      const ids = async (q) => ((await api('GET', `/stock?${q}`, o())).body.data || []).map((x) => String(x._id));
+      const sousChargeurs = await ids(`catalogue=${chargeurs._id}`);
+      check('Filtre « Chargeurs » : le nœud et tout ce qui est en dessous (3 articles)', [c1, c2, c3].every((x) => sousChargeurs.includes(String(x._id))) && sousChargeurs.length === 3, sousChargeurs);
+      check('Filtre « Inkax » : 2 articles', (await ids(`catalogue=${inkax._id}`)).length === 2);
+      check('Filtre « Non classés » : sans les articles classés', !(await ids('catalogue=aucun')).includes(String(c1._id)));
+      r = await api('GET', '/catalogue/arbre', o());
+      const nC = (r.body.data || []).find((x) => String(x._id) === String(chargeurs._id));
+      check('Arbre : Chargeurs compte 3 articles en tout', nC?.articlesTotal === 3, nC);
+      r = await api('PUT', `/catalogue/${typeC._id}`, o({ body: { nom: 'USB-C' } }));
+      const w20b = ((await api('GET', '/catalogue/arbre', o())).body.data || []).find((x) => String(x._id) === String(w20._id));
+      check('Renommer « Type C » → « USB-C » : chemins du dessous mis à jour', r.status === 200 && w20b?.chemin === 'Chargeurs › USB-C › Inkax › 20W', w20b);
+      r = await api('PUT', `/catalogue/${chargeurs._id}`, o({ body: { parent: w20._id } }));
+      check('Déplacer un niveau dans lui-même : refusé', r.status === 400, r.body);
+      const access = await noeud('Accessoires');
+      r = await api('PUT', `/catalogue/${chargeurs._id}`, o({ body: { parent: access._id } }));
+      check('Déplacement qui dépasserait 4 niveaux : refusé', r.status === 400, r.body);
+      r = await api('PUT', `/catalogue/${inkax._id}`, o({ body: { parent: chargeurs._id } }));
+      const apres = ((await api('GET', '/catalogue/arbre', o())).body.data || []).find((x) => String(x._id) === String(w20._id));
+      check('Déplacer « Inkax » sous Chargeurs : niveaux et chemins recalculés', r.status === 200 && apres?.niveau === 3 && apres.chemin === 'Chargeurs › Inkax › 20W', apres);
+      r = await api('DELETE', `/catalogue/${inkax._id}`, o());
+      check('Supprimer un niveau qui a des sous-niveaux : refusé', r.status === 409, r.body);
+      r = await api('DELETE', `/catalogue/${w20._id}`, o());
+      check('Supprimer un niveau qui a des articles : refusé', r.status === 409, r.body);
+      await api('POST', '/catalogue/classer', o({ body: { ids: [c1._id], noeud: null } }));
+      r = await api('DELETE', `/catalogue/${w20._id}`, o());
+      check('Niveau vidé (article remis en « non classés ») : supprimé', r.status === 200, r.body);
+
+      // Lot 2 : statistiques par catalogue (vente comptoir + retour)
+      // c2 dans Chargeurs › Inkax, c3 dans Chargeurs › USB-C ; coût 8, TVA 19 %
+      r = await api('POST', '/ventes/comptoir', o({ body: { prixSaisis: 'TTC', lignes: [{ stock: c2._id, quantite: 2, prixUnitaire: 23.8 }, { stock: c3._id, quantite: 1, prixUnitaire: 11.9 }], paiements: [{ mode: 'CARTE', montant: 59.5 }] } }));
+      check('Stats catalogue : vente comptoir (2 Inkax + 1 USB-C)', r.status === 201, r.body);
+      r = await api('POST', '/ventes/retour', o({ body: { nature: 'retour', lignes: [{ stock: c2._id, quantite: 1 }], remboursement: { mode: 'CARTE' } } }));
+      check('Stats catalogue : retour d\'un Inkax', r.status === 201, r.body);
+      r = await api('GET', '/catalogue/statistiques', o());
+      const sc = r.body.data;
+      const nd = (id) => sc?.noeuds?.find((x) => String(x._id) === String(id));
+      const ar = (id) => sc?.articles?.find((x) => String(x._id) === String(id));
+      check('Stats : article Inkax net du retour (1 vendu, CA HT 20, coût 8, marge 12, stock 4)',
+        ar(c2._id)?.vendus === 1 && ar(c2._id).caHT === 20 && ar(c2._id).cout === 8 && ar(c2._id).marge === 12 && ar(c2._id).stock === 4, ar(c2._id));
+      check('Stats : « Chargeurs » additionne tout le dessous (2 vendus, CA 30, marge 14)',
+        nd(chargeurs._id)?.vendus === 2 && nd(chargeurs._id).caHT === 30 && nd(chargeurs._id).marge === 14, nd(chargeurs._id));
+      check('Stats : « Inkax » seul (1 vendu)', nd(inkax._id)?.vendus === 1, nd(inkax._id));
+      check('Stats : couverture = stock ÷ ventes par jour', ar(c3._id)?.couverture > 0 && ar(c3._id).parJour > 0, ar(c3._id));
+      check('Stats : total = classés + non classés', Math.round((sc.total.caHT - sc.nonClasses.caHT - sc.noeuds.filter((x) => x.niveau === 1).reduce((s, x) => s + x.caHT, 0)) * 1000) === 0, { total: sc.total.caHT, nc: sc.nonClasses.caHT });
+      r = await api('GET', '/catalogue/statistiques?format=xlsx', o());
+      check('Stats : export Excel', r.status === 200 && /spreadsheetml/.test(r.headers.get('content-type') || ''), r.status);
+      r = await api('GET', '/catalogue/statistiques', { token: tCaisse, boutique: A }); // caissier : comptoir seulement
+      check('Stats : réservé (rapports / statistiques / stock)', r.status === 403, r.status);
+
+      // Lot 3 : proposition d'achat. Inkax (c2) : 1 vendu net sur 30 j, stock 4 ; c1 : stock 5, jamais vendu
+      const prop = async (q) => (await api('GET', `/achats/propositions?${q}`, o())).body.data;
+      let pr = await prop('periode=30&couvrir=200');
+      const lp = (id) => pr?.lignes?.find((x) => String(x._id) === String(id));
+      check('Proposition : Inkax à commander (1/30 j × 200 j − 4 en stock → 3)', lp(c2._id)?.decision === 'commander' && lp(c2._id).besoin === 3, lp(c2._id));
+      check('Proposition : article jamais vendu avec du stock → dormant', lp(c1._id)?.decision === 'dormant', lp(c1._id));
+      pr = await prop('periode=30&couvrir=30');
+      check('Proposition : 4 en stock pour 1 vente / mois → surstock (120 j > 90 j)', lp(c3._id)?.decision === 'surstock' && lp(c3._id).couverture === 120, lp(c3._id));
+      const fProp = (await api('POST', '/atelier/fournisseurs', o({ body: { nom: 'Grossiste Proposition' } }))).body.data;
+      r = await api('POST', '/achats/propositions/commandes', o({ body: { lignes: [{ stock: c2._id, quantite: 3, fournisseurRef: fProp._id }, { stock: c3._id, quantite: 1 }] } }));
+      const bcs = r.body.data || [];
+      check('Proposition → 2 bons de commande brouillon (un par fournisseur, un « à compléter »)',
+        r.status === 201 && bcs.length === 2 && bcs.every((b) => b.statut === 'brouillon') && bcs.some((b) => String(b.fournisseurRef) === String(fProp._id) && b.lignes[0].quantite === 3), r.body);
+      await api('POST', `/commandes-fournisseurs/${bcs.find((b) => b.fournisseurRef)._id}/valider`, o());
+      pr = await prop('periode=30&couvrir=200');
+      check('Proposition : commande envoyée déduite (3 en commande → rien à commander), fournisseur habituel retenu', lp(c2._id)?.enCommande === 3 && lp(c2._id).besoin === 0 && lp(c2._id).fournisseur === 'Grossiste Proposition', lp(c2._id));
+      r = await api('POST', '/achats/propositions/commandes', o({ body: { lignes: [] } }));
+      check('Proposition : création sans ligne refusée', r.status === 400, r.body);
+
+      // §2.4 Modification / reclassement : historique complet, option « toutes les boutiques »
+      const pa = (await mkc({ designation: 'Prop Cable', reference: 'PROP-01' })).body.data;
+      const pb = (await api('POST', '/stock', o({ boutique: B, body: { typeArticle: S.ta2._id, usage: 'vente', prixVente: 20, quantite: 7, coutUnitaire: 8, designation: 'Prop Cable', reference: 'PROP-01' } }))).body.data;
+      check('§2.4 : même produit (même référence) dans les deux boutiques', pa?._id && pb?._id, { pa, pb });
+      const ficheB = async () => ((await api('GET', '/stock?search=PROP-01', o({ boutique: B }))).body.data || [])[0];
+      r = await api('PUT', `/stock/${pa._id}`, { token: tRep, boutique: A, body: { catalogue: cables._id, toutesBoutiques: true } });
+      check('§2.4 : « toutes les boutiques » réservé à l\'administrateur', r.status === 403, r.status);
+      r = await api('PUT', `/stock/${pa._id}`, o({ body: { catalogue: cables._id, designation: 'Prop Cable USB', toutesBoutiques: true } }));
+      let fb = await ficheB();
+      check('§2.4 : reclassé + renommé, recopié dans l\'autre boutique (stock de B inchangé : 7)',
+        r.status === 200 && r.body.propagation?.modifies === 1 && String(fb?.catalogue?._id) === String(cables._id) && fb.designation === 'Prop Cable USB' && fb.quantite === 7, { b: r.body, fb });
+      r = await api('GET', `/history/entity/Stock/${pa._id}`, o());
+      const h = (r.body.data || []).find((x) => x.changes?.designation);
+      check('§2.4 : historique de la fiche (désignation et catalogue : ancien → nouveau)', h?.changes.designation.old === 'Prop Cable' && h.changes.designation.new === 'Prop Cable USB' && !!h.changes.catalogue, r.body.data?.[0]);
+      r = await api('POST', '/catalogue/classer', o({ body: { ids: [pa._id], noeud: chargeurs._id, toutesBoutiques: true } }));
+      fb = await ficheB();
+      check('§2.4 : reclassement groupé recopié dans l\'autre boutique', r.status === 200 && r.body.data?.autresBoutiques === 1 && String(fb?.catalogue?._id) === String(chargeurs._id), r.body);
+      r = await api('GET', `/history/entity/Stock/${pa._id}`, o());
+      check('§2.4 : reclassement groupé tracé article par article', (r.body.data || []).some((x) => /reclassement groupé/.test(x.comment || '') && x.changes?.catalogue), r.body.data?.[0]);
+      r = await api('PUT', `/stock/${pa._id}`, o({ body: { designation: 'Prop Cable USB-C' } }));
+      fb = await ficheB();
+      check('§2.4 : sans l\'option, seule la boutique courante change', r.status === 200 && fb.designation === 'Prop Cable USB', fb?.designation);
+    }
+
+    // ---------- Transformations PARTIELLES : BC 10 → BL 6 + BL 4 → une facture ----------
+    {
+      const DocumentVente = req('src/models/DocumentVente');
+      r = await api('POST', '/stock', o({ body: { designation: 'Adaptateur secteur BC', typeArticle: S.ta2._id, usage: 'vente', prixVente: 25, quantite: 30, coutUnitaire: 10 } }));
+      const ch = r.body.data._id;
+      const qCh = async () => (await runAsSystem(async () => Stock.findById(ch).lean().exec())).quantite;
+      const get = async (id) => (await api('GET', `/ventes/${id}`, o())).body.data;
+      const lignesPour = (d, quantite) => d.lignes.map((l) => ({ stock: l.stock, quantite, prixUnitaire: l.prixUnitaire, tauxTVA: l.tauxTVA, ligneOrigine: l.ligneOrigine }));
+      r = await api('POST', '/ventes', o({ body: { type: 'BC', client: S.cli._id, prixSaisis: 'TTC', lignes: [{ stock: ch, quantite: 10, prixUnitaire: 25 }] } }));
+      const bcP = r.body.data;
+      await api('POST', `/ventes/${bcP._id}/valider`, o());
+      r = await api('POST', `/ventes/${bcP._id}/transformer`, o({ body: { type: 'BL' } }));
+      let bl1 = r.body.data;
+      check('Partiel : BC 10 → BL brouillon de 10, ligne liée à la ligne du BC', r.status === 201 && bl1.lignes[0].quantite === 10 && String(bl1.lignes[0].ligneOrigine) === String(bcP.lignes[0]._id), r.body);
+      r = await api('PUT', `/ventes/${bl1._id}`, o({ body: { lignes: lignesPour(bl1, 6) } }));
+      bl1 = r.body.data;
+      check('Partiel : BL ramené à 6 (lien conservé)', r.status === 200 && bl1.lignes[0].quantite === 6 && !!bl1.lignes[0].ligneOrigine, r.body);
+      r = await api('POST', `/ventes/${bcP._id}/transformer`, o({ body: { type: 'BL' } }));
+      const bl2 = r.body.data;
+      check('Partiel : 2e BL proposé avec le reste (4)', r.status === 201 && bl2.lignes[0].quantite === 4, r.body);
+      r = await api('PUT', `/ventes/${bl2._id}`, o({ body: { lignes: lignesPour(bl2, 5) } }));
+      check('Partiel : 2e BL à 5 refusé (6 + 5 > 10)', r.status === 409 && r.body.code === 'RESTE_DEPASSE', r.body);
+      r = await api('POST', `/ventes/${bcP._id}/transformer`, o({ body: { type: 'FACTURE' } }));
+      check('Partiel : 3e transformation refusée (tout est repris par les brouillons)', r.status === 409 && r.body.code === 'DEJA_TRANSFORME', r.body);
+      const s0 = await qCh();
+      r = await api('POST', `/ventes/${bl1._id}/valider`, o());
+      let bcEtat = await get(bcP._id);
+      check('Partiel : BL 6 validé → stock −6, BC « partiellement livré » (toujours en cours)',
+        r.status === 200 && (await qCh()) === s0 - 6 && bcEtat.statut === 'valide' && bcEtat.transformePartiel === true, { s: r.status, statut: bcEtat.statut, p: bcEtat.transformePartiel });
+      const av = bcEtat.avancement?.lignes?.[String(bcP.lignes[0]._id)];
+      check('Partiel : avancement de la ligne = 6 livrés, 4 en brouillon, reste 0', av?.fait === 6 && av.enCours === 4 && av.reste === 0, bcEtat.avancement);
+      r = await api('POST', `/ventes/${bcP._id}/annuler`, o({ body: { motif: 'test' } }));
+      check('Partiel : BC avec un BL validé non annulable', r.status === 409, r.body);
+      r = await api('POST', `/ventes/${bl2._id}/valider`, o());
+      bcEtat = await get(bcP._id);
+      check('Partiel : BL 4 validé → stock −10 au total, BC « transformé »',
+        r.status === 200 && (await qCh()) === s0 - 10 && bcEtat.statut === 'transforme' && bcEtat.transformePartiel === false, { s: r.status, statut: bcEtat.statut });
+      const soldeAvant = (await api('GET', `/reglements/solde/${S.cli._id}`, o())).body.data.solde;
+      r = await api('POST', '/ventes/depuis', o({ body: { type: 'FACTURE', bls: [bl1._id, bl2._id] } }));
+      const faP = r.body.data;
+      check('Partiel : une facture reprend les 2 BL (6 + 4, stock déjà sorti)',
+        r.status === 201 && faP.lignes.length === 2 && faP.lignes.every((l) => l.stockSorti && l.ligneOrigine), r.body);
+      r = await api('POST', `/ventes/${faP._id}/valider`, o());
+      const soldeApres = (await api('GET', `/reglements/solde/${S.cli._id}`, o())).body.data.solde;
+      check('Partiel : facture 250 + timbre, AUCUN nouveau mouvement de stock, une seule créance',
+        r.status === 200 && r.body.data.netAPayer === 251 && (await qCh()) === s0 - 10 && Math.round((soldeApres - soldeAvant) * 1000) === 251000,
+        { s: r.status, net: r.body.data?.netAPayer, d: soldeApres - soldeAvant });
+      r = await api('POST', `/ventes/${bl1._id}/transformer`, o({ body: { type: 'FACTURE' } }));
+      check('Partiel : BL déjà facturé → refus', r.status === 409, r.body);
+
+      // BL facturé en deux fois
+      r = await api('POST', '/ventes', o({ body: { type: 'BL', client: S.cli._id, prixSaisis: 'TTC', lignes: [{ stock: ch, quantite: 5, prixUnitaire: 25 }] } }));
+      const bl5 = r.body.data;
+      await api('POST', `/ventes/${bl5._id}/valider`, o());
+      const s1 = await qCh();
+      r = await api('POST', `/ventes/${bl5._id}/transformer`, o({ body: { type: 'FACTURE' } }));
+      let fa2a = r.body.data;
+      r = await api('PUT', `/ventes/${fa2a._id}`, o({ body: { lignes: lignesPour(fa2a, 2).map((l, i) => ({ ...l, origineDocument: fa2a.lignes[i].origineDocument })) } }));
+      fa2a = r.body.data;
+      r = await api('POST', `/ventes/${fa2a._id}/valider`, o());
+      let blEtat = await get(bl5._id);
+      check('Partiel : BL de 5 facturé pour 2 → stock inchangé, BL partiellement facturé',
+        r.status === 200 && fa2a.lignes[0].stockSorti === true && (await qCh()) === s1 && blEtat.statut === 'valide' && blEtat.transformePartiel, { s: r.status, statut: blEtat.statut });
+      r = await api('POST', `/ventes/${bl5._id}/transformer`, o({ body: { type: 'FACTURE' } }));
+      check('Partiel : 2e facture du BL = reste (3)', r.status === 201 && r.body.data.lignes[0].quantite === 3, r.body);
+      await api('DELETE', `/ventes/${r.body.data._id}`, o());
+
+      // Solder le reste
+      r = await api('POST', `/ventes/${bl5._id}/solder`, o({ body: { motif: '' } }));
+      check('Solder : motif obligatoire', r.status === 400, r.body);
+      r = await api('POST', `/ventes/${bl5._id}/solder`, o({ body: { motif: 'Client ne veut plus le reste' } }));
+      blEtat = await get(bl5._id);
+      check('Solder : BL « transformé », reste abandonné', r.status === 200 && blEtat.statut === 'transforme' && !!blEtat.soldeLe, blEtat);
+      r = await api('POST', `/ventes/${bl5._id}/transformer`, o({ body: { type: 'FACTURE' } }));
+      check('Solder : plus de transformation possible', r.status === 409, r.body);
+
+      // Deux validations simultanées : jamais plus que la commande
+      r = await api('POST', '/ventes', o({ body: { type: 'BC', client: S.cli._id, prixSaisis: 'TTC', lignes: [{ stock: ch, quantite: 4, prixUnitaire: 25 }] } }));
+      const bc4 = r.body.data;
+      await api('POST', `/ventes/${bc4._id}/valider`, o());
+      r = await api('POST', `/ventes/${bc4._id}/transformer`, o({ body: { type: 'BL' } }));
+      const blA = r.body.data;
+      await api('PUT', `/ventes/${blA._id}`, o({ body: { lignes: lignesPour(blA, 2) } }));
+      r = await api('POST', `/ventes/${bc4._id}/transformer`, o({ body: { type: 'BL' } }));
+      const blB = r.body.data;
+      // Contournement simulé (écriture directe) : BL B passe à 3 → 2 + 3 > 4
+      await runAsSystem(async () => DocumentVente.updateOne({ _id: blB._id }, { $set: { 'lignes.0.quantite': 3 } }).exec());
+      const s2 = await qCh();
+      const [va, vb] = await Promise.all([
+        api('POST', `/ventes/${blA._id}/valider`, o()), api('POST', `/ventes/${blB._id}/valider`, o()),
+      ]);
+      const sorti = s2 - (await qCh());
+      check('Concurrence : une seule des deux validations passe, jamais plus que la commande',
+        [va.status, vb.status].filter((x) => x === 200).length === 1 && sorti <= 4 && (sorti === 2 || sorti === 3), { a: va.status, b: vb.status, sorti });
+      const blOk = va.status === 200 ? blA : blB;
+      r = await api('POST', `/ventes/${blOk._id}/annuler`, o({ body: { motif: 'erreur' } }));
+      const bc4Etat = await get(bc4._id);
+      check('Annulation du BL : stock rendu, BC de nouveau entièrement à livrer',
+        r.status === 200 && (await qCh()) === s2 && bc4Etat.statut === 'valide' && bc4Etat.transformePartiel === false, { s: r.status, statut: bc4Etat.statut, p: bc4Etat.transformePartiel });
+    }
+
     // ---------- Bon de commande FOURNISSEUR → facture d'achat ----------
     r = await api('POST', '/commandes-fournisseurs', o({ body: { fournisseur: 'Grossiste X', lignes: [{ stock: coque, quantite: 10, prixUnitaire: 35 }] } }));
     const bcf = r.body.data;
@@ -520,7 +836,7 @@ async function main() {
     r = await api('POST', `/commandes-fournisseurs/${bcf._id}/facturer`, o());
     check('BC fournisseur non validé : pas de facture (409)', r.status === 409, r.body);
     r = await api('POST', `/commandes-fournisseurs/${bcf._id}/valider`, o());
-    check(`BCF-${year}-0001 validé : stock inchangé`, r.status === 200 && r.body.data.numero === `BCF-${year}-0001` && (await qte()).quantite === stockAvantBCF, r.body);
+    check(`BCF-${year}-0002 validé (le 0001 vient du test de proposition d'achat) : stock inchangé`, r.status === 200 && r.body.data.numero === `BCF-${year}-0002` && (await qte()).quantite === stockAvantBCF, r.body);
     r = await api('POST', `/commandes-fournisseurs/${bcf._id}/facturer`, o());
     const depBCF = r.body.depense;
     check('BC fournisseur → facture d\'achat BROUILLON (10 × 35 HT)', r.status === 201 && r.body.data.statut === 'recue' && depBCF?.type === 'ACHAT' && depBCF.statut === 'brouillon' && depBCF.lignes[0].quantite === 10, r.body);
@@ -582,7 +898,7 @@ async function main() {
     // ---------- Rapport commercial ----------
     r = await api('GET', '/rapport-commercial', o());
     const rap = r.body.data;
-    check('Rapport : 7 tickets, TVA nette = collectée − déductible', rap?.ca?.tickets?.nombre === 7 && Math.abs(rap.tva.nette - (rap.tva.collectee - rap.tva.deductible)) < 0.0005, rap?.tva);
+    check('Rapport : 8 tickets (dont la vente du test catalogue), TVA nette = collectée − déductible', rap?.ca?.tickets?.nombre === 8 && Math.abs(rap.tva.nette - (rap.tva.collectee - rap.tva.deductible)) < 0.0005, rap?.tva);
     check('Rapport : écart de caisse −1, top articles', rap?.caisse?.totalEcarts === -1 && rap.articles.top[0]?.code === 'COQ1', rap?.caisse);
     r = await api('GET', '/rapport-commercial?format=xlsx', o());
     check('Export Excel du rapport', r.status === 200 && (r.headers.get('content-type') || '').includes('spreadsheet'), r.status);
@@ -690,6 +1006,98 @@ async function main() {
     const courante = async () => (await api('GET', '/caisse/courante', o())).body.data;
     let cs = await courante();
     check('Fin de suite : une caisse est ouverte', !!cs?._id, cs);
+
+    // ---------- ACHATS lot B : réception partielle → facture → dette → règlement → retour ----------
+    {
+      const Stock = req('src/models/Stock');
+      const art = async (id) => runAsSystem(async () => Stock.findById(id).lean().exec());
+      r = await api('POST', '/atelier/fournisseurs', o({ body: { nom: 'Grossiste Lot B' } }));
+      const fr = r.body.data?._id;
+      r = await api('POST', '/stock', o({ body: { designation: 'Ecouteur filaire LB', typeArticle: S.ta2._id, usage: 'vente', prixVente: 20, quantite: 2, coutUnitaire: 5 } }));
+      const ec = r.body.data._id;
+      const q0 = (await art(ec)).quantite;
+      r = await api('POST', '/commandes-fournisseurs', o({ body: { fournisseurRef: fr, lignes: [{ stock: ec, quantite: 100, prixUnitaire: 4 }] } }));
+      const cmd = r.body.data;
+      await api('POST', `/commandes-fournisseurs/${cmd._id}/valider`, o());
+      r = await api('POST', `/commandes-fournisseurs/${cmd._id}/receptionner`, o({ body: { lignes: [{ ligne: cmd.lignes[0]._id, quantite: 60 }] } }));
+      const brf1 = r.body.data;
+      check('Achat : réception partielle 60/100 → BRF, stock +60', r.status === 201 && /^BRF-/.test(brf1?.numero) && (await art(ec)).quantite === q0 + 60, r.body);
+      r = await api('GET', `/commandes-fournisseurs/${cmd._id}`, o());
+      const av1 = r.body.data?.avancement?.[cmd.lignes[0]._id];
+      check('Achat : BC « reçu en partie » (60 reçus, 40 restants)', r.body.data?.statut === 'valide' && r.body.data.receptionPartielle === true && av1?.recu === 60 && av1.reste === 40, r.body.data);
+      r = await api('POST', `/commandes-fournisseurs/${cmd._id}/receptionner`, o({ body: { lignes: [{ ligne: cmd.lignes[0]._id, quantite: 50 }] } }));
+      check('Achat : réception de 50 refusée (reste 40)', r.status === 409 && r.body.code === 'RESTE_DEPASSE', r.body);
+      r = await api('POST', `/commandes-fournisseurs/${cmd._id}/annuler`, o({ body: { motif: 'x' } }));
+      check('Achat : BC déjà reçu en partie non annulable', r.status === 409, r.body);
+      r = await api('POST', `/commandes-fournisseurs/${cmd._id}/facturer`, o());
+      let fa1 = r.body.depense;
+      check('Achat : facture brouillon depuis la réception (60, stock déjà entré)', r.status === 201 && fa1?.lignes?.[0]?.quantite === 60 && fa1.lignes[0].stockEntre === true, r.body);
+      const lignesFa = (q, pu) => fa1.lignes.map((l) => ({ stock: l.stock, designation: l.designation, quantite: q, prixUnitaire: pu, tauxTVA: l.tauxTVA, receptionLigne: l.receptionLigne }));
+      r = await api('PUT', `/depenses/${fa1._id}`, o({ body: { lignes: lignesFa(50, 4.5) } }));
+      check('Achat : quantité reçue non modifiable sur la facture', r.status === 409, r.body);
+      r = await api('PUT', `/depenses/${fa1._id}`, o({ body: { lignes: lignesFa(60, 4.5), paiementDiffere: true } }));
+      check('Achat : prix facturé 4,5 (au lieu de 4) et facture à crédit', r.status === 200 && r.body.data.paiementDiffere === true && r.body.data.lignes[0].stockEntre === true, r.body);
+      fa1 = r.body.data;
+      const cmpAvant = (await art(ec)).cmp;
+      r = await api('POST', `/depenses/${fa1._id}/validate`, o());
+      const apres = await art(ec);
+      check('Achat : facture validée → AUCUNE nouvelle entrée, coût corrigé (CMP ↑, dernier achat 4,5)',
+        r.status === 200 && apres.quantite === q0 + 60 && apres.cmp > cmpAvant && apres.dernierCoutAchat === 4.5, { s: r.status, q: apres.quantite, cmpAvant, cmp: apres.cmp });
+      r = await api('POST', `/achats/receptions/${brf1._id}/annuler`, o({ body: { motif: 'x' } }));
+      check('Achat : réception facturée non annulable', r.status === 409, r.body);
+      r = await api('POST', `/commandes-fournisseurs/${cmd._id}/receptionner`, o({ body: {} }));
+      check('Achat : réception du reste (40) → BC « reçu »', r.status === 201 && r.body.data.lignes[0].quantite === 40
+        && (await api('GET', `/commandes-fournisseurs/${cmd._id}`, o())).body.data.statut === 'recue', r.body);
+      r = await api('POST', `/commandes-fournisseurs/${cmd._id}/facturer`, o());
+      const fa2 = r.body.depense;
+      await api('PUT', `/depenses/${fa2._id}`, o({ body: { modePaiement: 'VIREMENT' } })); // hors caisse
+      await api('POST', `/depenses/${fa2._id}/validate`, o());
+      check('Achat : stock total +100, une seule entrée par unité', (await art(ec)).quantite === q0 + 100, (await art(ec)).quantite);
+      r = await api('POST', `/commandes-fournisseurs/${cmd._id}/facturer`, o());
+      check('Achat : plus rien à facturer → refus', r.status === 409, r.body);
+
+      // Dette fournisseur
+      const du1 = 321.3; // 60 × 4,5 HT × 1,19 (facture à crédit) ; la 2e facture est payée comptant
+      const solde = async () => (await api('GET', `/achats/dettes/${fr}`, o())).body.data;
+      let sf = await solde();
+      check('Dette : seule la facture à crédit est due (321,3)', sf?.solde === du1 && sf.aPayer === du1, sf);
+      r = await api('GET', '/achats/dettes', o());
+      check('Dette : fournisseur listé dans « ce que je dois »', r.body.data?.fournisseurs?.some((x) => String(x.fournisseur._id) === String(fr) && x.solde === du1), r.body.data);
+      r = await api('POST', '/achats/reglements', o({ body: { fournisseurRef: fr, montant: 400, mode: 'CHEQUE' } }));
+      check('Règlement supérieur à la dette refusé', r.status === 400, r.body);
+      r = await api('POST', '/achats/reglements', o({ body: { fournisseurRef: fr, montant: 100, mode: 'CHEQUE', reference: 'CH-1' } }));
+      const reg1 = r.body.data;
+      sf = await solde();
+      check('Règlement 100 par chèque : reste 221,3', r.status === 201 && /^RF-/.test(reg1.numero) && sf.solde === 221.3, { s: r.status, solde: sf.solde });
+      r = await api('POST', `/depenses/${fa1._id}/annuler`, o({ body: { motif: 'x' } }));
+      check('Facture d\'achat réglée en partie : annulation refusée', r.status === 409, r.body);
+
+      // Retour / avoir fournisseur
+      r = await api('POST', `/achats/factures/${fa1._id}/retour`, o({ body: { nature: 'retour', motif: 'Défectueux', lignes: [{ ligne: fa1.lignes[0]._id, quantite: 10 }] } }));
+      sf = await solde();
+      check('Retour 10 écouteurs : stock −10, dette −53,55', r.status === 201 && r.body.data.montant === 53.55 && (await art(ec)).quantite === q0 + 90 && sf.solde === 167.75, { s: r.status, b: r.body, solde: sf.solde });
+      r = await api('POST', `/achats/factures/${fa1._id}/retour`, o({ body: { nature: 'retour', motif: 'x', lignes: [{ ligne: fa1.lignes[0]._id, quantite: 60 }] } }));
+      check('Retour de plus que la quantité restante (50) refusé', r.status === 409 && r.body.code === 'RETOUR_DEPASSE', r.body);
+      r = await api('POST', `/achats/factures/${fa1._id}/retour`, o({ body: { nature: 'avoir', motif: 'x', montant: 1000 } }));
+      check('Avoir supérieur à la facture refusé', r.status === 400, r.body);
+      r = await api('POST', `/achats/reglements/${reg1._id}/annuler`, o({ body: { motif: 'chèque rejeté' } }));
+      sf = await solde();
+      check('Annulation du règlement : la dette remonte (267,75)', r.status === 200 && sf.solde === 267.75, sf.solde);
+      r = await api('POST', `/achats/factures/${fa2._id}/retour`, o({ body: { nature: 'avoir', motif: 'Remise de fin de mois', montant: 20 } }));
+      sf = await solde();
+      check('Avoir 20 sur une facture payée comptant : crédit déduit du solde (247,75)', r.status === 201 && sf.solde === 247.75, sf.solde);
+      r = await api('POST', '/achats/reglements', o({ body: { fournisseurRef: fr, sens: 'REMBOURSEMENT', montant: 10, mode: 'ESPECES' } }));
+      check('Remboursement fournisseur refusé tant qu\'on lui doit plus que son crédit', r.status === 400, r.body);
+
+      // Caisse : paiement fournisseur en espèces
+      const theoA = (await courante()).calcul.theorique;
+      r = await api('POST', '/achats/reglements', o({ body: { fournisseurRef: fr, montant: 50, mode: 'ESPECES' } }));
+      const theoB = (await courante()).calcul.theorique;
+      check('Paiement fournisseur 50 en espèces : sort de la caisse', r.status === 201 && round3(theoA - theoB) === 50, { theoA, theoB });
+      await api('POST', `/achats/reglements/${r.body.data._id}/annuler`, o({ body: { motif: 'test' } }));
+      check('Annulation : la caisse revient', (await courante()).calcul.theorique === theoA);
+    }
+    cs = await courante();
     const theo0 = cs.calcul.theorique; const carte0 = cs.calcul.autresModes?.CARTE || 0;
     const ac0 = Number((await getRep(S.r2._id)).acompte) || 0;
     r = await api('PUT', `/reparations/${S.r2._id}`, o({ body: { acompte: ac0 + 15, modePaiementAcompte: 'CARTE' } }));
@@ -793,7 +1201,7 @@ async function main() {
       (r.body.data || []).map((a) => a.designation).sort().join('|') === 'Chargeur 25W|Chargeur 65W', r.body.data);
     const idxStock = await mongoose.connection.db.collection('stocks').indexes();
     check('Index d\'unicité du stock migré (avec la désignation)',
-      idxStock.some((i) => i.name === 'stock_combinaison_unique') && !idxStock.some((i) => i.name === 'boutique_1_categorie_1_objet_1_typeArticle_1_marque_1_modele_1'), idxStock.map((i) => i.name));
+      idxStock.some((i) => i.name === 'stock_combinaison_qualite_unique') && !idxStock.some((i) => i.name === 'stock_combinaison_unique') && !idxStock.some((i) => i.name === 'boutique_1_categorie_1_objet_1_typeArticle_1_marque_1_modele_1'), idxStock.map((i) => i.name));
     const qteVente = async (id) => (await api('GET', '/stock?usage=vente', o())).body.data.find((x) => x._id === id)?.quantite;
 
     // ---------- Retour client rapide (comptoir) ----------
@@ -919,6 +1327,88 @@ async function main() {
 
     const caisseCour = await api('GET', '/caisse/courante', o());
     check('Caisse courante : indique si une caisse a déjà été fermée', caisseCour.status === 200 && caisseCour.body.dejaFermee === true, caisseCour.body);
+
+    // ---------- §2.5 Transformation des tickets en factures ----------
+    {
+      const Stock = req('src/models/Stock');
+      r = await api('POST', '/stock', o({ body: { designation: 'TK Article Facturation', typeArticle: S.ta2._id, usage: 'vente', prixVente: 10, quantite: 200, coutUnitaire: 4 } }));
+      const art = r.body.data._id;
+      const tk = async (ttc, client) => {
+        const x = await api('POST', '/ventes/comptoir', o({ body: { ...(client ? { client } : {}), prixSaisis: 'TTC', lignes: [{ stock: art, quantite: 1, prixUnitaire: ttc }], paiements: [{ mode: 'CARTE', montant: ttc }] } }));
+        return x.body.data?.ticket;
+      };
+      const synth = async () => (await api('GET', '/reglements/synthese', o())).body.data;
+      const solde = async (id) => (await api('GET', `/reglements/solde/${id}`, o())).body.data.solde;
+      const qteArt = async () => (await runAsSystem(async () => Stock.findById(art).lean().exec())).quantite;
+      const etat = async (id) => (await api('GET', `/ventes/${id}`, o())).body.data.facturation;
+
+      // Exemple « par client » : 30 + 50 + 20 = 100
+      const t1 = await tk(30, S.cli2._id); const t2 = await tk(50, S.cli2._id); const t3 = await tk(20, S.cli2._id);
+      const ca0 = (await synth()).caNetHT; const s0 = await solde(S.cli2._id); const q0 = await qteArt();
+      r = await api('POST', '/ventes/facturation-tickets/apercu', o({ body: { mode: 'client', tickets: [t1._id, t2._id, t3._id] } }));
+      check('§2.5 aperçu par client : 1 facture de 100 DT (3 tickets)', r.body.data?.factures?.length === 1 && r.body.data.factures[0].ttc === 100 && r.body.data.factures[0].tickets.length === 3, r.body);
+      r = await api('POST', '/ventes/facturation-tickets', o({ body: { mode: 'client', tickets: [t1._id, t2._id, t3._id] } }));
+      const fc = r.body.data?.factures?.[0];
+      const factC = (await api('GET', `/ventes/${fc?._id}`, o())).body.data;
+      check('§2.5 par client : facture FA- de 100 DT, sans timbre, liée aux 3 tickets', r.status === 201 && /^FA-/.test(fc?.numero) && factC.type === 'FACTURE_TICKETS' && factC.netAPayer === 100 && factC.timbreFiscal === 0 && factC.tickets.length === 3, { b: r.body, factC });
+      check('§2.5 par client : les 3 tickets « facturés par regroupement »', (await etat(t1._id))?.statut === 'regroupe' && (await etat(t3._id))?.statut === 'regroupe');
+      check('§2.5 : AUCUN nouveau CA, aucune créance, aucun mouvement de stock', (await synth()).caNetHT === ca0 && (await solde(S.cli2._id)) === s0 && (await qteArt()) === q0, { ca0, s0, q0 });
+      r = await api('POST', '/ventes/facturation-tickets', o({ body: { mode: 'client', tickets: [t1._id, t2._id, t3._id] } }));
+      check('§2.5 : seconde transformation bloquée', r.status === 409 && r.body.code === 'TICKET_DEJA_FACTURE', r.body);
+      r = await api('POST', `/ventes/${t2._id}/avoir-rapide`, o({ body: { nature: 'retour', lignes: [{ index: 0, quantite: 1 }], remboursement: { mode: 'CARTE' } } }));
+      check('§2.5 : retour sur un ticket facturé refusé (annuler la facture de tickets d\'abord)', r.status === 409 && r.body.code === 'TICKET_FACTURE', r.body);
+      r = await api('POST', `/ventes/${fc._id}/avoir`, o({ body: { nature: 'avoir' } }));
+      check('§2.5 : pas d\'avoir sur une facture de tickets', r.status >= 400, r.status);
+
+      // Exemple « par journée » : 150 + 80 + 120 + 50 + 100 = 500 (passager) + un client identifié (matricule) à part
+      const jour5 = [];
+      for (const m of [150, 80, 120, 50, 100]) jour5.push(await tk(m));
+      const tPro = await tk(40, S.cli._id); // Client Pro : matricule fiscal
+      r = await api('POST', '/ventes/facturation-tickets', o({ body: { mode: 'journee', tickets: [...jour5.map((x) => x._id), tPro._id] } }));
+      const fj = r.body.data?.factures || [];
+      check('§2.5 par journée : facture « Client passager » de 500 DT + facture du client identifié (40) à part',
+        r.status === 201 && fj.length === 2 && fj.some((f) => f.client === 'Client Passager' && f.netAPayer === 500) && fj.some((f) => f.client === 'Client Pro' && f.netAPayer === 40), r.body);
+      const tkJ = (await api('GET', `/ventes/${jour5[0]._id}`, o())).body.data;
+      check('§2.5 : le client réel reste sur le ticket', String(tkJ.client?._id) !== String(fj.find((f) => f.client === 'Client Passager')?._id) && tkJ.facturation?.statut === 'regroupe', tkJ.facturation);
+
+      // Validations simultanées : un seul lot passe
+      const c1 = await tk(15); const c2 = await tk(25);
+      const [g1, g2] = await Promise.all([
+        api('POST', '/ventes/facturation-tickets', o({ body: { mode: 'selection', tickets: [c1._id, c2._id] } })),
+        api('POST', '/ventes/facturation-tickets', o({ body: { mode: 'selection', tickets: [c1._id, c2._id] } })),
+      ]);
+      check('§2.5 : deux validations simultanées → une seule facture', [g1.status, g2.status].filter((x) => x === 201).length === 1, [g1.status, g2.status, g1.body?.message, g2.body?.message]);
+
+      // Correction tracée : annuler la facture de tickets libère les tickets
+      r = await api('POST', `/ventes/${fc._id}/annuler`, o({ body: { motif: 'Erreur de client' } }));
+      check('§2.5 : annulation de la facture de tickets → tickets de nouveau « non facturés »', r.status === 200 && !(await etat(t1._id))?.statut, r.body);
+      r = await api('POST', '/ventes/facturation-tickets', o({ body: { mode: 'individuel', tickets: [t1._id] } }));
+      check('§2.5 : une facture par ticket (statut « facturé individuellement »)', r.status === 201 && (await etat(t1._id))?.statut === 'individuel', r.body);
+
+      // Réglage : regroupement « passager » non autorisé
+      const pr0 = (await api('GET', '/atelier/parametres', o())).body.data;
+      await api('PUT', '/atelier/parametres', o({ body: { commerce: { ...pr0.commerce, facturationTickets: { passagerAutorise: false, delaiMaxJours: 0 } } } }));
+      const anon = await tk(12);
+      r = await api('POST', '/ventes/facturation-tickets/apercu', o({ body: { mode: 'journee', tickets: [anon._id] } }));
+      check('§2.5 : passager interdit par réglage → ticket anonyme non repris, avertissement', r.body.data?.factures?.length === 0 && r.body.data.avertissements?.length === 1, r.body);
+      await api('PUT', '/atelier/parametres', o({ body: { commerce: { ...pr0.commerce, facturationTickets: { passagerAutorise: true, delaiMaxJours: 0 } } } }));
+
+      // Liste, lots, rapprochement
+      r = await api('GET', '/ventes/facturation-tickets', o());
+      const rs = r.body.data?.resume;
+      check('§2.5 : liste des tickets avec les 4 états', r.status === 200 && rs.regroupe.nombre >= 8 && rs.individuel.nombre >= 1 && rs.non_facture.nombre >= 1, rs);
+      r = await api('GET', '/ventes/facturation-tickets/lots', o());
+      check('§2.5 : historique des lots (clôtures de facturation)', r.body.data?.length >= 3 && /^LF-/.test(r.body.data[0].numero), r.body.data?.[0]);
+      r = await api('GET', '/ventes/facturation-tickets/rapprochement', o());
+      const rp = r.body.data;
+      const m = (v) => Math.round(v * 1000);
+      check('§2.5 rapprochement : ventes = factures + tickets − avoirs (chaque vente une seule fois)', m(rp.ventes.ttc) === m(rp.factures.ttc) + m(rp.tickets.ttc) - m(rp.avoirs.ttc), rp);
+      check('§2.5 rapprochement : tickets = facturés + non facturés + retournés + hors délai',
+        m(rp.tickets.ttc) === m(rp.ticketsFactures.ttc) + m(rp.ticketsNonFactures.ttc) + m(rp.ticketsRetournes.ttc) + m(rp.ticketsHorsDelai.ttc), rp);
+      check('§2.5 rapprochement : contrôle OK (chaque ticket facturé a sa facture valide)', rp.controle?.ok === true, rp.controle);
+      r = await api('GET', '/ventes/facturation-tickets/rapprochement?format=xlsx', o());
+      check('§2.5 : export comptable Excel', r.status === 200 && /spreadsheetml/.test(r.headers.get('content-type') || ''), r.status);
+    }
   } finally {
     server.kill();
     await mongoose.disconnect();

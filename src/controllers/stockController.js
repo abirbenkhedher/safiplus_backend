@@ -7,6 +7,7 @@ const Objet = require('../models/Objet');
 const Marque = require('../models/Marque');
 const Modele = require('../models/Modele');
 const TypeArticle = require('../models/TypeArticle');
+const Qualite = require('../models/Qualite');
 const logger = require('../config/logger');
 const mongoose = require('mongoose');
 const LotStock = require('../models/LotStock');
@@ -54,8 +55,72 @@ function populateStock(query) {
     .populate('objet', 'nom')
     .populate('typeArticle', 'nom')
     .populate('marque', 'nom')
-    .populate('modele', 'nom');
+    .populate('modele', 'nom')
+    .populate('qualite', 'nom ordre')
+    .populate('catalogue', 'nom chemin niveau'); // ✅ §2.3
 }
+
+/**
+ * ✅ Qualité saisie sur la fiche : vide = sans qualité ; sinon elle doit exister et
+ * appartenir au type d'article de l'article. undefined = non fournie.
+ */
+const lireQualite = async (v, typeArticle) => {
+  if (v === undefined) return undefined;
+  if (!v) return null;
+  if (!mongoose.isValidObjectId(v)) throw new AppError('Qualité invalide');
+  const q = await Qualite.findById(v).select('typeArticle').lean();
+  if (!q) throw new AppError('Qualité introuvable');
+  if (String(q.typeArticle) !== String(typeArticle)) throw new AppError("Cette qualité n'appartient pas à ce type d'article");
+  return q._id;
+};
+
+// ✅ §2.4 Champs de la fiche suivis dans l'historique, et ceux recopiés vers les autres boutiques
+const CHAMPS_FICHE = ['designation', 'reference', 'catalogue', 'code'];
+const CHAMPS_PROPAGES = ['designation', 'catalogue', 'categorie', 'objet', 'typeArticle', 'marque', 'modele', 'qualite'];
+
+/**
+ * ✅ §2.4 Recopie le classement / la désignation sur les fiches de MÊME RÉFÉRENCE des autres
+ * boutiques autorisées. Le stock de chaque boutique ne bouge pas ; chaque fiche a son historique.
+ */
+const propagerAutresBoutiques = async (req, stock, champs) => {
+  const ctx = getTenant();
+  const autres = (ctx.allowed || []).map(String).filter((b) => b !== String(stock.boutique));
+  if (!stock.reference || !autres.length) return { modifies: 0, erreurs: [] };
+  const wide = { ...ctx, boutiques: autres.map((b) => new mongoose.Types.ObjectId(b)) };
+  return runWithTenant(wide, async () => {
+    const list = await Stock.find({ reference: stock.reference, boutique: { $in: wide.boutiques } });
+    let modifies = 0;
+    const erreurs = [];
+    for (const s of list) {
+      const changes = {};
+      for (const k of champs) {
+        if (String(s[k] ?? '') === String(stock[k] ?? '')) continue;
+        changes[k] = { old: s[k] ?? null, new: stock[k] ?? null };
+        s[k] = stock[k] ?? null;
+      }
+      if (!Object.keys(changes).length) continue;
+      try {
+        await s.save();
+        modifies += 1;
+        await logAction({ entityType: 'Stock', entityId: s._id, action: 'UPDATE', userId: req.user._id, changes, req, comment: 'Recopié depuis une autre boutique (même référence)' }).catch(() => {});
+      } catch (e) {
+        erreurs.push(e.code === 11000 ? 'un article identique existe déjà dans une boutique' : e.message);
+      }
+    }
+    return { modifies, erreurs };
+  });
+};
+
+/** ✅ §2.3 Nœud du catalogue saisi sur la fiche (vide = non classé). */
+const lireCatalogue = async (v) => {
+  if (v === undefined) return undefined;
+  if (!v) return null;
+  if (!mongoose.isValidObjectId(v)) throw new AppError('Catalogue invalide');
+  const NoeudCatalogue = require('../models/NoeudCatalogue');
+  const n = await NoeudCatalogue.findById(v).select('_id isActive').lean();
+  if (!n) throw new AppError('Niveau du catalogue introuvable');
+  return n._id;
+};
 
 // ============================================================
 // ✅ HELPER : Créer un snapshot d'une ligne de stock
@@ -68,6 +133,7 @@ function buildStockSnapshot(stock) {
     designation: stock.designation || '',
     marque: stock.marque?.nom || '',
     modele: stock.modele?.nom || '',
+    qualite: stock.qualite?.nom || '',
   };
 }
 
@@ -113,6 +179,17 @@ exports.getAll = async (req, res) => {
     const modeleClause = buildInClause(modele);
     if (modeleClause) query.modele = modeleClause;
 
+    // ✅ Qualité : id(s), ou « aucune » = articles sans qualité
+    if (req.query.qualite === 'aucune') query.qualite = null;
+    else {
+      const qualiteClause = buildInClause(req.query.qualite);
+      if (qualiteClause) query.qualite = qualiteClause;
+    }
+
+    // ✅ §2.3 Catalogue : un nœud = ce nœud ET tout ce qui est en dessous ; « aucun » = non classés
+    if (req.query.catalogue === 'aucun') query.catalogue = null;
+    else if (req.query.catalogue) query.catalogue = { $in: await require('../services/catalogueService').sousArbre(req.query.catalogue) };
+
     const etatValues = parseMultiValue(etat);
     if (etatValues.length > 0) {
       const orClauses = [];
@@ -142,18 +219,12 @@ exports.getAll = async (req, res) => {
 
     let filtered = stocks;
     if (search) {
-      const s = search.toLowerCase();
-      filtered = stocks.filter(
-        (st) =>
-          (st.designation || '').toLowerCase().includes(s) ||
-          (st.code || '').toLowerCase().includes(s) ||
-          (st.reference || '').toLowerCase().includes(s) ||
-          (st.categorie?.nom || '').toLowerCase().includes(s) ||
-          (st.objet?.nom || '').toLowerCase().includes(s) ||
-          (st.typeArticle?.nom || '').toLowerCase().includes(s) ||
-          (st.marque?.nom || '').toLowerCase().includes(s) ||
-          (st.modele?.nom || '').toLowerCase().includes(s)
-      );
+      // ✅ §2.2 : référence / code exact en tête, puis tous les mots (ordre, accents, espaces ignorés)
+      const { filtrerArticles } = require('../utils/rechercheArticle');
+      filtered = filtrerArticles(stocks, search, (st) => ({
+        code: st.code || '', reference: st.reference || '',
+        texte: [st.designation, st.categorie?.nom, st.objet?.nom, st.typeArticle?.nom, st.marque?.nom, st.modele?.nom, st.qualite?.nom].filter(Boolean).join(' '),
+      }), (st) => Stock.nomDe(st));
     }
 
     // ✅ TVA figée = au moins un mouvement autre que la création
@@ -181,7 +252,7 @@ exports.getAll = async (req, res) => {
 exports.getReferentiels = async (req, res) => {
   try {
     const Famille = require('../models/Famille');
-    const [categories, objets, marques, modeles, typesArticle, familles] = await Promise.all([
+    const [categories, objets, marques, modeles, typesArticle, familles, qualites] = await Promise.all([
       Categorie.find({}).select('nom famille').sort({ nom: 1 }),
       Objet.find({}).select('nom').sort({ nom: 1 }),
       Marque.find({}).select('nom objet').sort({ nom: 1 }),
@@ -190,6 +261,7 @@ exports.getReferentiels = async (req, res) => {
         .select('nom ordre')
         .sort({ ordre: 1, nom: 1 }),
       Famille.find({}).select('nom').sort({ nom: 1 }),
+      Qualite.find({}).select('nom typeArticle ordre').sort({ ordre: 1, nom: 1 }),
     ]);
 
     res.json({
@@ -201,6 +273,7 @@ exports.getReferentiels = async (req, res) => {
         objets,
         marques,
         modeles,
+        qualites,
       },
     });
   } catch (error) {
@@ -241,6 +314,21 @@ exports.getStats = async (req, res) => {
 // ============================================================
 // POST - Créer une entrée de stock
 // ============================================================
+/** ✅ §2.2 Article de la boutique au nom presque identique (casse, accents, espaces, ponctuation ignorés). */
+const designationProche = async (designation, exclureId = null) => {
+  const { compact } = require('../utils/rechercheArticle');
+  const c = compact(designation);
+  if (!c) return null;
+  const q = { designation: { $ne: null } };
+  if (exclureId) q._id = { $ne: exclureId };
+  const list = await Stock.find(q).select('designation reference').lean();
+  return list.find((x) => compact(x.designation) === c) || null;
+};
+const reponseProche = (p) => ({
+  success: false, code: 'DESIGNATION_PROCHE', existingId: p._id,
+  message: `Un article au nom très proche existe déjà : « ${p.designation} »${p.reference ? ` (${p.reference})` : ''}. Est-ce un autre produit ?`,
+});
+
 exports.create = async (req, res) => {
   try {
     const {
@@ -281,12 +369,16 @@ exports.create = async (req, res) => {
       return res.status(400).json({ success: false, message: "Type d'article invalide" });
     }
 
+    // ✅ Qualité (facultative) : doit appartenir au type d'article
+    const qualite = (await lireQualite(req.body.qualite, typeArticle)) ?? null;
+
     const existing = await Stock.findOne({
       categorie: categorieId,
       objet: objet || null,
       typeArticle,
       marque: marque || null,
       modele: modele || null,
+      qualite,
       designation,
     });
 
@@ -295,7 +387,7 @@ exports.create = async (req, res) => {
         success: false,
         message: designation
           ? `Le produit « ${designation} » existe déjà. Modifiez sa quantité ou changez le nom.`
-          : 'Une ligne de stock existe déjà pour cette combinaison. Modifiez la quantité existante.',
+          : `Une ligne de stock existe déjà pour cette combinaison${qualite ? ' (même qualité)' : ''}. Modifiez la quantité existante.`,
         existingId: existing._id,
       });
     }
@@ -310,6 +402,9 @@ exports.create = async (req, res) => {
     if (code && await Stock.exists({ code: String(code).trim().toUpperCase() })) {
       return res.status(400).json({ success: false, message: `Le code « ${String(code).trim().toUpperCase()} » est déjà utilisé par un autre article.` });
     }
+    // ✅ §2.2 : nom très proche d'un article existant (« Chargeur 45 W » / « chargeur-45W ») → confirmation
+    const proche = designation && !req.body.confirmerDoublon ? await designationProche(designation) : null;
+    if (proche) return res.status(409).json(reponseProche(proche));
 
     const stock = await Stock.create({
       designation,
@@ -318,6 +413,7 @@ exports.create = async (req, res) => {
       typeArticle,
       marque: marque || null,
       modele: modele || null,
+      qualite,
       quantite: Number(quantite) || 0,
       seuilAlerte: Number(seuilAlerte) || 2,
       prixIndicatif: Number(prixIndicatif) || 0,
@@ -326,6 +422,7 @@ exports.create = async (req, res) => {
       // ✅ Fiche article
       code: code ? String(code).trim().toUpperCase() : null,
       reference: String(req.body.reference || '').trim(),
+      catalogue: (await lireCatalogue(req.body.catalogue)) ?? null,
       unite: unite || 'pièce',
       coutManuel: coutManuel !== undefined && coutManuel !== null && coutManuel !== '' ? Number(coutManuel) : null,
       commissionActive: commissionActive !== false,
@@ -363,6 +460,7 @@ exports.create = async (req, res) => {
     res.status(201).json({ success: true, message: 'Stock créé', data: populated });
   } catch (error) {
     logger.error('Erreur create stock:', error);
+    if (error.statusCode) return res.status(error.statusCode).json({ success: false, code: error.code, message: error.message });
     if (error.code === 11000) {
       return res.status(400).json({ success: false, message: 'Cette combinaison existe déjà' });
     }
@@ -379,18 +477,29 @@ exports.update = async (req, res) => {
     if (!stock) {
       return res.status(404).json({ success: false, message: 'Stock non trouvé' });
     }
+    // ✅ §2.4 Valeurs de la fiche avant modification (historique complet)
+    const avantFiche = Object.fromEntries(CHAMPS_FICHE.map((k) => [k, stock[k]]));
+    if (req.body.toutesBoutiques && !['ADMIN', 'SUPER_ADMIN'].includes(req.user.role)) {
+      return res.status(403).json({ success: false, message: "Seul l'administrateur peut modifier les autres boutiques" });
+    }
 
     const { quantite, seuilAlerte, prixIndicatif, observation, motif } = req.body;
     // ✅ Champs fiche article
     const { code, unite, coutManuel, commissionActive, isActive } = req.body;
     if (code !== undefined) stock.code = code ? String(code).trim().toUpperCase() : null;
-    if (req.body.reference !== undefined) stock.reference = String(req.body.reference || '').trim();
+    // ✅ Référence interne : jamais vidée (vide = on garde la référence actuelle)
+    if (req.body.reference !== undefined && String(req.body.reference || '').trim()) stock.reference = req.body.reference;
     if (req.body.designation !== undefined) stock.designation = req.body.designation;
+    if (req.body.catalogue !== undefined) stock.catalogue = await lireCatalogue(req.body.catalogue); // ✅ §2.3
+    if (stock.isModified('designation') && stock.designation && !req.body.confirmerDoublon) {
+      const proche = await designationProche(stock.designation, stock._id);
+      if (proche) return res.status(409).json(reponseProche(proche));
+    }
 
     // ✅ « Modifier tous les champs » (ADMIN ou permission stock_modifier_tout) :
     //    classement, TVA même figée, CMP (historisé). Sinon ces champs sont ignorés / refusés comme avant.
     const peutTout = ['ADMIN', 'SUPER_ADMIN'].includes(req.user.role) || (req.user.permissions || []).includes('stock_modifier_tout');
-    const avantTout = { categorie: stock.categorie, typeArticle: stock.typeArticle, objet: stock.objet, marque: stock.marque, modele: stock.modele, cmp: stock.cmp, tauxTVA: stock.tauxTVA };
+    const avantTout = { categorie: stock.categorie, typeArticle: stock.typeArticle, objet: stock.objet, marque: stock.marque, modele: stock.modele, qualite: stock.qualite, cmp: stock.cmp, tauxTVA: stock.tauxTVA };
     if (peutTout) {
       const refs = [['categorie', Categorie, true], ['typeArticle', TypeArticle, true], ['objet', Objet, false], ['marque', Marque, false], ['modele', Modele, false]];
       for (const [champ, Modele_, obligatoire] of refs) {
@@ -412,6 +521,17 @@ exports.update = async (req, res) => {
         if (c !== null && !(c >= 0)) return res.status(400).json({ success: false, message: 'CMP invalide' });
         stock.cmp = c;
       }
+    }
+    // ✅ Qualité : on peut la donner à un article qui n'en a pas ; la CHANGER est réservé
+    //    à « Modifier tous les champs ». Type d'article changé → l'ancienne qualité tombe.
+    if (req.body.qualite !== undefined && String(req.body.qualite || '') !== String(stock.qualite || '')) {
+      if (stock.qualite && !peutTout) {
+        return res.status(403).json({ success: false, message: "Changer la qualité d'un article est réservé à l'administrateur" });
+      }
+      stock.qualite = await lireQualite(req.body.qualite, stock.typeArticle);
+    } else if (stock.qualite && stock.isModified('typeArticle')) {
+      const q = await Qualite.findById(stock.qualite).select('typeArticle').lean();
+      if (!q || String(q.typeArticle) !== String(stock.typeArticle)) stock.qualite = null;
     }
     if (unite !== undefined) stock.unite = unite;
     if (coutManuel !== undefined) stock.coutManuel = coutManuel === null || coutManuel === '' ? null : Number(coutManuel);
@@ -464,10 +584,16 @@ exports.update = async (req, res) => {
 
     await stock.save();
 
-    // Historique des changements « sensibles » (classement, TVA, CMP)
+    // Historique des changements « sensibles » (classement, TVA, CMP) + §2.4 désignation, référence, catalogue, code
     const changes = {};
-    for (const k of Object.keys(avantTout)) {
-      if (String(avantTout[k] ?? '') !== String(stock[k] ?? '')) changes[k] = { old: avantTout[k] ?? null, new: stock[k] ?? null };
+    for (const [k, v] of Object.entries({ ...avantTout, ...avantFiche })) {
+      if (String(v ?? '') !== String(stock[k] ?? '')) changes[k] = { old: v ?? null, new: stock[k] ?? null };
+    }
+    // ✅ §2.4 « Appliquer aussi dans les autres boutiques » (administrateur, même référence)
+    let propagation = null;
+    const champsPropages = CHAMPS_PROPAGES.filter((k) => changes[k]);
+    if (req.body.toutesBoutiques && champsPropages.length) {
+      propagation = await propagerAutresBoutiques(req, stock, champsPropages);
     }
     if (Object.keys(changes).length) {
       try {
@@ -479,11 +605,18 @@ exports.update = async (req, res) => {
 
     logger.info(`Stock modifié: ${stock._id} (${ancienneQuantite} → ${stock.quantite}) par ${req.user.username}`);
 
-    res.json({ success: true, message: 'Stock modifié', data: populated });
+    res.json({
+      success: true,
+      message: propagation
+        ? `Stock modifié ; ${propagation.modifies} fiche(s) mise(s) à jour dans les autres boutiques${propagation.erreurs.length ? ` (${propagation.erreurs.length} impossible(s) : ${propagation.erreurs.join(' ; ')})` : ''}`
+        : 'Stock modifié',
+      data: populated, propagation,
+    });
   } catch (error) {
     logger.error('Erreur update stock:', error);
+    if (error.statusCode) return res.status(error.statusCode).json({ success: false, code: error.code, message: error.message });
     if (error.code === 11000) {
-      return res.status(400).json({ success: false, message: 'Un autre article porte déjà ce nom ou ce code' });
+      return res.status(400).json({ success: false, message: 'Un autre article porte déjà ce nom ou ce code, ou existe déjà avec cette qualité' });
     }
     res.status(500).json({ success: false, message: error.message });
   }
@@ -769,11 +902,16 @@ exports.transfert = async (req, res) => {
     await assertPeriodeOuverte(src.boutique, new Date(), session);
     await assertPeriodeOuverte(boutiqueDestination, new Date(), session);
 
-    const combo = { categorie: src.categorie, objet: src.objet || null, typeArticle: src.typeArticle, marque: src.marque || null, modele: src.modele || null };
-    let dst = await Stock.findOne({ ...combo, boutique: boutiqueDestination }).session(session || null);
+    const combo = { categorie: src.categorie, objet: src.objet || null, typeArticle: src.typeArticle, marque: src.marque || null, modele: src.modele || null, qualite: src.qualite || null };
+    // ✅ Même produit dans l'autre boutique : même référence (sinon même combinaison + désignation)
+    let dst = src.reference
+      ? await Stock.findOne({ reference: src.reference, boutique: boutiqueDestination }).session(session || null)
+      : null;
+    if (!dst) dst = await Stock.findOne({ ...combo, designation: src.designation || null, boutique: boutiqueDestination }).session(session || null);
     if (!dst) {
       [dst] = await Stock.create([{
-        ...combo, boutique: boutiqueDestination, quantite: 0, seuilAlerte: src.seuilAlerte,
+        ...combo, designation: src.designation || null, reference: src.reference || '', code: src.code || null,
+        boutique: boutiqueDestination, quantite: 0, seuilAlerte: src.seuilAlerte,
         prixIndicatif: src.prixIndicatif, prixVente: src.prixVente, tauxTVA: src.tauxTVA, unite: src.unite,
         commissionActive: src.commissionActive, usage: src.usage || 'reparation', createdBy: userId,
       }], so(session));
@@ -893,6 +1031,7 @@ exports.getPiecesReparation = async (req, res) => {
           { path: 'typeArticle', select: 'nom' },
           { path: 'marque', select: 'nom' },
           { path: 'modele', select: 'nom' },
+          { path: 'qualite', select: 'nom' },
         ],
       })
       .populate('piecesStock.consommePar', 'username firstName lastName')
@@ -956,4 +1095,49 @@ exports.getMouvements = async (req, res) => {
     logger.error('Erreur getMouvements:', error);
     res.status(500).json({ success: false, message: 'Erreur' });
   }
+};
+// ============================================================
+// ✅ GET /stock/reference/apercu?typeArticle=  → prochaine référence automatique (sans la réserver)
+// ============================================================
+exports.apercuReference = async (req, res) => {
+  const { prefixeDuType } = require('../services/referenceArticle');
+  const Counter = require('../models/Counter');
+  if (!req.query.typeArticle || !mongoose.isValidObjectId(req.query.typeArticle)) {
+    return res.json({ success: true, data: { reference: null } });
+  }
+  const prefixe = await prefixeDuType(req.query.typeArticle);
+  const organisation = new mongoose.Types.ObjectId(String(getTenant()?.organisation));
+  const c = await Counter.findById(`reference:${organisation}:${prefixe}`).lean();
+  let n = c?.seq ?? await Counter.maxExisting(Stock.collection, { organisation }, 'reference', new RegExp(`^${prefixe}-(\d+)$`));
+  let ref;
+  do { n += 1; ref = `${prefixe}-${String(n).padStart(4, '0')}`; } while (await Stock.collection.findOne({ organisation, reference: ref }, { projection: { _id: 1 } }));
+  res.json({ success: true, data: { reference: ref, prefixe } });
+};
+
+// ============================================================
+// ✅ §2.2 lot 3 — Code-barres généré (EAN-13 interne 200…) et étiquettes
+// ============================================================
+// POST /stock/code-barres/generer → un nouveau code libre (pour remplir le formulaire)
+exports.genererCodeBarre = async (req, res) => {
+  const { genererCodeBarre } = require('../services/codeBarreArticle');
+  const organisation = new mongoose.Types.ObjectId(String(getTenant()?.organisation));
+  res.json({ success: true, data: { code: await genererCodeBarre(Stock, organisation) } });
+};
+
+// POST /stock/code-barres/completer { ids } → code généré pour les articles qui n'en ont pas (avant impression d'étiquettes)
+exports.completerCodesBarres = async (req, res) => {
+  const { genererCodeBarre } = require('../services/codeBarreArticle');
+  const ids = (Array.isArray(req.body?.ids) ? req.body.ids : []).filter((id) => mongoose.isValidObjectId(id)).slice(0, 500);
+  if (!ids.length) throw new AppError('Aucun article');
+  const stocks = await Stock.find({ _id: { $in: ids } });
+  let generes = 0;
+  for (const st of stocks) {
+    if (st.code) continue;
+    st.code = await genererCodeBarre(Stock, st.organisation);
+    await st.save();
+    generes += 1;
+    await logAction({ entityType: 'Stock', entityId: st._id, action: 'UPDATE', userId: req.user._id, req, comment: `Code-barres généré : ${st.code}` }).catch(() => {});
+  }
+  const data = await populateStock(Stock.find({ _id: { $in: ids } }));
+  res.json({ success: true, message: generes ? `${generes} code(s)-barres généré(s)` : 'Tous les articles avaient déjà un code-barres', generes, data });
 };

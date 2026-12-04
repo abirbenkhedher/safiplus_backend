@@ -10,6 +10,7 @@ const { withTransaction, so } = require('../services/transaction');
 const { getParametres } = require('../services/atelierService');
 const valorisation = require('../services/valorisationService');
 const { AppError } = require('../utils/appError');
+const achats = require('../services/achatService');
 
 const TYPES = ['REPARATION', 'DIVERSE', 'ACHAT'];
 const UPLOAD_DIR = path.join(__dirname, '../../uploads/depenses');
@@ -74,9 +75,9 @@ const parseLignes = async (lignes) => {
     if (!(prixUnitaire >= 0)) throw new AppError('Prix unitaire invalide sur une ligne');
     let designation = String(l.designation || '').trim();
     if (l.stock) {
-      const st = await Stock.findById(l.stock).populate('typeArticle marque modele', 'nom').lean();
+      const st = await Stock.findById(l.stock).populate('typeArticle marque modele qualite', 'nom').lean();
       if (!st) throw new AppError('Article introuvable sur une ligne');
-      if (!designation) designation = st.designation || [st.typeArticle?.nom, st.marque?.nom, st.modele?.nom].filter(Boolean).join(' ');
+      if (!designation) designation = Stock.nomDe(st);
     } else if (!designation) {
       throw new AppError('Désignation obligatoire pour une ligne libre');
     }
@@ -255,6 +256,8 @@ exports.create = async (req, res) => {
     doc.lignes = await parseLignes(lignes);
     doc.prixSaisis = prixSaisis(req.body.prixSaisis);
     Object.assign(doc, remiseGlobale(req.body));
+    // ✅ À crédit : payée plus tard par des règlements fournisseur (dette)
+    doc.paiementDiffere = req.body.paiementDiffere === true || req.body.paiementDiffere === 'true';
   }
   // Boutique choisie dans le formulaire (vue globale) — contrôlée par le plugin tenant
   if (!administrative && req.body.boutique) doc.boutique = req.body.boutique;
@@ -288,7 +291,13 @@ exports.update = async (req, res) => {
   if (depense.type !== 'ACHAT') allowed.push('montant');
   const before = depense.toObject();
   allowed.forEach((k) => { if (req.body[k] !== undefined) depense[k] = req.body[k]; });
-  if (depense.type === 'ACHAT' && req.body.lignes !== undefined) depense.lignes = await parseLignes(req.body.lignes);
+  if (depense.type === 'ACHAT' && req.body.lignes !== undefined) {
+    // ✅ Lignes d'un bon de réception : lien et quantité conservés (stock déjà entré)
+    depense.lignes = achats.preserverLignesReception(depense.lignes, await parseLignes(req.body.lignes), req.body.lignes);
+  }
+  if (depense.type === 'ACHAT' && req.body.paiementDiffere !== undefined) {
+    depense.paiementDiffere = req.body.paiementDiffere === true || req.body.paiementDiffere === 'true';
+  }
   if (depense.type === 'ACHAT' && req.body.prixSaisis !== undefined) depense.prixSaisis = prixSaisis(req.body.prixSaisis);
   if (depense.type === 'ACHAT') depense.set(remiseGlobale(req.body));
 
@@ -316,9 +325,20 @@ exports.validate = async (req, res) => {
       if (!exists) throw new AppError('Dépense non trouvée', 404);
       throw new AppError(`Dépense déjà ${exists.statut}`, 409, 'DEJA_TRAITEE');
     }
+    if (dep.paiementDiffere && !dep.fournisseurRef) {
+      throw new AppError('Facture à crédit : choisissez le fournisseur dans la liste (sa dette est suivie sur sa fiche)');
+    }
     const params = await getParametres(dep.boutique, session);
     for (const l of dep.lignes || []) {
       if (!l.stock) continue;
+      // ✅ Déjà entré par un bon de réception : seulement la correction du coût
+      if (l.stockEntre) {
+        await valorisation.ajusterCout({
+          stockId: l.stock, quantite: l.quantite, ancienCout: l.coutEntre ?? l.coutUnitaireRevient,
+          nouveauCout: l.coutUnitaireRevient, params, session,
+        });
+        continue;
+      }
       const st = await Stock.findById(l.stock).select('boutique').session(session || null).lean();
       if (!st || String(st.boutique) !== String(dep.boutique)) {
         throw new AppError(`Ligne "${l.designation}" : article d'une autre boutique ou introuvable`);
@@ -353,17 +373,28 @@ exports.annuler = async (req, res) => {
       so(session, { new: true })
     );
     if (!dep) throw new AppError('Seule une dépense validée peut être annulée', 409);
+    if (dep.type === 'ACHAT') await achats.assertFactureAnnulable(dep);
     if (dep.type === 'ACHAT') {
       const params = await getParametres(dep.boutique, session);
       const physique = (dep.modeStockApplique || params.modeStock) !== 'desactive';
       for (const l of dep.lignes || []) {
         if (!l.stock) continue;
+        // ✅ Ligne d'un bon de réception : la marchandise reste (réception valide), seul le coût revient
+        if (l.stockEntre) {
+          await valorisation.ajusterCout({
+            stockId: l.stock, quantite: l.quantite, ancienCout: l.coutUnitaireRevient,
+            nouveauCout: l.coutEntre ?? l.coutUnitaireRevient, params, session, majDernierCout: false,
+          });
+          continue;
+        }
         await valorisation.annulerEntree({
           stockId: l.stock, quantite: l.quantite, coutUnitaire: l.coutUnitaireRevient, params, physique,
           session, userId, motif: `Annulation achat ${dep.numero} : ${motif}`, sourceType: 'Depense',
           sourceId: dep._id, lotSource: `ACHAT:${dep._id}:${l._id}`,
         });
       }
+      // ✅ Ses bons de réception redeviennent « à facturer »
+      await achats.libererReceptions(dep._id, session);
     }
     return dep;
   });
@@ -384,6 +415,7 @@ exports.delete = async (req, res) => {
   }
   depense.isDeleted = true;
   await depense.save();
+  if (depense.type === 'ACHAT') await achats.libererReceptions(depense._id); // ✅ réceptions de nouveau à facturer
   await logAction({ entityType: 'Depense', entityId: depense._id, action: 'DELETE', userId: req.user._id, req });
   logger.info(`Dépense supprimée: ${depense.numero} par ${req.user.username}`);
   res.json({ success: true, message: 'Dépense supprimée' });

@@ -42,7 +42,7 @@ const reparation = async (repOrId) => {
     const coutTotalTTC = money.fromM(coutTTCM(cout, st, params));
     const q = Number(p.quantite) || 0;
     lignes.push({
-      source: 'reparation', designation: [p.snapshot?.typeArticle, p.snapshot?.marque, p.snapshot?.modele].filter(Boolean).join(' '),
+      source: 'reparation', designation: [p.snapshot?.typeArticle, p.snapshot?.marque, p.snapshot?.modele, p.snapshot?.qualite].filter(Boolean).join(' '),
       quantite: p.quantite,
       coutUnitaire: q > 0 ? money.round3(coutTotalTTC / q) : coutTotalTTC,
       coutTotal: coutTotalTTC, coutTotalHT: money.round3(cout), sourceCout: p.sourceCout || 'ESTIME',

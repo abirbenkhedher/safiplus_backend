@@ -29,6 +29,8 @@ type: {
     // ✅ Gestion commerciale
     'SORTIE_VENTE',
     'RETOUR_VENTE',
+    // ✅ Achats : retour d'articles au fournisseur
+    'RETOUR_FOURNISSEUR',
   ],
   required: true,
   index: true,

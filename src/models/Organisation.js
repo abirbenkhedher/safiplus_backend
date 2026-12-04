@@ -24,6 +24,12 @@ const organisationSchema = new mongoose.Schema({
     commercial: { type: Boolean, default: true },
     achats: { type: Boolean, default: true },
   },
+  // ✅ Catalogue d'articles (§2.3, à la manière de Sage) : arbre libre sur 4 niveaux au plus,
+  //    FACULTATIF, pour les statistiques détaillées. Noms des niveaux au choix de la société.
+  catalogue: {
+    actif: { type: Boolean, default: false },
+    niveaux: { type: [String], default: () => ['Famille', 'Catégorie', 'Sous-catégorie', 'Gamme'] },
+  },
   // ✅ Nombre maximum d'utilisateurs actifs (0 = illimité)
   maxUtilisateurs: { type: Number, default: 0, min: 0 },
   // ✅ Abonnement (géré par le super admin). dateFin null = sans échéance (organisations existantes).

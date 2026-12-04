@@ -184,6 +184,8 @@ const userSchema = new mongoose.Schema({
   lastActivity: {
     type: Date,
   },
+  // ✅ Tableaux : colonnes masquées par l'utilisateur (clé = identifiant du tableau → noms des colonnes)
+  colonnesMasquees: { type: Map, of: [String], select: false, default: undefined },
   // Ancien jeton unique (avant les sessions par appareil) : migré au premier renouvellement
   refreshToken: {
     type: String,

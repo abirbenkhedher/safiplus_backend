@@ -15,7 +15,7 @@ exports.getAll = async (req, res) => {
 
     const types = await TypeArticle.find(query)
       .sort({ ordre: 1, nom: 1 })
-      .select('nom ordre isActive');
+      .select('nom ordre isActive prefixeReference');
 
     res.json({ success: true, data: types });
   } catch (error) {
@@ -49,9 +49,12 @@ exports.create = async (req, res) => {
       });
     }
 
+    const { prefixeDeNom, validerPrefixe } = require('../services/referenceArticle');
     const type = await TypeArticle.create({
       nom: cleanNom,
       ordre: 999,
+      // ✅ Préfixe des références (saisi, sinon déduit du nom)
+      prefixeReference: req.body.prefixeReference ? validerPrefixe(req.body.prefixeReference) : prefixeDeNom(cleanNom),
       createdBy: req.user.id,
     });
 
@@ -60,11 +63,26 @@ exports.create = async (req, res) => {
     res.status(201).json({ success: true, data: type });
   } catch (error) {
     logger.error('Erreur create typeArticle:', error);
+    if (error.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message });
     if (error.code === 11000) {
       return res.status(400).json({ success: false, message: 'Ce type existe déjà' });
     }
     res.status(500).json({ success: false, message: error.message });
   }
+};
+
+// PUT /:id { prefixeReference } — Préfixe des références (les références existantes ne changent pas)
+exports.update = async (req, res) => {
+  const { validerPrefixe } = require('../services/referenceArticle');
+  const type = await TypeArticle.findById(req.params.id);
+  if (!type) return res.status(404).json({ success: false, message: 'Introuvable' });
+  try {
+    if (req.body.prefixeReference !== undefined) type.prefixeReference = validerPrefixe(req.body.prefixeReference);
+  } catch (e) {
+    return res.status(400).json({ success: false, message: e.message });
+  }
+  await type.save();
+  res.json({ success: true, message: 'Préfixe enregistré (pour les prochains articles)', data: type });
 };
 
 // DELETE — Désactiver un type

@@ -11,6 +11,9 @@ const typeArticleSchema = new mongoose.Schema({
     type: Number,
     default: 999,
   },
+  // ✅ Préfixe des références internes des articles de ce type (CHA → CHA-0045).
+  //    Vide = déduit du nom au premier article. Le changer ne modifie pas les références existantes.
+  prefixeReference: { type: String, trim: true, uppercase: true, default: null },
   isActive: {
     type: Boolean,
     default: true,

@@ -77,7 +77,7 @@ exports.listRegles = async (req, res) => {
   if (req.query.reparateur) q.reparateur = req.query.reparateur;
   const data = await RegleCommission.find(q)
     .populate('reparateur', userPop).populate('categorie', 'nom').populate('famille', 'nom').populate('typeArticle', 'nom').populate('boutiqueCible', 'nom code')
-    .populate({ path: 'article', select: 'code typeArticle marque modele', populate: [{ path: 'typeArticle', select: 'nom' }, { path: 'marque', select: 'nom' }, { path: 'modele', select: 'nom' }] })
+    .populate({ path: 'article', select: 'code typeArticle marque modele qualite', populate: [{ path: 'typeArticle', select: 'nom' }, { path: 'marque', select: 'nom' }, { path: 'modele', select: 'nom' }, { path: 'qualite', select: 'nom' }] })
     .sort({ actif: -1, validFrom: -1 }).lean();
   const now = new Date();
   res.json({

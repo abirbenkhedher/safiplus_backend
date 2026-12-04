@@ -25,7 +25,7 @@ const moduleDeRequete = (req) => {
   if (/^\/api\/remuneration\/clotures(\/|$)/.test(url)) return null; // fin de journée : commune aux deux espaces
   if (/^\/api\/(reparations|ventes-occasion|pannes|statuses|remuneration|mon-dashboard)(\/|$)/.test(url)) return 'atelier';
   if (/^\/api\/(ventes|reglements|caisse|rapport-commercial)(\/|$)/.test(url)) return 'commercial';
-  if (/^\/api\/(commandes-fournisseurs|atelier\/fournisseurs)(\/|$)/.test(url)) return 'achats';
+  if (/^\/api\/(commandes-fournisseurs|achats|atelier\/fournisseurs)(\/|$)/.test(url)) return 'achats';
   // Factures d'achat = dépenses de type ACHAT (création, modification, validation)
   if (/^\/api\/depenses(\/|$)/.test(url) && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
     if (req.body?.type === 'ACHAT' || /\/validate$/.test(url)) return 'achats';

@@ -10,6 +10,8 @@
     "migrate:all": "node scripts/migrateAll.js",
     "migrate:tenant": "node scripts/migrateMultiTenant.js",
     "migrate:multiboutique": "node scripts/migrateMultiBoutique.js",
+    "migrate:references": "node scripts/migrateReferences.js",
+    "migrate:occasion": "node scripts/migrateOccasion.js",
     "rattrapage:clotures": "node scripts/rattrapageClotures.js",
     "superadmin": "node scripts/superAdmin.js",
     "seed:pannes": "node scripts/seedPannes.js",

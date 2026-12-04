@@ -38,7 +38,9 @@ const numeroDocument = async (doc, session) => {
   // ✅ Bon de retour : numérotation propre (BR-AAAA-0001), distincte des avoirs
   const retour = doc.type === 'AVOIR' && doc.nature === 'retour';
   const prefix = retour ? 'BR' : DocumentVente.PREFIXES[doc.type];
-  const seq = await nextSeq(`vente:${retour ? 'RETOUR' : doc.type}:${doc.boutique}:${year}`, session);
+  // ✅ §2.5 Facture de tickets : MÊME série que les factures (unique et chronologique)
+  const serie = retour ? 'RETOUR' : doc.type === 'FACTURE_TICKETS' ? 'FACTURE' : doc.type;
+  const seq = await nextSeq(`vente:${serie}:${doc.boutique}:${year}`, session);
   return `${prefix}-${year}-${String(seq).padStart(4, '0')}`;
 };
 
@@ -89,6 +91,7 @@ const buildLignes = async (raw, { boutique, client, params, type, nature = null,
   const tvaDefaut = Number(params.tauxTVA) || 0;
   const coutsBL = origines.coutsBL || new Map();         // `${blId}:${stockId}` → coût (stock déjà sorti)
   const coutsFacture = origines.coutsFacture || new Map(); // avoir : stockId → coût figé de la facture
+  const lignesOrigine = origines.lignesOrigine || new Set(); // _id des lignes des documents d'origine
   const out = [];
   for (const l of raw) {
     const quantite = num(l.quantite, 1);
@@ -110,6 +113,8 @@ const buildLignes = async (raw, { boutique, client, params, type, nature = null,
       stockSorti: depuisBL,
       coutUnitaire: depuisBL ? coutsBL.get(cleBL) : type === 'AVOIR' && l.stock ? coutsFacture.get(String(l.stock)) ?? null : null,
       origineDocument: depuisBL ? l.origineDocument : null,
+      // Lien vers la ligne d'origine : seulement une ligne d'un des documents d'origine
+      ligneOrigine: l.ligneOrigine && lignesOrigine.has(String(l.ligneOrigine)) ? l.ligneOrigine : null,
       mouvementStock: null,
     };
 
@@ -131,7 +136,7 @@ const buildLignes = async (raw, { boutique, client, params, type, nature = null,
 
     if (l.type === 'article' || l.stock) {
       if (!mongoose.isValidObjectId(l.stock)) throw new AppError('Article invalide sur une ligne');
-      const st = await Stock.findById(l.stock).populate('typeArticle marque modele', 'nom').lean();
+      const st = await Stock.findById(l.stock).populate('typeArticle marque modele qualite', 'nom').lean();
       if (!st) throw new AppError('Article introuvable');
       if (!sameId(st.boutique, boutique)) throw new AppError("Article d'une autre boutique");
       // ✅ Une pièce de réparation ne se vend pas seule (sauf usage « les deux »)
@@ -265,17 +270,19 @@ const factureActiveDeReparation = async (repId, exclude = null, session = null) 
 const contexteOrigines = async (doc) => {
   const coutsBL = new Map();
   const coutsFacture = new Map();
+  const lignesOrigine = new Set();
   if (doc.origines?.length) {
-    const bls = await DocumentVente.find({ _id: { $in: doc.origines }, type: 'BL' }).select('lignes').lean();
-    bls.forEach((bl) => bl.lignes.forEach((l) => {
-      if (l.stock && l.stockSorti) coutsBL.set(`${bl._id}:${l.stock}`, l.coutUnitaire ?? null);
+    const srcs = await DocumentVente.find({ _id: { $in: doc.origines } }).select('type lignes').lean();
+    srcs.forEach((src) => src.lignes.forEach((l) => {
+      lignesOrigine.add(String(l._id));
+      if (src.type === 'BL' && l.stock && l.stockSorti) coutsBL.set(`${src._id}:${l.stock}`, l.coutUnitaire ?? null);
     }));
   }
   if (doc.type === 'AVOIR' && doc.factureOrigine) {
     const f = await DocumentVente.findById(doc.factureOrigine).select('lignes').lean();
     (f?.lignes || []).forEach((l) => { if (l.stock) coutsFacture.set(String(l.stock), l.coutUnitaire ?? null); });
   }
-  return { coutsBL, coutsFacture };
+  return { coutsBL, coutsFacture, lignesOrigine };
 };
 
 const appliquerChamps = async (doc, body, params, { creation }) => {
@@ -319,6 +326,8 @@ const appliquerChamps = async (doc, body, params, { creation }) => {
     if (doc.type === 'FACTURE' && !doc.dateEcheance) doc.dateEcheance = addDays(doc.date, c.delaiPaiementJours || 0);
   }
   doc.reparations = [...new Set(doc.lignes.filter((l) => l.reparation).map((l) => String(l.reparation)))];
+  // ✅ Transformation partielle : jamais plus que le reste (brouillons des autres dérivés compris)
+  if (body.lignes !== undefined) await verifierRestes(doc);
   // ✅ Contrôles des remises : jamais plus que le montant
   for (const l of doc.lignes) {
     const brut = Math.round(toM(l.prixUnitaire) * Number(l.quantite));
@@ -337,6 +346,7 @@ const creerBrouillon = async (body, userId) => {
   if (!DocumentVente.TYPES.includes(type)) throw new AppError('Type de document invalide');
   if (type === 'AVOIR') throw new AppError("Un avoir se crée depuis une facture validée");
   if (type === 'TICKET') throw new AppError('Un ticket se crée depuis la vente comptoir');
+  if (type === 'FACTURE_TICKETS') throw new AppError('Une facture de tickets se crée depuis « Facturer des tickets »');
   const boutique = requireBoutiqueId();
   const params = await getParametres(boutique);
   const doc = new DocumentVente({ type, boutique, createdBy: userId, client: body.client });
@@ -377,18 +387,119 @@ const supprimerBrouillon = async (id) => {
 // ------------------------------------------------------------
 // Conversion : devis → BL/facture, BL → facture, réparations → facture, facture → avoir
 // ------------------------------------------------------------
-const copieLignes = (src) => src.lignes.map((l) => ({
-  type: l.type, stock: l.stock, reparation: l.reparation, code: l.code, designation: l.designation,
-  quantite: l.quantite, unite: l.unite, prixUnitaire: l.prixUnitaire, remisePct: l.remisePct, tauxTVA: l.tauxTVA,
-  remiseType: l.remiseType || 'pct', remiseMontant: l.remiseMontant || 0,
-  // Lignes d'un BL : stock déjà sorti
-  stockSorti: src.type === 'BL' && l.stockSorti, coutUnitaire: l.coutUnitaire,
-  origineDocument: src.type === 'BL' ? src._id : null,
-}));
+// ------------------------------------------------------------
+// ✅ Transformations partielles
+//   Chaque ligne d'un document dérivé pointe sa ligne d'origine (ligneOrigine).
+//   Reste d'une ligne = quantité d'origine − quantités des dérivés actifs.
+//   Un ancien dérivé (sans suiviLignes) reprend tout son document d'origine.
+// ------------------------------------------------------------
+const Q = (x) => Math.round(Number(x || 0) * 1000); // quantités au millième (entiers)
+
+/** Quantités reprises par les dérivés de `src`, par _id de ligne d'origine. */
+const quantitesReprises = async (src, { statuts = ACTIFS, exclure = null, session = null } = {}) => {
+  const q = { origines: src._id, statut: { $in: statuts }, isDeleted: false };
+  if (exclure) q._id = { $ne: exclure };
+  const enfants = await withSession(
+    DocumentVente.find(q).select('type numero statut suiviLignes lignes.ligneOrigine lignes.quantite').lean(), session
+  );
+  const pris = new Map(); // ligne d'origine → quantité (millièmes)
+  let complet = null;     // ancien dérivé : tout le document est repris
+  for (const e of enfants) {
+    if (!e.suiviLignes) { complet = complet || e; continue; }
+    for (const l of e.lignes) {
+      if (l.ligneOrigine) pris.set(String(l.ligneOrigine), (pris.get(String(l.ligneOrigine)) || 0) + Q(l.quantite));
+    }
+  }
+  return { pris, complet, enfants };
+};
+
+/** Reste à reprendre de chaque ligne de `src` (millièmes) ; null si un ancien dérivé a tout repris. */
+const restesLignes = async (src, opts) => {
+  const { pris, complet } = await quantitesReprises(src, opts);
+  if (complet) return { restes: null, complet };
+  const restes = new Map(src.lignes.map((l) => [String(l._id), Math.max(0, Q(l.quantite) - (pris.get(String(l._id)) || 0))]));
+  return { restes, complet: null };
+};
+
+const motReste = (type) => (type === 'BL' ? 'reste à livrer' : type === 'FACTURE' ? 'reste à facturer' : 'quantité restante');
+
+/**
+ * Contrôle « jamais plus que le reste » des lignes de `doc` (dérivé suivi ligne à ligne).
+ * À l'enregistrement : brouillons + validés des autres dérivés ; à la validation : validés seulement.
+ */
+const verifierRestes = async (doc, { statuts = ACTIFS, session = null } = {}) => {
+  if (!doc.suiviLignes || !doc.origines?.length) return;
+  const demande = new Map();
+  doc.lignes.forEach((l) => {
+    if (l.ligneOrigine) demande.set(String(l.ligneOrigine), (demande.get(String(l.ligneOrigine)) || 0) + Q(l.quantite));
+  });
+  if (!demande.size) return;
+  const srcs = await withSession(DocumentVente.find({ _id: { $in: doc.origines }, isDeleted: false }), session);
+  for (const src of srcs) {
+    if (['annule', 'brouillon'].includes(src.statut)) {
+      throw new AppError(`${src.type} ${src.numero || ''} : document d'origine ${src.statut === 'annule' ? 'annulé' : 'non finalisé'}`, 409);
+    }
+    const { restes, complet } = await restesLignes(src, { statuts, exclure: doc._id, session });
+    for (const l of src.lignes) {
+      const d = demande.get(String(l._id));
+      if (!d) continue;
+      if (complet) throw new AppError(`Déjà transformé : ${complet.type} ${complet.numero || '(brouillon)'}`, 409, 'DEJA_TRANSFORME');
+      const reste = restes.get(String(l._id));
+      if (d > reste) {
+        throw new AppError(
+          `« ${l.designation} » : ${d / 1000} demandé(s), ${motReste(doc.type)} ${reste / 1000} sur ${l.quantite} (${src.type} ${src.numero || ''})`,
+          409, 'RESTE_DEPASSE'
+        );
+      }
+    }
+  }
+};
+
+/**
+ * Recalcule l'état des documents d'origine après validation / annulation d'un dérivé :
+ * tout repris → « transformé » ; sinon reste « finalisé » (ou « accepté ») avec transformePartiel.
+ */
+const majAvancement = async (ids, session) => {
+  for (const id of ids || []) {
+    const src = await withSession(DocumentVente.findOne({ _id: id, isDeleted: false }), session);
+    if (!src || !['valide', 'accepte', 'transforme'].includes(src.statut)) continue;
+    const { restes, complet } = await restesLignes(src, { statuts: ['valide'], session });
+    const toutRepris = !!complet || [...restes.values()].every((r) => r === 0);
+    const partiel = !complet && src.lignes.some((l) => restes.get(String(l._id)) < Q(l.quantite));
+    let statut = src.statut;
+    if (toutRepris || src.soldeLe) statut = 'transforme';
+    else if (src.statut === 'transforme') statut = src.type === 'DEVIS' ? 'accepte' : 'valide';
+    await DocumentVente.updateOne(
+      { _id: src._id },
+      { $set: { statut, transformePartiel: partiel && !toutRepris } },
+      so(session)
+    );
+  }
+};
+
+/** Copie des lignes d'origine ; `restes` (millièmes) limite chaque ligne à ce qui n'est pas encore repris. */
+const copieLignes = (src, restes = null) => src.lignes.flatMap((l) => {
+  const reste = restes ? restes.get(String(l._id)) : Q(l.quantite);
+  if (!(reste > 0)) return [];
+  const quantite = reste / 1000;
+  const ratio = quantite / l.quantite;
+  return [{
+    type: l.type, stock: l.stock, reparation: l.reparation, code: l.code, designation: l.designation,
+    quantite, unite: l.unite, prixUnitaire: l.prixUnitaire, remisePct: l.remisePct, tauxTVA: l.tauxTVA,
+    remiseType: l.remiseType || 'pct',
+    // Remise en montant : au prorata de la quantité reprise
+    remiseMontant: l.remiseType === 'montant' ? round3((l.remiseMontant || 0) * ratio) : (l.remiseMontant || 0),
+    // Lignes d'un BL : stock déjà sorti
+    stockSorti: src.type === 'BL' && l.stockSorti, coutUnitaire: l.coutUnitaire,
+    origineDocument: src.type === 'BL' ? src._id : null,
+    ligneOrigine: l._id,
+  }];
+});
 
 // ✅ Bon de commande client : devis → BC → BL / facture
 const TRANSFORMATIONS = { DEVIS: ['BC', 'BL', 'FACTURE'], BC: ['BL', 'FACTURE'], BL: ['FACTURE'] };
 
+/** Vérifie la transformation et retourne le reste de chaque ligne (millièmes). */
 const assertSourceTransformable = async (src, typeCible) => {
   if (!(TRANSFORMATIONS[src.type] || []).includes(typeCible)) {
     throw new AppError(`Transformation ${src.type} → ${typeCible} impossible`);
@@ -396,24 +507,38 @@ const assertSourceTransformable = async (src, typeCible) => {
   if (!['valide', 'accepte'].includes(src.statut)) {
     throw new AppError(`Le document ${src.numero || ''} doit être validé (statut actuel : ${src.statut})`, 409);
   }
-  const deja = await DocumentVente.findOne({ origines: src._id, statut: { $in: ACTIFS }, isDeleted: false })
-    .select('type numero statut').lean();
-  if (deja) throw new AppError(`Déjà transformé : ${deja.type} ${deja.numero || '(brouillon)'}`, 409, 'DEJA_TRANSFORME');
+  const { restes, complet } = await restesLignes(src, { statuts: ACTIFS });
+  if (complet) throw new AppError(`Déjà transformé : ${complet.type} ${complet.numero || '(brouillon)'}`, 409, 'DEJA_TRANSFORME');
+  if ([...restes.values()].every((r) => r === 0)) {
+    const { enfants } = await quantitesReprises(src, { statuts: ACTIFS });
+    const liste = enfants.map((e) => `${e.type} ${e.numero || '(brouillon)'}`).join(', ');
+    throw new AppError(`Déjà transformé : tout est repris (${liste})`, 409, 'DEJA_TRANSFORME');
+  }
+  return restes;
 };
 
 const transformer = async (id, typeCible, userId) => {
   const src = await DocumentVente.findOne({ _id: id, isDeleted: false });
   if (!src) throw new AppError('Document introuvable', 404);
-  await assertSourceTransformable(src, typeCible);
+  const restes = await assertSourceTransformable(src, typeCible);
   const params = await getParametres(src.boutique);
+  const lignes = copieLignes(src, restes);
+  const partiel = src.lignes.some((l) => restes.get(String(l._id)) !== Q(l.quantite));
+  // Remise globale en montant : au prorata de ce qui est repris
+  let remiseGlobaleValeur = src.remiseGlobaleValeur || 0;
+  if (partiel && src.remiseGlobaleType === 'montant' && remiseGlobaleValeur > 0) {
+    const total = src.lignes.reduce((s, l) => s + DocumentVente.netLigneM(l), 0);
+    const repris = lignes.reduce((s, l) => s + DocumentVente.netLigneM(l), 0);
+    remiseGlobaleValeur = total > 0 ? round3(remiseGlobaleValeur * (repris / total)) : 0;
+  }
   const doc = new DocumentVente({
-    type: typeCible, boutique: src.boutique, client: src.client, createdBy: userId,
+    type: typeCible, boutique: src.boutique, client: src.client, createdBy: userId, suiviLignes: true,
     prixSaisis: src.prixSaisis, origines: [src._id], conditionsPaiement: src.conditionsPaiement,
     modePaiement: src.modePaiement || null, dateEcheance: src.modePaiement === 'TRAITE' ? src.dateEcheance : null,
     observation: src.observation, appliquerTimbre: src.appliquerTimbre,
-    remiseGlobaleType: src.remiseGlobaleType || 'pct', remiseGlobaleValeur: src.remiseGlobaleValeur || 0,
+    remiseGlobaleType: src.remiseGlobaleType || 'pct', remiseGlobaleValeur,
   });
-  doc.lignes = copieLignes(src);
+  doc.lignes = lignes;
   await appliquerChamps(doc, { prixSaisis: src.prixSaisis }, params, { creation: true });
   await doc.save();
   return doc;
@@ -432,11 +557,11 @@ const depuis = async ({ type = 'FACTURE', client, reparations = [], bls = [] }, 
   for (const id of bls) {
     const bl = await DocumentVente.findOne({ _id: id, type: 'BL', isDeleted: false });
     if (!bl) throw new AppError('BL introuvable', 404);
-    await assertSourceTransformable(bl, 'FACTURE');
+    const restes = await assertSourceTransformable(bl, 'FACTURE');
     clientId = clientId || bl.client;
     if (!sameId(bl.client, clientId)) throw new AppError(`BL ${bl.numero} : autre client`);
     origines.push(bl._id);
-    lignes.push(...copieLignes(bl));
+    lignes.push(...copieLignes(bl, restes)); // seulement ce qui n'est pas encore facturé
   }
   for (const rid of reparations) {
     if (!clientId) {
@@ -450,7 +575,7 @@ const depuis = async ({ type = 'FACTURE', client, reparations = [], bls = [] }, 
     }
     lignes.push({ type: 'reparation', reparation: rid });
   }
-  const doc = new DocumentVente({ type, boutique, client: clientId, createdBy: userId, origines });
+  const doc = new DocumentVente({ type, boutique, client: clientId, createdBy: userId, origines, suiviLignes: true });
   await appliquerChamps(doc, { lignes: [] }, params, { creation: true });
   // buildLignes : réparations normalisées, lignes de BL conservées (stock déjà sorti)
   doc.lignes = await buildLignes(lignes, { boutique, client: clientId, params, type, origines: await contexteOrigines(doc), prixSaisis: doc.prixSaisis });
@@ -604,6 +729,7 @@ const retourRapide = async (body, userId) => {
 
   const q = {
     type: { $in: PAYABLES }, statut: 'valide', isDeleted: false, boutique,
+    'facturation.statut': null, // ✅ §2.5 un ticket déjà facturé ne reçoit pas de retour rapide
     'lignes.stock': { $in: [...demandes.keys()].map((id) => new mongoose.Types.ObjectId(id)) },
   };
   const numero = String(body.numero || '').trim().toUpperCase();
@@ -632,7 +758,7 @@ const retourRapide = async (body, userId) => {
       reste -= pris;
     }
     if (reste > 0) {
-      const st = await Stock.findById(stockId).populate('typeArticle marque modele', 'nom').lean();
+      const st = await Stock.findById(stockId).populate('typeArticle marque modele qualite', 'nom').lean();
       const ou = numero ? ` sur ${numero}` : body.client ? ' pour ce client' : ' au comptoir';
       throw new AppError(
         `« ${st ? Stock.nomDe(st) : 'Article'} » : ${reste} retour(s) sans vente correspondante${ou}. Indiquez le client ou le n° du ticket / de la facture.`,
@@ -702,6 +828,13 @@ const validerSession = async (id, userId, session, opts = {}) => {
     if (!client) throw new AppError('Client introuvable');
     const boutique = await withSession(Boutique.findById(doc.boutique).select('nom adresse telephone email').lean(), session);
 
+    // ✅ Transformation partielle : verrou sur les documents d'origine (deux validations
+    //    simultanées entrent en conflit, la transaction rejouée relit les quantités à jour)
+    if (doc.origines?.length) {
+      await DocumentVente.updateMany({ _id: { $in: doc.origines } }, { $inc: { verrouTransformation: 1 } }, so(session));
+      await verifierRestes(doc, { statuts: ['valide'], session });
+    }
+
     if (['FACTURE', 'AVOIR', 'TICKET'].includes(doc.type)) doc.date = new Date(); // numérotation chronologique
     if (doc.type === 'FACTURE') doc.timbreFiscal = round3(params.commerce?.timbreFiscal ?? 1);
     doc.calculer();
@@ -719,6 +852,11 @@ const validerSession = async (id, userId, session, opts = {}) => {
     if (doc.type === 'AVOIR') {
       facture = await withSession(DocumentVente.findOne({ _id: doc.factureOrigine, type: { $in: PAYABLES }, statut: 'valide' }), session);
       if (!facture) throw new AppError("Facture d'origine introuvable ou non validée");
+      // ✅ §2.5 Ticket déjà repris par une facture : la facture deviendrait fausse
+      if (facture.type === 'TICKET' && facture.facturation?.statut) {
+        const fa = await withSession(DocumentVente.findById(facture.facturation.facture).select('numero').lean(), session);
+        throw new AppError(`Ticket ${facture.numero} déjà facturé (${fa?.numero || 'facture de tickets'}) : annulez d'abord cette facture de tickets, faites le retour, puis refacturez.`, 409, 'TICKET_FACTURE');
+      }
       if (!sameId(facture.client, doc.client)) throw new AppError("Client différent de celui de la facture");
       const dispoM = toM(facture.netAPayer) - toM(facture.montantAvoirs);
       if (toM(doc.netAPayer) > dispoM) {
@@ -794,12 +932,7 @@ const validerSession = async (id, userId, session, opts = {}) => {
         doc.$locals.rembourse = fromM(montantM);
       }
     }
-    if (doc.origines?.length) {
-      await DocumentVente.updateMany(
-        { _id: { $in: doc.origines }, statut: { $in: ['valide', 'accepte'] } },
-        { $set: { statut: 'transforme' } }, so(session)
-      );
-    }
+    if (doc.origines?.length) await majAvancement(doc.origines, session);
     return doc;
   }
 };
@@ -824,7 +957,14 @@ const annuler = async (id, motif, userId) => {
     throw new AppError('Une facture, un ticket ou un avoir validé ne s\'annule pas : créez un avoir.', 409);
   }
   if (pre.statut === 'brouillon') throw new AppError('Brouillon : supprimez-le.', 409);
+  // ✅ §2.5 Facture de tickets : procédure d'annulation propre (les tickets redeviennent « non facturés »)
+  if (pre.type === 'FACTURE_TICKETS') return require('./facturationTicketsService').annulerFactureTickets(pre._id, motif, userId);
   if (pre.statut === 'transforme') throw new AppError('Document déjà transformé : annulez d\'abord le document créé.', 409);
+  // ✅ Partiellement livré / facturé : les documents créés depuis celui-ci passent d'abord
+  const derive = await DocumentVente.findOne({ origines: pre._id, statut: 'valide', isDeleted: false }).select('type numero').lean();
+  if (derive) {
+    throw new AppError(`${derive.type} ${derive.numero} a été créé depuis ce document : annulez-le d'abord (ou « Solder le reste »).`, 409);
+  }
   return withTransaction(async (session) => {
     const doc = await withSession(DocumentVente.findOneAndUpdate(
       { _id: id, statut: { $in: ['valide', 'accepte', 'refuse'] } },
@@ -844,8 +984,52 @@ const annuler = async (id, motif, userId) => {
         });
       }
     }
+    // ✅ Le document d'origine retrouve son reste à livrer / facturer
+    if (doc.origines?.length) await majAvancement(doc.origines, session);
     return doc;
   });
+};
+
+/**
+ * « Solder le reste » : le client ne veut plus le reste d'une commande partiellement
+ * livrée / facturée. Le document passe à « transformé » ; ce qui est livré ne change pas.
+ */
+const solder = async (id, motif, userId) => {
+  if (!String(motif || '').trim()) throw new AppError('Le motif est obligatoire');
+  const pre = await DocumentVente.findOne({ _id: id, isDeleted: false });
+  if (!pre) throw new AppError('Document introuvable', 404);
+  if (!['DEVIS', 'BC', 'BL'].includes(pre.type) || !['valide', 'accepte'].includes(pre.statut)) {
+    throw new AppError('Seul un devis, un bon de commande ou un BL en cours se solde', 409);
+  }
+  const { enfants } = await quantitesReprises(pre, { statuts: ACTIFS });
+  const brouillon = enfants.find((e) => e.statut === 'brouillon');
+  if (brouillon) throw new AppError(`${brouillon.type} brouillon en cours depuis ce document : finalisez-le ou supprimez-le d'abord`, 409);
+  if (!enfants.length) throw new AppError('Rien n\'a encore été repris : annulez plutôt le document', 409);
+  const doc = await DocumentVente.findOneAndUpdate(
+    { _id: id, statut: { $in: ['valide', 'accepte'] } },
+    { $set: { statut: 'transforme', soldeLe: new Date(), motifSolde: String(motif).trim() } },
+    { new: true }
+  );
+  if (!doc) throw new AppError('Document déjà traité', 409);
+  return doc;
+};
+
+/** Avancement ligne à ligne d'un devis / BC / BL : quantités reprises (finalisées) et en brouillon. */
+const avancementDocument = async (doc) => {
+  if (!['DEVIS', 'BC', 'BL'].includes(doc.type) || doc.statut === 'brouillon') return null;
+  const [valides, actifs] = await Promise.all([
+    quantitesReprises(doc, { statuts: ['valide'] }),
+    quantitesReprises(doc, { statuts: ACTIFS }),
+  ]);
+  if (!actifs.enfants.length) return null;
+  if (valides.complet || actifs.complet) return { complet: true, lignes: {} };
+  const lignes = {};
+  doc.lignes.forEach((l) => {
+    const fait = (valides.pris.get(String(l._id)) || 0) / 1000;
+    const enCours = ((actifs.pris.get(String(l._id)) || 0) / 1000) - fait;
+    lignes[String(l._id)] = { fait, enCours: Math.round(enCours * 1000) / 1000, reste: Math.max(0, Math.round((l.quantite - fait - enCours) * 1000) / 1000) };
+  });
+  return { complet: false, lignes };
 };
 
 // ------------------------------------------------------------
@@ -1035,6 +1219,13 @@ const clientComptoir = async () => {
   ).lean();
   return c;
 };
+
+/** ✅ §2.5 Client technique « Client passager » (factures regroupant des tickets). */
+const clientPassager = async () => Client.findOneAndUpdate(
+  { passager: true },
+  { $setOnInsert: { nom: 'Client passager', phone: '00000000', passager: true, isActive: true } },
+  { upsert: true, new: true }
+).lean();
 
 const venteComptoir = async (body, userId) => {
   const boutique = requireBoutiqueId();
@@ -1382,10 +1573,11 @@ const synthese = async ({ from, to }) => {
 module.exports = {
   buildLignes, baseCommerce, prixArticle, dateOperation, infosPaiement, infosPaiementMany, factureActiveDeReparation,
   creerBrouillon, modifierBrouillon, supprimerBrouillon, transformer, depuis, creerAvoir,
-  valider, changerStatutDevis, annuler,
+  valider, changerStatutDevis, annuler, solder, avancementDocument,
   avoirRapide, retourRapide, nombreBrouillons, creditDisponible,
   creerReglement, affecterReste, annulerReglement, changerEtatCheque, facturesImpayees,
   soldeClient, releve, creances, journal, synthese,
-  venteComptoir, comptoirJour, clientComptoir,
+  venteComptoir, comptoirJour, clientComptoir, clientPassager,
+  numeroDocument, snapshotClient, snapshotVendeur,
   _log: logger,
 };

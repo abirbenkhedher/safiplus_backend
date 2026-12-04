@@ -34,6 +34,7 @@ const commandeSchema = new mongoose.Schema({
   totalTTC: { type: Number, default: 0 },
   observation: { type: String, trim: true, default: '' },
   depense: { type: mongoose.Schema.Types.ObjectId, ref: 'Depense', default: null }, // facture d'achat créée
+  receptionPartielle: { type: Boolean, default: false }, // ✅ une partie seulement est reçue (bons de réception)
   motifAnnulation: { type: String, trim: true, default: '' },
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   validePar: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },

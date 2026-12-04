@@ -12,7 +12,7 @@ const tenantPlugin = require('./plugins/tenantPlugin');
 //  - echeances[].vuPar : utilisateurs ayant déjà vu la popup d'échéance (une seule fois
 //    par personne et par échéance).
 // ============================================================
-const MODES = ['ESPECES', 'CARTE', 'CHEQUE', 'VIREMENT'];
+const MODES = ['ESPECES', 'CARTE', 'CHEQUE', 'VIREMENT', 'TRAITE', 'AUTRE']; // TRAITE / AUTRE : ventes reprises des anciens dossiers de réparation
 
 const paiementSchema = new mongoose.Schema({
   montant: { type: Number, required: true }, // négatif = remboursement
@@ -21,6 +21,8 @@ const paiementSchema = new mongoose.Schema({
   date: { type: Date, default: Date.now },
   par: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   note: { type: String, trim: true, default: '' },
+  // ✅ Déjà compté en caisse ailleurs (acompte d'un ancien dossier reporté par un règlement) : hors caisse
+  horsCaisse: { type: Boolean, default: false },
 });
 
 const echeanceSchema = new mongoose.Schema({
@@ -55,6 +57,12 @@ const venteOccasionSchema = new mongoose.Schema({
     par: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
     motif: String,
     rembourse: { type: Number, default: 0 },
+  },
+
+  // ✅ Vente reprise d'un ancien dossier de réparation (catégorie « occasion ») : dates d'origine conservées
+  origine: {
+    reparation: { type: mongoose.Schema.Types.ObjectId, ref: 'Reparation', default: null },
+    numero: { type: String, default: null },
   },
 
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },

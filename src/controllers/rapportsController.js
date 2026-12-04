@@ -106,8 +106,8 @@ const RAPPORTS = {
       const names = await usersMap(rows.map((r) => sid(r.id)));
       label = (r) => names.get(sid(r.id)) || '—';
     } else if (groupBy === 'article') {
-      const st = await Stock.find({ _id: { $in: rows.map((r) => r.id) } }).populate('typeArticle marque modele', 'nom').lean();
-      const sm = new Map(st.map((s) => [sid(s._id), [s.code, s.designation || [s.typeArticle?.nom, s.marque?.nom, s.modele?.nom].filter(Boolean).join(' ')].filter(Boolean).join(' ')]));
+      const st = await Stock.find({ _id: { $in: rows.map((r) => r.id) } }).populate('typeArticle marque modele qualite', 'nom').lean();
+      const sm = new Map(st.map((s) => [sid(s._id), [s.code, Stock.nomDe(s)].filter(Boolean).join(' ')]));
       label = (r) => sm.get(sid(r.id)) || '—';
     }
     return {

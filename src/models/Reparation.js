@@ -283,6 +283,7 @@ const reparationSchema = new mongoose.Schema({
       typeArticle: { type: String, default: '' },
       marque: { type: String, default: '' },
       modele: { type: String, default: '' },
+      qualite: { type: String, default: '' }, // ✅ qualité de la pièce (OLED, Adaptable…)
     },
     quantite: {
       type: Number,
@@ -375,6 +376,8 @@ const reparationSchema = new mongoose.Schema({
     // ✅ Acompte : mode de paiement de ce versement (null = ancien dossier → espèces)
     modePaiement: { type: String, default: null },
   }],
+  // ✅ Ancienne vente occasion transférée vers le module Vente occasion (dossier masqué, lecture seule)
+  transfereeVers: { type: mongoose.Schema.Types.ObjectId, ref: 'VenteOccasion', default: null },
   // ✅ Mode de paiement de l'acompte versé à la création du dossier (espèces par défaut)
   modeAcompte: { type: String, enum: ['ESPECES', 'CHEQUE', 'TRAITE', 'VIREMENT', 'CARTE', 'AUTRE'], default: 'ESPECES' },
 }, {

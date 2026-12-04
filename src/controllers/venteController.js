@@ -29,7 +29,10 @@ const populateDoc = (q) => q
   .populate('createdBy', 'username firstName lastName')
   .populate('validePar', 'username firstName lastName')
   .populate('origines', 'type numero statut')
-  .populate('factureOrigine', 'numero netAPayer montantAvoirs');
+  .populate('factureOrigine', 'numero netAPayer montantAvoirs')
+  // ✅ §2.5 liens permanents : facture de tickets ↔ tickets
+  .populate('tickets', 'numero date netAPayer clientSnapshot client')
+  .populate('facturation.facture', 'numero statut');
 
 // GET /api/ventes
 exports.list = async (req, res) => {
@@ -69,7 +72,7 @@ exports.getOne = async (req, res) => {
   const doc = await populateDoc(DocumentVente.findOne({ _id: oid(req.params.id), isDeleted: false })).lean();
   if (!doc) throw new AppError('Document introuvable', 404);
   const payable = ['FACTURE', 'TICKET'].includes(doc.type);
-  const [paiement, reglements, avoirs, derives] = await Promise.all([
+  const [paiement, reglements, avoirs, derives, avancement] = await Promise.all([
     payable && doc.statut === 'valide' ? svc.infosPaiement(doc) : null,
     payable
       ? Reglement.find({ 'affectations.document': doc._id }).select('numero date mode montant reference statut affectations sens').sort({ date: 1 }).lean()
@@ -78,13 +81,14 @@ exports.getOne = async (req, res) => {
       ? DocumentVente.find({ factureOrigine: doc._id, isDeleted: false }).select('numero statut netAPayer date nature').lean()
       : [],
     DocumentVente.find({ origines: doc._id, isDeleted: false }).select('type numero statut').lean(),
+    svc.avancementDocument(doc),
   ]);
   const regl = reglements.map((r) => ({
     ...r,
     montantFacture: (r.affectations || []).filter((a) => String(a.document) === String(doc._id)).reduce((s, a) => s + a.montant, 0),
     affectations: undefined,
   }));
-  res.json({ success: true, data: { ...doc, paiement, reglements: regl, avoirs, derives } });
+  res.json({ success: true, data: { ...doc, paiement, reglements: regl, avoirs, derives, avancement } });
 };
 
 // POST /api/ventes
@@ -132,6 +136,13 @@ exports.annuler = async (req, res) => {
   const doc = await svc.annuler(oid(req.params.id), String(req.body.motif || '').trim(), req.user._id);
   await log(req, doc, 'CANCEL', `${doc.type} ${doc.numero} annulé : ${doc.motifAnnulation}`);
   res.json({ success: true, message: 'Document annulé', data: doc });
+};
+
+// POST /api/ventes/:id/solder  { motif }  → reste d'une commande partiellement livrée abandonné
+exports.solder = async (req, res) => {
+  const doc = await svc.solder(oid(req.params.id), String(req.body.motif || '').trim(), req.user._id);
+  await log(req, doc, 'STATUS_CHANGE', `${doc.type} ${doc.numero} soldé (reste abandonné) : ${doc.motifSolde}`);
+  res.json({ success: true, message: 'Reste soldé', data: doc });
 };
 
 // POST /api/ventes/:id/transformer  { type: BL | FACTURE }
@@ -219,15 +230,16 @@ exports.articlesComptoir = async (req, res) => {
   const boutique = requireBoutiqueId();
   const q = { boutique, isActive: { $ne: false }, ...Stock.filtreUsage('vente') };
   const list = await Stock.find(q)
-    .select('code reference designation quantite prixIndicatif prixVente unite typeArticle marque modele categorie tauxTVA')
-    .populate('typeArticle marque modele categorie', 'nom')
+    .select('code reference designation quantite prixIndicatif prixVente unite typeArticle marque modele qualite categorie tauxTVA')
+    .populate('typeArticle marque modele qualite categorie', 'nom')
     .lean();
-  const s = String(req.query.search || '').trim().toLowerCase();
+  const { filtrerArticles } = require('../utils/rechercheArticle');
   const label = (a) => Stock.nomDe(a);
-  const data = list
+  const tous = list
     .map((a) => ({ _id: a._id, code: a.code || '', reference: a.reference || '', designation: label(a) || a.code || 'Article', categorie: a.categorie?.nom || '', quantite: a.quantite, prix: Stock.prixVenteDe(a), unite: a.unite || '', tauxTVA: a.tauxTVA ?? null }))
-    .filter((a) => !s || a.code.toLowerCase() === s || a.reference.toLowerCase() === s || `${a.code} ${a.reference} ${a.designation} ${a.categorie}`.toLowerCase().includes(s))
-    .sort((a, b) => a.designation.localeCompare(b.designation, 'fr'))
+    .sort((a, b) => a.designation.localeCompare(b.designation, 'fr'));
+  // ✅ §2.2 : référence / code exact en tête, puis tous les mots (ordre, accents, espaces ignorés)
+  const data = filtrerArticles(tous, req.query.search, (a) => ({ code: a.code, reference: a.reference, texte: `${a.designation} ${a.categorie}` }), (a) => a.designation)
     .slice(0, 50);
   res.json({ success: true, data });
 };
@@ -249,8 +261,8 @@ exports.favorisComptoir = async (req, res) => {
     { $limit: 40 },
   ]);
   const base = { boutique, isActive: { $ne: false }, ...Stock.filtreUsage('vente') };
-  const champs = 'code designation quantite prixIndicatif prixVente unite typeArticle marque modele categorie tauxTVA';
-  const ref = 'typeArticle marque modele categorie';
+  const champs = 'code designation quantite prixIndicatif prixVente unite typeArticle marque modele qualite categorie tauxTVA';
+  const ref = 'typeArticle marque modele qualite categorie';
   const rang = new Map(top.map((t, i) => [String(t._id), i]));
 
   // ✅ Grille choisie par la boutique : ses articles, dans son ordre (même sans stock : on voit « Stock 0 »)
@@ -472,4 +484,53 @@ exports.journal = async (req, res) => {
 exports.synthese = async (req, res) => {
   const [from, to] = rangeFromQuery(req.query);
   res.json({ success: true, data: await svc.synthese({ from, to }) });
+};
+
+// ============================================================
+// ✅ §2.5 Transformation des tickets en factures
+// ============================================================
+const ft = () => require('../services/facturationTicketsService');
+const periodeDe = (q) => {
+  const { rangeFromQuery } = require('../utils/appError');
+  const [from, to] = rangeFromQuery(q);
+  return { from, to };
+};
+
+// GET /api/ventes/facturation-tickets?from&to&client&caisse&statut → tickets + résumé par état
+exports.ticketsAFacturer = async (req, res) => {
+  const { from, to } = periodeDe(req.query);
+  const r = await ft().listerTickets({ from, to, client: req.query.client || null, caisse: req.query.caisse || null, statut: req.query.statut || null });
+  res.json({ success: true, data: { tickets: r.tickets, resume: ft().resumer(r.tous), reglages: { passagerAutorise: r.reglages.passagerAutorise, delaiMaxJours: r.reglages.delaiMaxJours } } });
+};
+
+// POST /api/ventes/facturation-tickets/apercu { mode, from, to, client?, caisse?, tickets?, clientFacturation? }
+exports.apercuFacturationTickets = async (req, res) => {
+  res.json({ success: true, data: await ft().apercu(req.body || {}) });
+};
+
+// POST /api/ventes/facturation-tickets { … } → lot de facturation + factures de tickets
+exports.genererFacturationTickets = async (req, res) => {
+  const r = await ft().generer(req.body || {}, req.user._id);
+  for (const f of r.factures) await log(req, f, 'CREATE', `Facture ${f.numero} depuis ${f.tickets.length} ticket(s) — lot ${r.lot.numero}`);
+  res.status(201).json({
+    success: true,
+    message: `${r.factures.length} facture(s) créée(s) (lot ${r.lot.numero}, ${r.lot.nombreTickets} ticket(s), ${r.lot.totalTTC} DT TTC). Aucun nouveau chiffre d'affaires ni encaissement.`,
+    data: { lot: r.lot, factures: r.factures.map((f) => ({ _id: f._id, numero: f.numero, netAPayer: f.netAPayer, client: f.clientSnapshot?.nom })), avertissements: r.avertissements },
+  });
+};
+
+// GET /api/ventes/facturation-tickets/lots → historique des clôtures de facturation
+exports.lotsFacturation = async (req, res) => res.json({ success: true, data: await ft().lots() });
+
+// GET /api/ventes/facturation-tickets/rapprochement?from&to[&format=xlsx]
+exports.rapprochementTickets = async (req, res) => {
+  const r = await ft().rapprochement(periodeDe(req.query));
+  if (req.query.format === 'xlsx') {
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', 'attachment; filename="rapprochement-ventes.xlsx"');
+    await ft().excelRapprochement(r).xlsx.write(res);
+    return res.end();
+  }
+  const { detail, ...synthese } = r; // eslint-disable-line no-unused-vars
+  res.json({ success: true, data: synthese });
 };

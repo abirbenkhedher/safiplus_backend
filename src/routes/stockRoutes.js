@@ -12,6 +12,9 @@ const canWrite = requirePermission('stock');
 router.get('/', requireAuth, canRead, stockController.getAll);
 router.get('/stats', requireAuth, canRead, stockController.getStats);
 router.get('/referentiels', requireAuth, canRead, stockController.getReferentiels); // ✅ NOUVEAU
+router.get('/reference/apercu', requireAuth, canRead, stockController.apercuReference); // ✅ §2.2 prochaine référence
+router.post('/code-barres/generer', requireAuth, canWrite, stockController.genererCodeBarre); // ✅ §2.2 EAN-13 interne
+router.post('/code-barres/completer', requireAuth, canWrite, stockController.completerCodesBarres); // ✅ avant étiquettes
 router.post('/', requireAuth, canWrite, stockController.create);
 router.put('/:id', requireAuth, canWrite, stockController.update);
 router.patch('/:id/quantite', requireAuth, canWrite, stockController.setQuantite); // ✅ NOUVEAU

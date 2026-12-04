@@ -29,6 +29,12 @@ const stockSchema = new mongoose.Schema({
     ref: 'Modele',
     default: null,
   },
+  // ✅ Qualité de la pièce (LCD Original / OLED / TFT…), propre au type d'article. null = sans qualité.
+  qualite: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Qualite',
+    default: null,
+  },
   quantite: {
     type: Number,
     default: 0,
@@ -56,13 +62,16 @@ const stockSchema = new mongoose.Schema({
   // ✅ FICHE ARTICLE (cahier des charges §4.1) — champs additionnels
   // ============================================================
   code: { type: String, trim: true, uppercase: true, default: null }, // code-barres (douchette / caméra)
-  // ✅ Référence libre (fournisseur ou interne), distincte du code-barres ; recherchable
-  reference: { type: String, trim: true, default: '' },
+  // ✅ Référence INTERNE, distincte du code-barres : obligatoire et unique ; générée
+  //    automatiquement si vide (préfixe du type d'article + numéro, ex. CHA-0045)
+  reference: { type: String, trim: true, default: '', set: (v) => require('../services/referenceArticle').normaliser(v) },
   // ✅ Nom libre du produit (« Chargeur Samsung 25W »). null = nom construit
   //    Type + Marque + Modèle (pièces de réparation, articles existants).
   //    '' est ramené à null : l'index d'unicité traite « absent » et null pareil.
   designation: { type: String, trim: true, default: null, set: (v) => (v === undefined || v === null || String(v).trim() === '' ? null : String(v).trim()) },
   unite: { type: String, trim: true, default: 'pièce' },
+  // ✅ §2.3 Catalogue (facultatif) : nœud de l'arbre de la société (statistiques détaillées)
+  catalogue: { type: mongoose.Schema.Types.ObjectId, ref: 'NoeudCatalogue', default: null, index: true },
   cmp: { type: Number, default: null, min: 0 },             // coût moyen pondéré courant
   cmpQuantiteBase: { type: Number, default: 0, min: 0 },    // Q de référence en mode stock désactivé
   dernierCoutAchat: { type: Number, default: null, min: 0 },
@@ -91,37 +100,71 @@ stockSchema.statics.prixVenteDe = (st) => (st?.prixVente !== null && st?.prixVen
 // ⚠️ Unicité par combinaison complète
 //    + désignation : deux produits de même type sans marque (« Chargeur 25W », « Chargeur 65W »)
 //    peuvent coexister ; sans désignation, la règle d'avant s'applique.
-const INDEX_COMBINAISON_ANCIEN = 'boutique_1_categorie_1_objet_1_typeArticle_1_marque_1_modele_1';
+//    + qualité : « LCD iPhone 11 OLED » et « LCD iPhone 11 TFT » sont deux articles.
+const INDEX_COMBINAISON_ANCIENS = ['boutique_1_categorie_1_objet_1_typeArticle_1_marque_1_modele_1', 'stock_combinaison_unique'];
 stockSchema.index(
-  { boutique: 1, categorie: 1, objet: 1, typeArticle: 1, marque: 1, modele: 1, designation: 1 },
-  { unique: true, name: 'stock_combinaison_unique' }
+  { boutique: 1, categorie: 1, objet: 1, typeArticle: 1, marque: 1, modele: 1, qualite: 1, designation: 1 },
+  { unique: true, name: 'stock_combinaison_qualite_unique' }
 );
 // ✅ Code article unique dans la boutique (si renseigné)
 stockSchema.index(
   { boutique: 1, code: 1 },
   { unique: true, partialFilterExpression: { code: { $type: 'string' } } }
 );
+// ✅ Référence interne unique dans la boutique (filet de sécurité ; contrôle complet dans le hook)
+stockSchema.index(
+  { boutique: 1, reference: 1 },
+  { unique: true, name: 'stock_reference_unique', partialFilterExpression: { reference: { $gt: '' } } }
+);
+stockSchema.index({ organisation: 1, reference: 1 });
 stockSchema.index({ quantite: 1 });
 stockSchema.index({ categorie: 1 });
 stockSchema.index({ typeArticle: 1 });
 
+// ✅ Référence : générée si absente (création, ou ancien article enregistré), contrôlée si nouvelle / modifiée
+stockSchema.pre('validate', async function () {
+  const ref = require('../services/referenceArticle');
+  const Model = this.constructor;
+  if (!this.reference && this.organisation && this.typeArticle) {
+    this.reference = await ref.genererReference(Model, { organisation: this.organisation, typeArticle: this.typeArticle });
+  }
+  if (this.isNew || this.isModified('reference')) await ref.verifierReference(Model, this);
+  const codeNeuf = (this.isNew || this.isModified('code')) && this.code;
+  const refNeuve = (this.isNew || this.isModified('reference')) && this.reference;
+  if (codeNeuf || refNeuve) {
+    await ref.verifierCodeReference(Model, this, { code: codeNeuf ? this.code : null, reference: refNeuve ? this.reference : null });
+  }
+});
+
 const nomRef = (x) => (x && typeof x === 'object' ? x.nom || '' : '');
-/** Nom affiché d'un article : désignation libre, sinon Type + Marque + Modèle. */
-stockSchema.statics.nomDe = (st) => (st?.designation
-  || [nomRef(st?.typeArticle), nomRef(st?.marque), nomRef(st?.modele)].filter(Boolean).join(' ')
-  || st?.code || 'Article');
+/** Nom affiché d'un article : désignation libre, sinon Type + Marque + Modèle (+ « — Qualité »). */
+stockSchema.statics.nomDe = (st) => {
+  const base = st?.designation
+    || [nomRef(st?.typeArticle), nomRef(st?.marque), nomRef(st?.modele)].filter(Boolean).join(' ')
+    || st?.code || 'Article';
+  const q = nomRef(st?.qualite);
+  return q ? `${base} — ${q}` : base;
+};
 
 const Stock = mongoose.model('Stock', stockSchema);
 Stock.USAGES = USAGES;
-/** Démarrage : remplace l'ancien index d'unicité (sans désignation) par le nouveau. */
+/** Démarrage : remplace les anciens index d'unicité (sans désignation / sans qualité) par le nouveau. */
 Stock.migrerIndex = async () => {
   try {
     const idx = await Stock.collection.indexes();
-    if (idx.some((i) => i.name === INDEX_COMBINAISON_ANCIEN)) await Stock.collection.dropIndex(INDEX_COMBINAISON_ANCIEN);
+    for (const nom of INDEX_COMBINAISON_ANCIENS) {
+      if (idx.some((i) => i.name === nom)) await Stock.collection.dropIndex(nom);
+    }
   } catch (e) {
     if (e.codeName !== 'NamespaceNotFound') throw e;
   }
-  await Stock.init();
+  try {
+    await Stock.init();
+  } catch (e) {
+    // Références en double d'avant le §2.2 : l'index unique attend la migration
+    if (e.code !== 11000) throw e;
+    require('../config/logger').warn('⚠️ Index des références non créé (doublons) : lancez « npm run migrate:references -- --apply »');
+  }
 };
 /** Filtre Mongo : articles utilisables en réparation / vendables (null = ancien article = réparation). */
 Stock.filtreUsage = (cible) => {

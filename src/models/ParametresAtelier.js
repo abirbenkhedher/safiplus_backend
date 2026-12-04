@@ -47,6 +47,14 @@ const parametresSchema = new mongoose.Schema({
     prixTTC: { type: Boolean, default: true },
     // ✅ Mode complet : bons de commande et bons de livraison visibles (sinon masqués)
     modeComplet: { type: Boolean, default: false },
+    // ✅ §2.5 Transformation des tickets en factures — règles à faire valider par le comptable
+    //    passagerAutorise : regroupement sous « Client passager » permis (jamais à la place d'un
+    //    client identifié par son matricule fiscal) ; delaiMaxJours : âge maximum d'un ticket
+    //    transformable (0 = sans limite).
+    facturationTickets: {
+      passagerAutorise: { type: Boolean, default: true },
+      delaiMaxJours: { type: Number, default: 0, min: 0 },
+    },
   },
 
   // ✅ Rappel des réparations en retard (popup sonore + notifications push)

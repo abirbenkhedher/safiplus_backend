@@ -29,6 +29,12 @@ ventes.post('/depuis', write, c.depuis);
 // ✅ Retour client rapide (comptoir) et brouillons à valider (badge)
 ventes.post('/retour', requireAnyPermission(['ventes', 'comptoir']), idempotent, c.retourRapide);
 ventes.get('/a-valider/nombre', read, c.nombreAValider);
+// ✅ §2.5 Transformation des tickets en factures (avant '/:id')
+ventes.get('/facturation-tickets', write, c.ticketsAFacturer);
+ventes.get('/facturation-tickets/lots', write, c.lotsFacturation);
+ventes.get('/facturation-tickets/rapprochement', requireAnyPermission(['ventes', 'rapport_commercial', 'rapports']), c.rapprochementTickets);
+ventes.post('/facturation-tickets/apercu', write, c.apercuFacturationTickets);
+ventes.post('/facturation-tickets', write, idempotent, c.genererFacturationTickets);
 ventes.get('/', read, c.list);
 ventes.get('/:id', read, c.getOne);
 ventes.post('/', write, c.create);
@@ -38,6 +44,7 @@ ventes.post('/:id/valider', write, idempotent, c.valider);
 ventes.post('/:id/statut', write, c.statutDevis);
 ventes.post('/:id/annuler', write, idempotent, c.annuler);
 ventes.post('/:id/transformer', write, c.transformer);
+ventes.post('/:id/solder', write, idempotent, c.solder);
 ventes.post('/:id/avoir', write, c.avoir);
 ventes.post('/:id/avoir-rapide', write, idempotent, c.avoirRapide);
 

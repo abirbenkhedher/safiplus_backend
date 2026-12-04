@@ -25,6 +25,8 @@ const PAGES = [
   { path: '/fin-de-journee?onglet=clotures', nom: 'Clôtures', perms: ['clotures', 'clotures_rouvrir'] },
   { path: '/statistiques', nom: 'Statistiques', perms: ['statistiques', 'rapports', 'rapport_commercial'] },
   { path: '/catalogue', nom: 'Catalogue', perms: ['familles', 'categories', 'objets', 'marques', 'modeles'] },
+  { path: '/catalogue?onglet=types', nom: "Types d'article & qualités", perms: ['stock'] },
+  { path: '/catalogue?onglet=articles', nom: "Catalogue d'articles", perms: ['stock'] },
   { path: '/zones', nom: 'Zones', perms: ['zones', 'clients'] },
   { path: '/users', nom: 'Utilisateurs', perms: ['users'] },
   { path: '/boutiques', nom: 'Mes boutiques', owner: true },
@@ -33,11 +35,12 @@ const PAGES = [
   // --- Ventes (module commercial) ---
   { path: '/commerce', nom: 'Tableau de bord Vente', module: 'commercial', perms: ['rapport_commercial', 'rapports', 'ventes', 'ventes:read'] },
   { path: '/comptoir', nom: 'Vente comptoir', module: 'commercial', perms: ['comptoir', 'ventes'] },
-  { path: '/ventes', nom: 'Factures & devis', module: 'commercial', perms: ['ventes', 'ventes:read'] },
+  { path: '/ventes', nom: 'Ventes (factures & devis)', module: 'commercial', perms: ['ventes', 'ventes:read'] },
   { path: '/ventes?nouveau=FACTURE', nom: 'Nouvelle facture', module: 'commercial', perms: ['ventes'] },
   { path: '/ventes?nouveau=DEVIS', nom: 'Nouveau devis', module: 'commercial', perms: ['ventes'] },
   { path: '/reglements', nom: 'Paiements & créances', module: 'commercial', perms: ['reglements', 'ventes', 'ventes:read'] },
   { path: '/fin-de-journee?onglet=caisse', nom: 'Caisse', module: 'commercial', perms: ['caisse', 'clotures_rouvrir'] },
+  { path: '/fin-de-journee?onglet=facturation', nom: 'Facturation des tickets', module: 'commercial', perms: ['ventes'] },
   { path: '/statistiques?onglet=ventes', nom: 'Statistiques des ventes', module: 'commercial', perms: ['rapport_commercial', 'rapports'] },
   // --- Atelier ---
   { path: '#nouvelle-reparation', nom: 'Nouvelle réparation', module: 'atelier', perms: ['reparations'] },
@@ -51,7 +54,7 @@ const PAGES = [
   { path: '/mon-tableau-de-bord', nom: 'Mon tableau de bord', module: 'atelier', perms: ['mon_dashboard'] },
   { path: '/statistiques?onglet=atelier', nom: 'Statistiques atelier', module: 'atelier', perms: ['statistiques', 'rapports'] },
   // --- Achats ---
-  { path: '/achats', nom: 'Achats & fournisseurs', module: 'achats', perms: ['achats', 'depenses', 'fournisseurs'] },
+  { path: '/achats', nom: 'Achats', module: 'achats', perms: ['achats', 'depenses', 'fournisseurs'] },
   { path: '/achats?onglet=fournisseurs', nom: 'Fournisseurs', module: 'achats', perms: ['fournisseurs', 'achats'] },
 ];
 
@@ -66,10 +69,15 @@ const VIDEOS = [
   { id: 'entree-stock', titre: 'Entrée en stock' },
   { id: 'facture-achat', titre: "Facture d'achat" },
   { id: 'page-comptoir', titre: 'La page Vente comptoir', module: 'commercial' },
-  { id: 'page-ventes', titre: 'La page Factures & devis', module: 'commercial' },
+  { id: 'page-ventes', titre: 'La page Ventes (factures & devis)', module: 'commercial' },
   { id: 'page-clients', titre: 'La page Clients' },
   { id: 'page-produits', titre: 'La page Produits', module: 'commercial' },
   { id: 'page-tableau-de-bord', titre: 'Le tableau de bord Vente', module: 'commercial' },
+  // ✅ Vidéos citées par les fiches mais absentes ici auparavant (elles n'étaient jamais proposées)
+  { id: 'vente-occasion', titre: "Vente occasion : réservation, tranches, vente", module: 'atelier' },
+  { id: 'remuneration-contrats', titre: 'Rémunération : contrats des réparateurs', module: 'atelier' },
+  { id: 'remuneration-regles', titre: 'Rémunération : règles de commission', module: 'atelier' },
+  { id: 'remuneration-benefice', titre: 'Rémunération : commission sur le bénéfice', module: 'atelier' },
 ];
 
 const FICHES = [
@@ -80,7 +88,7 @@ const FICHES = [
 - Champ « Rechercher une page… » dans le menu (raccourci Ctrl K) : on tape le nom d'une page et Entrée.
 - En haut : bouton « + Nouveau » pour créer n'importe quoi depuis n'importe quel écran (Vente comptoir, Facture, Devis, Réparation, Client, Produit).
 - En haut : le choix de la boutique, les alertes (réparations en retard, stock bas), les messages d'équipe, le thème clair/sombre, le compte (profil, déconnexion), et le bouton ▶ « Vidéos d'aide » (point de couleur = vidéos pour la page affichée).
-- Espace Commerce : le menu montre Factures & devis, Clients, Produits ; toutes les autres pages sont dans la section « Plus » (à déplier).
+- Espace Commerce : le menu montre Ventes (factures et devis), Clients, Produits ; toutes les autres pages sont dans la section « Plus » (à déplier).
 - Espace Atelier : menu en sections (Stock & achats, Argent, Analyses, Configuration).` },
   { titre: 'Toutes les boutiques / vue globale', texte: `
 Si « Toutes les boutiques » est choisi en haut, c'est une vue de consultation : on ne peut rien créer. Pour vendre, créer une réparation ou un produit, choisir d'abord une boutique dans le sélecteur de boutique en haut.` },
@@ -97,7 +105,7 @@ Astuce : au comptoir, si la recherche ne trouve rien, le bouton « Créer ce pro
 Le classement (type, famille…) d'un produit qui a déjà eu des mouvements de stock n'est plus modifiable.`, videos: ['ajout-produit', 'page-produits'] },
   { titre: 'Recevoir de la marchandise (entrée en stock)', texte: `
 Méthode rapide : page Produits / Pièces & stock → sur la ligne du produit, bouton « Entrée en stock (quantité + prix d'achat) » → saisir Quantité, Prix d'achat HT ou TTC, Motif / fournisseur → « Valider l'entrée ». Le prix d'achat moyen est recalculé automatiquement.
-Avec facture du fournisseur (module Achats) : Achats & fournisseurs → « Nouvelle facture » → fournisseur, n° de sa facture, mode de paiement, lignes → valider : le stock et le coût moyen se mettent à jour.`, videos: ['entree-stock', 'facture-achat'] },
+Avec facture du fournisseur (module Achats) : Achats → « Nouvelle facture » → fournisseur, n° de sa facture, mode de paiement, lignes → valider : le stock et le coût moyen se mettent à jour.`, videos: ['entree-stock', 'facture-achat'] },
   { titre: 'Corriger une quantité / inventaire / transfert', texte: `
 - Corriger la quantité d'un produit : page Produits / Pièces & stock → bouton « Ajuster » sur la ligne → saisir la bonne quantité → « Valider la quantité ».
 - Inventaire complet ou transfert entre boutiques : page Produits / Pièces & stock → onglet « Transferts / inventaire ».
@@ -106,6 +114,33 @@ Avec facture du fournisseur (module Achats) : Achats & fournisseurs → « Nouve
 Chaque produit a un « Seuil d'alerte ». Sous ce seuil, il apparaît dans la carte « En alerte » de la page Produits et dans l'alerte de stock en haut de l'écran. Pour réapprovisionner : faire une entrée en stock ou une facture d'achat.` },
   { titre: 'Changer le prix de vente', texte: `
 Page Produits / Pièces & stock → modifier le produit (bouton Modifier sur la ligne) → changer « Prix de vente TTC » → enregistrer. Le prix d'achat moyen, lui, n'est pas saisi à la main : il est mis à jour par les entrées en stock et les factures d'achat.` },
+  { titre: 'Qualité des pièces (LCD Original / OLED / TFT, batterie Original / Adaptable)', texte: `
+Une même pièce peut exister en plusieurs qualités, chacune avec son stock et son prix (ex. « LCD Apple iPhone 11 — OLED » et « … — TFT » sont deux articles).
+1. Créer les qualités d'un type de pièce : Configuration → Catalogue → onglet « Types d'article » → colonne « Qualités » → bouton + → écrire le nom (OLED, TFT, Original, Adaptable…) → ✓. La croix d'une qualité la supprime (refusé si des articles l'utilisent).
+   Ou directement dans la fiche de la pièce : champ « Qualité » (après « Modèle ») → bouton + « Créer une qualité pour ce type ».
+2. Fiche de la pièce (Pièces & stock → « Nouvelle ligne » ou Modifier) : choisir le Type d'article, puis la « Qualité » (facultative ; la liste dépend du type).
+3. Liste du stock : colonne « Qualité » et filtre « Qualité ».
+4. En réparation (« Nouvelle réparation » ou « Modifier ») : section « Pièces utilisées » → choisir le type de pièce puis, sur la même ligne, la « Qualité » : chaque choix montre la quantité disponible et le prix indicatif (ex. « OLED — 3 dispo · 180 DT » ; « épuisé » si 0). S'il n'y a qu'une qualité en stock, elle est choisie toute seule. Bouton ✓ pour ajouter la pièce ; la qualité est gardée dans la réparation.
+Règles : la même pièce avec la même qualité ne peut pas exister deux fois. Donner une qualité à une pièce qui n'en a pas : permis avec le droit stock ; CHANGER une qualité déjà donnée : réservé à l'administrateur (ou droit « Modifier tous les champs d'un produit »).` },
+  { titre: 'Référence interne, code-barres et étiquettes', texte: `
+- Chaque article a une « Référence interne » unique, donnée automatiquement : préfixe du type + numéro (ex. CHA-0045). On peut la modifier dans la fiche.
+- Le préfixe se choisit dans Configuration → Catalogue → onglet « Types d'article » (colonne « Préfixe des références ») ; il ne change que les prochains articles.
+- Le code-barres (« Code ») se saisit ou se scanne (douchette ou caméra du téléphone).
+- Étiquettes : page Produits / Pièces & stock → cocher les articles → bouton « Étiquettes » → imprimer (code-barres, nom, référence, prix). Un article sans code-barres reçoit un code EAN-13 interne, enregistré sur sa fiche.
+- La recherche trouve un article par sa référence ou son code exact en premier.` },
+  { titre: 'Plusieurs boutiques : même article partout', texte: `
+Un article de même référence dans plusieurs boutiques est le même produit (chaque boutique garde son stock). En modifiant un article, l'administrateur peut cocher « Appliquer aussi le nom et le classement dans les autres boutiques (même référence) ». Le bouton « Historique » d'un article montre toutes ses modifications et mouvements.` },
+  { module: 'achats', titre: 'Que commander ? (propositions d\'achat)', texte: `
+Achats → onglet « Que commander ? » : l'application regarde les ventes récentes (« Ventes analysées »), le stock et ce qui est déjà en commande, puis propose une quantité par article (« Calculer »). Un article en « Surstock » est à ne pas racheter. Cocher les lignes, choisir le fournisseur, puis « Créer les bons de commande » : ils sont créés en brouillon dans l'onglet « Bons de commande ».` },
+  { module: 'commercial', titre: 'Facturer des tickets de caisse', texte: `
+Caisse → onglet « Facturation des tickets » : regrouper des tickets de comptoir dans une facture, soit « Une facture par client sur la période », soit « Une facture par journée et boutique (client passager) », ou « Une facture pour les tickets cochés ». La facture prend le même numéro de série que les factures, mais n'est pas ajoutée au chiffre d'affaires (les tickets y sont déjà). Annuler cette facture remet les tickets « non facturés ».` },
+  { titre: "Catalogue d'articles (classement facultatif pour les statistiques)", texte: `
+Configuration → Catalogue → onglet « Catalogue d'articles » : arbre libre (rayons, sous-rayons…) pour classer les articles. Dans la liste du stock : cocher des articles → « Classer dans… », ou champ « Catalogue » dans la fiche. Les chiffres par niveau sont dans Statistiques → onglet « Par catalogue ». Facultatif : sans catalogue, tout fonctionne.` },
+  { titre: 'Choisir les colonnes affichées dans un tableau', texte: `
+Au-dessus des tableaux (Réparations, Stock, Clients, Vente occasion, Dépenses, Utilisateurs, Ventes, Achats, Caisse, Paiements…) : bouton « Colonnes » → cocher les colonnes à afficher, décocher celles à cacher ; le tableau change tout de suite. Les colonnes avec un cadenas (identifiant, actions) restent toujours affichées.
+Le réglage est personnel (chaque employé a le sien) et gardé sur le compte : on le retrouve sur tous ses appareils. « Tout afficher (réinitialiser) » revient à l'affichage d'origine. Le bouton indique combien de colonnes sont affichées (ex. 5/9). L'export Excel garde toujours toutes les colonnes.` },
+  { titre: 'Mode sombre (thème)', texte: `
+En haut de l'écran : menu du compte → choix du thème clair / sombre. En mode sombre, les champs ont un fond foncé et un texte clair. Si un champ ou une liste reste illisible après une mise à jour : recharger la page (Ctrl + F5). Si le navigateur pré-remplit un champ (nom, téléphone), le texte reste lisible.` },
 
   // ---------------- Vendre ----------------
   { module: 'commercial', titre: 'Vendre au comptoir (vente payée)', texte: `
@@ -129,9 +164,9 @@ Le reste dû apparaît ensuite dans Clients → « Qui me doit » et dans Paieme
 - Sur une facture : ouvrir la facture → « Retour / remboursement » pour une partie, ou « Annuler la facture » (un avoir est créé automatiquement).
 - Un avoir non remboursé devient un crédit du client, utilisable sur ses prochains achats.`, videos: ['retour-produit'] },
   { module: 'commercial', titre: 'Faire une facture ou un devis', texte: `
-1. Menu « Factures & devis », ou « + Nouveau » → « Facture » / « Devis ».
+1. Menu « Ventes », ou « + Nouveau » → « Facture » / « Devis ».
 2. Choisir le client, ajouter les lignes : « Article du stock » ou ligne libre ; quantité, prix, remise.
-3. Valider. Un brouillon non validé reste à finaliser (badge sur « Factures & devis »).
+3. Valider. Un brouillon non validé reste à finaliser (badge sur « Ventes »).
 - Imprimer ou enregistrer en PDF : ouvrir le document → « Imprimer ».
 - Devis : suivre avec « Accepté » / « Refusé », puis « Créer la facture » en un clic.
 - La page a un onglet par type de document (factures, devis, tickets, retours) et des filtres (période, statut, paiement, recherche).
@@ -150,6 +185,7 @@ Menu « Tableau de bord » (espace Commerce, dans « Plus ») : ventes du jour, 
   // ---------------- Clients ----------------
   { titre: 'Ajouter ou retrouver un client', texte: `
 - Ajouter : menu Clients → bouton d'ajout, ou « + Nouveau » → « Client ». Nom complet et téléphone (8 chiffres) obligatoires ; téléphone 2, email, adresse, zone facultatifs.
+- Le nom se met tout seul avec une majuscule au début de chaque mot pendant la saisie (« ahmed ben ali » → « Ahmed Ben Ali ») ; le reste est gardé tel quel. Un ancien nom en minuscules est corrigé quand on enregistre sa fiche.
 - Pendant une vente ou une réparation : dans le champ client, bouton + pour créer, ✎ pour modifier.
 - Retrouver : recherche par nom, téléphone, email ou code client. Un clic sur un client ouvre sa fiche (historique, ce qu'il doit).
 - Importer / exporter la liste en Excel : boutons « Importer » et « Exporter » de la page Clients.`, videos: ['page-clients'] },
@@ -187,10 +223,19 @@ Si « SMS non envoyé » ou « SMS échoué » s'affiche, la réparation est qua
 Menu « Vente occasion » (sous Réparations) → « Nouvelle vente occasion » : client, catégorie (GSM occasion ou Informatique occasion : l'objet se remplit tout seul), marque, modèle, IMEI (écrire ou scanner), état en un clic (« + Ajouter » crée un nouvel état), prix, acompte. Tout tient sur un seul écran ; si la fenêtre est fermée avant d'enregistrer, la saisie revient (« Brouillon récupéré », bouton Effacer).
 Statut « Réservé » : l'appareil reste au magasin, le client paie le reste en tranches ; chaque tranche a sa date d'échéance : choisir le nombre de tranches (1, 2, 3, 4, 6…) et la date de la 1re échéance, les tranches mensuelles sont calculées toutes seules (« Modifier les dates ou les montants » pour les changer à la main). Statut « Vendu » : le client a pris l'appareil.
 Bouton « Encaisser » (main avec pièce) : paiement d'une tranche ; les espèces entrent dans la caisse. Quand tout est payé, cocher « passer en Vendu » ou utiliser le bouton « Remettre l'appareil ».
-À la date d'échéance d'une tranche non payée, une popup avec sonnerie s'affiche une seule fois pour chaque personne ; les échéances restent dans l'onglet « Échéances dépassées ».
+À la date d'échéance d'une tranche non payée, une popup avec sonnerie s'affiche une seule fois pour chaque personne ; on les retrouve avec le filtre « Paiement » → « Échéance dépassée » (et la carte « Échéances dépassées » en haut).
 Annuler : motif obligatoire et montant rendu au client (0 = acompte gardé). Imprimer : bon de réservation / de vente avec l'échéancier.`, videos: ['vente-occasion'] },
+  { module: 'atelier', titre: 'Vente occasion : liste, filtres, dates, anciennes ventes', texte: `
+La page « Vente occasion » fonctionne comme la liste des réparations :
+- Cartes en haut : Total affiché, Réservés, Vendus, Reste à encaisser, Échéances dépassées.
+- Filtres, section « Périodes » : « Créée — Du / Au » (date de création de la vente) et « Remise — Du / Au » (date où le client a pris l'appareil) ; bouton « Effacer les dates ».
+- Section « Critères » (choix multiples) : Statut (Réservé, Vendu, Annulé), Paiement (Échéance dépassée, Reste à payer, Soldé), Catégorie, Marque ; bouton « Effacer les filtres ».
+- Sur téléphone : boutons « Période » et « Filtres » pour déplier les filtres.
+- Barre de recherche : client, téléphone, n°, IMEI, état.
+- Tableau : colonnes triables (clic sur le titre), colonne « Date » (création, et « remis le … »), pagination ; un clic sur une ligne ouvre le détail de la vente.
+Anciennes ventes d'occasion saisies avant comme des réparations (catégorie « VENTE GSM OCCASION » / « VENTE PC OCCASION ») : elles peuvent être transférées dans Vente occasion par le support Safiteck. Elles gardent leurs dates d'origine, leurs paiements, et l'ancien numéro s'affiche sous le nouveau (« ex R… ») ; l'ancien dossier disparaît alors de la liste des réparations. La caisse ne change pas.`, videos: ['vente-occasion'] },
   { module: 'atelier', titre: 'Facturer des réparations', texte: `
-Avec le module Ventes : Factures & devis → « Facturer des réparations » → choisir les réparations terminées du client. Les paiements de la facture sont reportés sur les réparations.` },
+Avec le module Ventes : Ventes → « Facturer des réparations » → choisir les réparations terminées du client. Les paiements de la facture sont reportés sur les réparations.` },
   { module: 'atelier', titre: 'Statuts, pannes, catalogue des appareils', texte: `
 - Statuts (Configuration → Statuts) : « Nouveau statut » (couleur, ordre) ; « Définir » choisit le statut par défaut des nouvelles réparations.
 - Pannes (Configuration → Pannes) : « Nouvelle panne » ; elles sont proposées dans chaque réparation.
@@ -200,7 +245,7 @@ Menu « Rémunérations » (section Argent), onglets : Soldes (ce que chacun doi
 
   // ---------------- Achats ----------------
   { module: 'achats', titre: 'Achats et fournisseurs', texte: `
-Menu « Achats & fournisseurs » : onglet « Commandes & factures d'achat » (« Nouvelle facture » : fournisseur, n° de sa facture, mode de paiement, lignes avec article, quantité, prix, remise ; les factures en brouillon sont à valider ; pièces jointes possibles) et onglet « Fournisseurs ». Les bons de commande fournisseur sont dans la même page.`, videos: ['facture-achat'] },
+Menu « Achats » : onglet « Commandes & factures d'achat » (« Nouvelle facture » : fournisseur, n° de sa facture, mode de paiement, lignes avec article, quantité, prix, remise ; les factures en brouillon sont à valider ; pièces jointes possibles) et onglet « Fournisseurs ». Les bons de commande fournisseur sont dans la même page.`, videos: ['facture-achat'] },
 
   // ---------------- Messages d'erreur (bouton « Pourquoi ? ») ----------------
   { erreurs: true, titre: "Messages d'erreur fréquents : cause et solution", texte: `
@@ -224,7 +269,13 @@ Menu « Achats & fournisseurs » : onglet « Commandes & factures d'achat » («
 - « Accès refusé » / « Permission requise » : droit non donné ; demander à l'administrateur (Configuration → Utilisateurs).
 - Message sur « toutes les boutiques » / vue globale : choisir une boutique en haut de l'écran pour créer ou modifier.
 - « Trop de tentatives de connexion » : attendre 2 minutes puis réessayer avec le bon mot de passe.
-- « Requête identique déjà en cours de traitement » : double clic ; attendre la fin, ne pas recliquer.` },
+- « Requête identique déjà en cours de traitement » : double clic ; attendre la fin, ne pas recliquer.
+- « Choisissez la qualité de la pièce » (réparation, Pièces utilisées) : ce type de pièce existe en plusieurs qualités ; choisir la qualité dans la liste à droite du type, puis ✓.
+- « Stock insuffisant (0 dispo) » sur une qualité : cette qualité est épuisée ; choisir une autre qualité ou faire une entrée en stock.
+- « Cette qualité n'appartient pas à ce type d'article » : choisir une qualité du bon type (ou la créer pour ce type).
+- « Changer la qualité d'un article est réservé à l'administrateur » : demander à l'administrateur (ou le droit « Modifier tous les champs d'un produit »).
+- « Qualité utilisée par … article(s) » : retirer d'abord cette qualité des articles concernés, puis la supprimer.
+- « … existe déjà avec cette qualité » : la même pièce avec la même qualité existe déjà ; modifier sa quantité au lieu de la recréer.` },
 
   // ---------------- Administration ----------------
   { titre: 'Ajouter un employé et ses droits', texte: `

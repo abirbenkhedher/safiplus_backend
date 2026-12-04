@@ -41,7 +41,7 @@ const config = () => {
     secours,
     delaiMs: Number(process.env.ASSISTANT_DELAI_MS) || 25000,
     maxTokens: Number(process.env.ASSISTANT_MAX_TOKENS) || 1500,
-    nbFiches: Number(process.env.ASSISTANT_NB_FICHES) || 4,
+    nbFiches: Number(process.env.ASSISTANT_NB_FICHES) || 5,
   };
 };
 
@@ -86,12 +86,24 @@ const SYNONYMES = [
   [/^(clotur|ferm|soir)/, 'cloture caisse fin journee'],
   [/^(devis|9raya)/, 'devis facture'],
   [/^(sms|msg|mesaj|ميساج|رسالة|texto)/, 'sms'],
+  // ✅ Nouveautés : qualité des pièces, occasion, étiquettes, thème, commandes fournisseur…
+  [/^(qualit|jouda|جودة|oled|tft|incell|lcd|ecran|ecra|chacha|شاشة|batter|batri|بطارية|origin|adapt|copie|9ualit)/, 'qualite piece types article'],
+  [/^(occas|okaz|okkaz|مستعمل|reserv|tranch|echean|9ist|9sat|أقساط)/, 'occasion vente tranche'],
+  [/^(filtr|period|date|mois|annee|semain|tari5|تاريخ)/, 'filtres periode date'],
+  [/^(etiquet|ettiqu|code.?barre|barcod|ean|douchet|scann|refer|ref$)/, 'etiquettes reference code'],
+  [/^(sombr|nuit|night|dark|noir|lil|ليل|theme|couleur|lisibl|visibl|wadh|ma.?nchouf|ماشوفش)/, 'mode sombre theme'],
+  [/^(majusc|capital|kbir|ism|اسم)/, 'client nom majuscule'],
+  [/^(command|nkoumandi|kmandi|bon.?de.?com|reappro|rupture|manque)/, 'commander achat propositions'],
+  [/^(ticket|tiquet|تيكي)/, 'tickets facturation caisse'],
+  [/^(boutiq|magas|7anout|حانوت|succurs)/, 'boutiques autres'],
+  [/^(colonn|cacher|masqu|affich|tableau|5ana|khana|خانة|عمود)/, 'colonnes tableau afficher'],
 ];
 const PAGE_MOTS = {
   '/comptoir': 'vendre comptoir', '/ventes': 'facture devis', '/reglements': 'encaisser doit', '/stock': 'produit stock',
   '/clients': 'client', '/reparations': 'reparation', '/dashboard': 'reparation', '/fin-de-journee': 'caisse cloture',
   '/achats': 'achat fournisseur', '/depenses': 'depense', '/users': 'employe utilisateur', '/parametres-atelier': 'parametres',
-  '/statistiques': 'statistiques', '/remuneration': 'remuneration', '/catalogue': 'catalogue statuts pannes',
+  '/statistiques': 'statistiques', '/remuneration': 'remuneration', '/catalogue': 'catalogue types qualite reference',
+  '/ventes-occasion': 'occasion tranche filtres', '/reparations/': 'reparation piece qualite',
 };
 const mots = (texte) => normaliser(texte).split(/[^a-z0-9؀-ۿ]+/).filter((m) => m.length >= 3 && !VIDES.has(m));
 const enrichir = (texte) => mots(texte).flatMap((m) => {
@@ -150,6 +162,9 @@ RÈGLES :
 - Si la question porte sur une page de la liste NON AUTORISÉES : ne donne PAS les étapes ; réponds seulement que c'est réservé à l'administrateur et qu'il faut le lui demander.
 - Ne décris que ce qui est écrit dans les fiches : pas d'étape, de clic ou d'icône supplémentaire.
 - Question en arabe → réponds en arabe ; en derja → derja simple ou français simple.
+- Comprends l'intention, pas seulement les mots : « écran OLED », « batterie adaptable » = qualité des pièces ; « nchouf ken chay » / « ma nchoufch » = problème d'affichage ; tiens compte de la page affichée et de la conversation (une relance courte continue le sujet précédent).
+- Question vague ou à plusieurs sens : donne la réponse la plus probable, puis propose en une ligne l'autre possibilité (« Si vous parliez de …, dites-le-moi »).
+- Va droit au but : commence par l'action à faire ; ajoute au plus une astuce utile tirée des fiches.
 
 CONTEXTE : rôle ${role} ; modules : ${modulesTxt || 'aucun'} ; espace ${espace === 'commerce' ? 'Commerce (Vente)' : 'Atelier'} ; page affichée ${page || 'inconnue'}.
 

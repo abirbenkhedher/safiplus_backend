@@ -14,7 +14,7 @@ const os = require('os');
 const net = require('net');
 const { spawn, spawnSync } = require('child_process');
 
-const SUITES = { securite: 'testSecurite.js', atelier: 'testAtelier.js', ventes: 'testVentes.js', inscription: 'testInscription.js', assistant: 'testAssistant.js', occasion: 'testOccasion.js' };
+const SUITES = { securite: 'testSecurite.js', atelier: 'testAtelier.js', ventes: 'testVentes.js', inscription: 'testInscription.js', assistant: 'testAssistant.js', occasion: 'testOccasion.js', qualites: 'testQualites.js', migocc: 'testMigrationOccasion.js' };
 const PORT = Number(process.env.TEST_MONGO_PORT) || 27999;
 const choisies = process.argv.slice(2).filter((a) => SUITES[a]);
 const aLancer = choisies.length ? choisies : Object.keys(SUITES);

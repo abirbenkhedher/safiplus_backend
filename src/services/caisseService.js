@@ -72,6 +72,7 @@ const depensesEspeces = async (boutique, from, to) => {
     modePaiement: 'ESPECES',
     statut: 'validee',
     isDeleted: { $ne: true },
+    paiementDiffere: { $ne: true }, // ✅ à crédit : l'argent sort au règlement fournisseur
     _id: { $nin: dejaEnCaisse },
     $or: [
       { type: { $ne: 'ACHAT' }, createdAt: { $gte: from, $lte: to } },
@@ -82,6 +83,8 @@ const depensesEspeces = async (boutique, from, to) => {
     depense: d._id, numero: d.numero, montant: round3(d.montant),
     libelle: d.motifDiverse || d.fournisseur || (d.type === 'ACHAT' ? "Facture d'achat" : 'Dépense'),
   }));
+  // ✅ Règlements fournisseur en espèces (paiements : sorties ; remboursements reçus : négatifs)
+  details.push(...await require('./achatService').especesFournisseurs(boutique, from, to));
   return { total: fromM(details.reduce((t, d) => t + toM(d.montant), 0)), details };
 };
 

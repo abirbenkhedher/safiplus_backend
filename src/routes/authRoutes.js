@@ -21,5 +21,9 @@ router.get('/inscription/identifiant', limites.identifiant, inscription.identifi
 // Routes protégées
 router.post('/logout', requireAuth, logout);
 router.get('/me', requireAuth, getMe);
+// ✅ Colonnes affichées des tableaux (réglage de l'utilisateur)
+const colonnes = require('../controllers/colonnesController');
+router.get('/colonnes', requireAuth, colonnes.lire);
+router.put('/colonnes', requireAuth, colonnes.enregistrer);
 
 module.exports = router;

@@ -14,8 +14,12 @@ const { toM, fromM } = require('../utils/money');
 // ============================================================
 // TICKET = vente comptoir (validée et encaissée immédiatement, pas de timbre)
 // BC = bon de commande client (ni stock ni argent ; se transforme en BL / facture)
-const TYPES = ['DEVIS', 'BC', 'BL', 'FACTURE', 'AVOIR', 'TICKET'];
-const PREFIXES = { DEVIS: 'DV', BC: 'BC', BL: 'BL', FACTURE: 'FA', AVOIR: 'AV', TICKET: 'TK' };
+// ✅ §2.5 FACTURE_TICKETS = facture établie à partir de tickets DÉJÀ vendus et payés :
+//    même série de numéros que les factures (FA-AAAA-…, unique et chronologique), mais
+//    aucun nouveau CA, stock, encaissement ni créance (tous les calculs ne lisent que
+//    FACTURE / TICKET / AVOIR : elle n'y entre jamais).
+const TYPES = ['DEVIS', 'BC', 'BL', 'FACTURE', 'AVOIR', 'TICKET', 'FACTURE_TICKETS'];
+const PREFIXES = { DEVIS: 'DV', BC: 'BC', BL: 'BL', FACTURE: 'FA', AVOIR: 'AV', TICKET: 'TK', FACTURE_TICKETS: 'FA' };
 // ✅ AVOIR : nature « avoir » = l'argent sort, la marchandise ne revient PAS en stock ;
 //            nature « retour » (bon de retour, BR) = la marchandise revient en stock ET l'argent sort.
 const NATURES_AVOIR = ['avoir', 'retour'];
@@ -47,6 +51,8 @@ const ligneSchema = new mongoose.Schema({
   coutUnitaire: { type: Number, default: null },   // coût figé à la sortie (marge)
   mouvementStock: { type: mongoose.Schema.Types.ObjectId, ref: 'MouvementStock', default: null },
   origineDocument: { type: mongoose.Schema.Types.ObjectId, ref: 'DocumentVente', default: null },
+  // ✅ Transformation partielle : _id de la ligne du document d'origine (devis / BC / BL)
+  ligneOrigine: { type: mongoose.Schema.Types.ObjectId, default: null },
 }, { _id: true });
 
 const documentVenteSchema = new mongoose.Schema({
@@ -91,6 +97,25 @@ const documentVenteSchema = new mongoose.Schema({
   nature: { type: String, enum: [...NATURES_AVOIR, null], default: null }, // AVOIR seulement
   reglementRemboursement: { type: mongoose.Schema.Types.ObjectId, ref: 'Reglement', default: null },
   reparations: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Reparation', index: true }],
+  // ✅ §2.5 Facture de tickets : tickets repris (liens permanents), lot, période des ventes
+  tickets: [{ type: mongoose.Schema.Types.ObjectId, ref: 'DocumentVente', index: true }],
+  lotFacturation: { type: mongoose.Schema.Types.ObjectId, ref: 'LotFacturation', default: null },
+  modeFacturation: { type: String, enum: ['individuel', 'client', 'journee', 'selection', null], default: null },
+  periodeVente: { du: { type: Date, default: null }, au: { type: Date, default: null } },
+  // ✅ §2.5 Ticket : état de facturation (null = non facturé ; « annulé / retourné » se lit sur montantAvoirs)
+  facturation: {
+    statut: { type: String, enum: ['individuel', 'regroupe', null], default: null },
+    facture: { type: mongoose.Schema.Types.ObjectId, ref: 'DocumentVente', default: null },
+    le: { type: Date, default: null },
+  },
+  // ✅ Transformations partielles (BC livré en plusieurs BL, BL facturé en plusieurs fois…)
+  //   suiviLignes : document dérivé dont chaque ligne pointe sa ligne d'origine (ligneOrigine).
+  //   Les anciens documents dérivés (sans suivi) reprennent TOUT leur document d'origine.
+  suiviLignes: { type: Boolean, default: false },
+  transformePartiel: { type: Boolean, default: false }, // origine : une partie seulement est reprise
+  soldeLe: { type: Date, default: null },               // origine : reste abandonné (« Solder »)
+  motifSolde: { type: String, trim: true, default: '' },
+  verrouTransformation: { type: Number, default: 0 },   // écrit à chaque validation d'un dérivé (conflit = rejeu)
 
   // Paiement (factures) : agrégats maintenus par les règlements / avoirs
   montantRegleDirect: { type: Number, default: 0 }, // règlements non reportés sur les réparations
@@ -118,6 +143,7 @@ documentVenteSchema.index(
   { unique: true, partialFilterExpression: { numero: { $type: 'string' } } }
 );
 documentVenteSchema.index({ client: 1, type: 1, statut: 1 });
+documentVenteSchema.index({ type: 1, 'facturation.statut': 1, date: 1 }); // ✅ §2.5 tickets à facturer
 
 /** Calcule les montants des lignes et les totaux (au millime). */
 /** Net d'une ligne après SA remise (millimes, base du document). */

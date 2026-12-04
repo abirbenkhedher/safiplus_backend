@@ -6,6 +6,7 @@ const { requirePermission } = require('../middleware/permissions');
 
 router.get('/', requireAuth, typeArticlesController.getAll);
 router.post('/', requireAuth, requirePermission('stock'), typeArticlesController.create);
+router.put('/:id', requireAuth, requirePermission('stock'), typeArticlesController.update);
 router.delete('/:id', requireAuth, requirePermission('stock'), typeArticlesController.delete);
 
 module.exports = router;

@@ -201,6 +201,89 @@ const retour = async ({
   });
 };
 
+/**
+ * ✅ Correction de coût d'une entrée déjà faite (bon de réception) quand la facture
+ * d'achat arrive à un autre prix : CMP corrigé sur les unités encore en stock,
+ * lot de l'entrée revalorisé, dernier coût d'achat mis à jour. Aucun mouvement physique.
+ */
+const ajusterCout = async ({
+  stockId, quantite, ancienCout, nouveauCout, params, session = null, lotSource = '', majDernierCout = true,
+}) => {
+  const ancienM = money.toM(ancienCout);
+  const nouveauM = money.toM(nouveauCout);
+  if (ancienM === nouveauM) return;
+  let ok = false;
+  for (let i = 0; i < MAX_RETRY && !ok; i++) {
+    const s = await loadStock(stockId, session);
+    const Q = isDesactive(params) ? (s.cmpQuantiteBase || 0) : s.quantite;
+    const $set = {};
+    if (majDernierCout) $set.dernierCoutAchat = money.round3(nouveauCout);
+    if (s.cmp !== null && s.cmp !== undefined && Q > 0) {
+      const enStock = Math.min(Q, Number(quantite));
+      const valM = Q * money.toM(s.cmp) + enStock * (nouveauM - ancienM);
+      $set.cmp = money.fromM(Math.max(0, Math.round(valM / Q)));
+    }
+    const r = await Stock.updateOne(
+      { _id: s._id, updatedAt: s.updatedAt, quantite: s.quantite, cmp: s.cmp ?? null }, { $set }, so(session)
+    );
+    ok = r.matchedCount === 1;
+  }
+  if (!ok) throw new AppError('Conflit de mise à jour du stock. Réessayez.', 409);
+  if (lotSource) {
+    await LotStock.updateMany({ stock: stockId, source: lotSource, isAnnule: false }, { $set: { coutUnitaire: money.round3(nouveauCout) } }, so(session));
+  }
+};
+
+/**
+ * ✅ Retour au fournisseur d'une partie d'un achat : sortie au coût d'achat (CMP retiré
+ * à ce coût), lots de l'achat diminués de la quantité rendue.
+ * @returns {{ mouvementId }}
+ */
+const retourFournisseur = async ({
+  stockId, quantite, coutUnitaire, params, physique, session = null, userId,
+  motif = '', sourceType = null, sourceId = null, lotSource = '',
+}) => {
+  const q = Number(quantite);
+  let s; let ok = false;
+  for (let i = 0; i < MAX_RETRY && !ok; i++) {
+    s = await loadStock(stockId, session);
+    if (physique && s.quantite < q) {
+      throw new AppError(`Stock insuffisant pour le retour (disponible : ${s.quantite})`, 400, 'STOCK_INSUFFISANT');
+    }
+    const Q = isDesactive(params) ? (s.cmpQuantiteBase || 0) : s.quantite;
+    const newCmp = s.cmp === null || s.cmp === undefined ? null : money.cmpRemove(Q, s.cmp, q, coutUnitaire);
+    const update = { $set: { cmp: newCmp }, $inc: { cmpQuantiteBase: -q } };
+    if (physique) update.$inc.quantite = -q;
+    const r = await Stock.updateOne(
+      { _id: s._id, updatedAt: s.updatedAt, quantite: s.quantite, cmp: s.cmp ?? null }, update, so(session)
+    );
+    ok = r.matchedCount === 1;
+  }
+  if (!ok) throw new AppError('Conflit de mise à jour du stock. Réessayez.', 409);
+  await floorBase(s._id, session);
+  // Lots de l'achat d'abord, puis FIFO sur les autres
+  let reste = q;
+  const lots = await LotStock.find({ stock: s._id, isAnnule: false, quantiteRestante: { $gt: 0 }, ...(lotSource ? { source: lotSource } : {}) })
+    .sort({ dateEntree: 1, _id: 1 }).session(session || null);
+  for (const lot of lots) {
+    if (reste <= 0) break;
+    const take = Math.min(reste, lot.quantiteRestante);
+    await LotStock.updateOne({ _id: lot._id }, { $inc: { quantiteRestante: -take } }, so(session));
+    reste -= take;
+  }
+  if (reste > 0) await consommerLots(s._id, reste, session);
+  let mouvementId = null;
+  if (physique) {
+    const mv = await createOne(MouvementStock, {
+      stock: s._id, boutique: s.boutique, type: 'RETOUR_FOURNISSEUR', quantite: -q,
+      quantiteAvant: s.quantite, quantiteApres: s.quantite - q,
+      coutUnitaire: money.round3(coutUnitaire), sourceType, sourceId, motif, createdBy: userId,
+    }, session);
+    mouvementId = mv._id;
+  }
+  return { mouvementId };
+};
+
 /** Annulation d'une entrée d'achat validée (contre-écriture). */
 const annulerEntree = async ({
   stockId, quantite, coutUnitaire, params, physique, session = null, userId,
@@ -241,4 +324,4 @@ const annulerEntree = async ({
   }
 };
 
-module.exports = { coutReference, entree, sortie, retour, annulerEntree, consommerLots };
+module.exports = { coutReference, entree, sortie, retour, annulerEntree, consommerLots, ajusterCout, retourFournisseur };

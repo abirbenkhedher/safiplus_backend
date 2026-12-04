@@ -215,6 +215,7 @@ function getFullPopulate(query) {
         { path: 'typeArticle', select: 'nom' },
         { path: 'marque', select: 'nom' },
         { path: 'modele', select: 'nom' },
+        { path: 'qualite', select: 'nom' },
       ],
     })
     .populate('piecesStock.consommePar', 'username firstName lastName')

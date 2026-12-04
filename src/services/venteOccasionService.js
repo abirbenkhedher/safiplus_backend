@@ -286,6 +286,14 @@ const echeancesDues = (v, now = new Date()) =>
 const list = async (query = {}) => {
   const filtre = { isDeleted: { $ne: true } };
   if (['reserve', 'vendu', 'annule'].includes(query.statut)) filtre.statut = query.statut;
+  // ✅ Période (date de création ; ventes transférées : date d'origine). du / au = AAAA-MM-JJ inclus
+  const jour = (s, fin) => {
+    const d = new Date(`${s}T${fin ? '23:59:59.999' : '00:00:00'}`);
+    return Number.isNaN(d.getTime()) ? null : d;
+  };
+  const du = query.du ? jour(query.du, false) : null;
+  const au = query.au ? jour(query.au, true) : null;
+  if (du || au) filtre.createdAt = { ...(du ? { $gte: du } : {}), ...(au ? { $lte: au } : {}) };
   const q = String(query.q || '').trim();
   if (q) {
     const re = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
@@ -363,7 +371,7 @@ const paiementsCaisse = async (boutique, from, to) => {
   for (const v of ventes) {
     for (const p of v.paiements || []) {
       const d = new Date(p.date);
-      if (d < from || d > to) continue;
+      if (d < from || d > to || p.horsCaisse) continue;
       const m = toM(p.montant);
       if ((p.mode || 'ESPECES') === 'ESPECES') {
         totalM += m;

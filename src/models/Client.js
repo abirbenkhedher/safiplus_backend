@@ -23,7 +23,9 @@ const clientSchema = new mongoose.Schema({
   nom: {
     type: String,
     required: [true, 'Le nom est obligatoire'],
-    trim: true
+    trim: true,
+    // ✅ Première lettre de chaque mot en majuscule (« ahmed ben ali » → « Ahmed Ben Ali »)
+    set: (v) => (typeof v === 'string' ? v.replace(/(^|[\s-])(\p{Ll})/gu, (_, sep, l) => sep + l.toLocaleUpperCase('fr')) : v),
   },
   phone: {
     type: String,
@@ -67,6 +69,12 @@ const clientSchema = new mongoose.Schema({
   },
   // ✅ Client technique des ventes comptoir sans client (un par organisation)
   comptoir: {
+    type: Boolean,
+    default: false,
+    index: true
+  },
+  // ✅ §2.5 Client technique « Client passager » des factures regroupant des tickets
+  passager: {
     type: Boolean,
     default: false,
     index: true

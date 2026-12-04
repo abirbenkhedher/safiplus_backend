@@ -42,7 +42,19 @@ const depenseSchema = new mongoose.Schema({
     montant: { type: Number, default: 0 },                  // calculé : HT + TVA + frais (payé)
     coutHT: { type: Number, default: 0 },                   // calculé : HT + frais (coût réel)
     coutUnitaireRevient: { type: Number, default: 0 },      // coutHT / Q
+    // ✅ Ligne reprise d'un bon de réception : stock DÉJÀ entré (au coût de réception) ;
+    //    la validation corrige seulement le coût si le prix de la facture diffère
+    receptionLigne: { type: mongoose.Schema.Types.ObjectId, default: null },
+    stockEntre: { type: Boolean, default: false },
+    coutEntre: { type: Number, default: null },
   }],
+  // ✅ Bons de réception repris par cette facture d'achat
+  receptions: [{ type: mongoose.Schema.Types.ObjectId, ref: 'ReceptionFournisseur' }],
+  // ✅ Dette fournisseur : false = payée à la validation (mode de paiement, comportement
+  //    historique) ; true = à crédit, payée plus tard par des règlements fournisseur
+  paiementDiffere: { type: Boolean, default: false },
+  montantRegle: { type: Number, default: 0 },  // règlements fournisseur affectés (à crédit)
+  montantAvoirs: { type: Number, default: 0 }, // avoirs / retours fournisseur
   // ✅ Remise sur toute la facture d'achat : % ou montant HT, répartie au prorata des lignes
   //    (avant TVA) → coût de revient et CMP justes
   remiseGlobaleType: { type: String, enum: ['pct', 'montant'], default: 'pct' },

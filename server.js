@@ -21,11 +21,14 @@ const historyRoutes = require('./src/routes/historyRoutes');
 const teamMessagesRouter = require('./src/routes/teamMessages');
 const marquesRoutes =  require('./src/routes/marquesRoutes');
 const modelesRoutes =  require('./src/routes/modelesRoutes');
+const qualitesRoutes = require('./src/routes/qualitesRoutes'); // ✅ qualités des pièces (par type d'article)
 const pannesRoutes =  require('./src/routes/pannesRoutes');
 const statistiquesRoutes = require('./src/routes/statistiquesRoutes');
 const zonesRoutes = require('./src/routes/zonesRoutes');
 const depensesRoutes = require('./src/routes/depensesRoutes');
 const commandeFournisseurRoutes = require('./src/routes/commandeFournisseurRoutes');
+const achatRoutes = require('./src/routes/achatRoutes');
+const catalogueRoutes = require('./src/routes/catalogueRoutes');
 const stockRoutes = require('./src/routes/stockRoutes');
 const typeArticleRoutes = require('./src/routes/typeArticlesRoutes');
 const organisationRoutes = require('./src/routes/organisationRoutes');
@@ -103,11 +106,14 @@ app.use('/api/history', historyRoutes);
 app.use('/api/team-messages', teamMessagesRouter);
 app.use('/api/marques', marquesRoutes);
 app.use('/api/modeles', modelesRoutes);
+app.use('/api/qualites', qualitesRoutes);
 app.use('/api/pannes', pannesRoutes);
 app.use("/api/statistiques", statistiquesRoutes);
 app.use('/api/zones', zonesRoutes);
 app.use('/api/depenses', depensesRoutes);
 app.use('/api/commandes-fournisseurs', commandeFournisseurRoutes); // ✅ bons de commande fournisseur
+app.use('/api/achats', achatRoutes); // ✅ réceptions, dette et règlements fournisseur, retours
+app.use('/api/catalogue', catalogueRoutes); // ✅ §2.3 catalogue d'articles (arbre facultatif)
 app.use('/api/stock', stockRoutes);
 app.use('/api/typearticles',typeArticleRoutes);
 app.use('/api/organisations', organisationRoutes);
