@@ -1201,7 +1201,97 @@ const exportStatuts = async (statuts, filters = {}) => {
   return workbook;
 };
 
+// ============================================
+// ✅ EXPORT VENTES OCCASION (sélection ou liste filtrée)
+// ============================================
+const exportVentesOccasion = async (ventes, filtres = '') => {
+  const workbook = createWorkbook();
+  const worksheet = workbook.addWorksheet('Ventes occasion');
+  const STATUTS = { reserve: 'Réservé', vendu: 'Vendu', annule: 'Annulé' };
+  const COULEURS = { reserve: 'FFF59E0B', vendu: 'FF198754', annule: 'FF6C757D' };
+  const jour = (d) => (d ? new Date(d).toLocaleDateString('fr-FR') : '-');
+  const nomUser = (u) => (u ? [u.firstName, u.lastName].filter(Boolean).join(' ') || u.username || '-' : '-');
+  const toM = (v) => Math.round((Number(v) || 0) * 1000);
+
+  const headers = [
+    'N°', 'Ancien n°', 'Date', 'Client', 'Téléphone', 'Catégorie', 'Appareil', 'État', 'IMEI / série',
+    'Statut', 'Prix (DT)', 'Payé (DT)', 'Reste (DT)', 'Prochaine échéance', 'Remis le', 'Créée par', 'Note',
+  ];
+  const widths = [16, 14, 12, 24, 14, 20, 26, 16, 20, 11, 13, 13, 13, 18, 12, 18, 30];
+
+  addTitle(worksheet, '📱 VENTES OCCASION',
+    `Exporté le ${new Date().toLocaleString('fr-FR')} | Total: ${ventes.length} vente(s)`, headers.length);
+  addHeader(worksheet, headers);
+  setColumnWidths(worksheet, widths);
+
+  let tPrix = 0; let tPaye = 0; let tReste = 0;
+  ventes.forEach((v, index) => {
+    const annule = v.statut === 'annule';
+    const prochaine = annule ? null : (v.echeances || []).find((e) => toM(e.montantPaye) < toM(e.montant));
+    const reste = annule ? 0 : Number(v.reste) || 0;
+    const row = worksheet.addRow([
+      v.numero || '-',
+      v.origine?.numero || '-',
+      jour(v.createdAt),
+      v.client?.nom || '-',
+      v.client?.phone || '-',
+      v.categorie?.nom || '-',
+      [v.marque?.nom, v.modele?.nom].filter(Boolean).join(' ') || v.objet?.nom || '-',
+      v.etat || '-',
+      v.numeroSerie || '-',
+      STATUTS[v.statut] || v.statut || '-',
+      Number(v.prix) || 0,
+      Number(v.paye) || 0,
+      reste,
+      prochaine ? jour(prochaine.date) : (!annule && reste === 0 ? 'Soldé' : '-'),
+      jour(v.dateVente),
+      nomUser(v.createdBy),
+      v.note || '',
+    ]);
+    styleDataRow(row, index % 2 === 1);
+    const st = row.getCell(10);
+    st.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COULEURS[v.statut] || 'FF6C757D' } };
+    st.font = { color: { argb: 'FFFFFFFF' }, bold: true };
+    st.alignment = { vertical: 'middle', horizontal: 'center' };
+    [11, 12, 13].forEach((c) => {
+      const cell = row.getCell(c);
+      cell.numFmt = '#,##0.000" DT"';
+      cell.alignment = { vertical: 'middle', horizontal: 'right' };
+    });
+    if (!annule) { tPrix += toM(v.prix); tPaye += toM(v.paye); tReste += toM(reste); }
+  });
+
+  if (ventes.length > 0) {
+    const totalRowData = new Array(headers.length).fill('');
+    totalRowData[3] = 'TOTAUX (hors annulées)';
+    totalRowData[10] = tPrix / 1000;
+    totalRowData[11] = tPaye / 1000;
+    totalRowData[12] = tReste / 1000;
+    const totalRow = worksheet.addRow(totalRowData);
+    totalRow.eachCell((cell) => {
+      cell.font = { bold: true };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE7F1FF' } };
+    });
+    [11, 12, 13].forEach((c) => {
+      const cell = totalRow.getCell(c);
+      cell.numFmt = '#,##0.000" DT"';
+      cell.alignment = { vertical: 'middle', horizontal: 'right' };
+    });
+  }
+
+  if (filtres) {
+    worksheet.addRow([]);
+    const filterRow = worksheet.addRow([`Filtres appliqués: ${filtres}`]);
+    worksheet.mergeCells(filterRow.number, 1, filterRow.number, headers.length);
+    filterRow.getCell(1).font = { italic: true, size: 9, color: { argb: 'FF6C757D' } };
+  }
+
+  worksheet.views = [{ state: 'frozen', ySplit: 4 }];
+  return workbook;
+};
+
 module.exports = {
+  exportVentesOccasion,
   exportReparations,
   exportClients,
   exportUsers,

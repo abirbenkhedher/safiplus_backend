@@ -41,6 +41,14 @@ exports.list = async (req, res) => {
   res.json({ success: true, data: await svc.list(req.query) });
 };
 
+// POST /export { ids, filtres } → fichier Excel (sélection, ou toute la liste filtrée)
+exports.exporter = async (req, res) => {
+  const excel = require('../services/excelService');
+  const ventes = await svc.pourExport(req.body?.ids);
+  const workbook = await excel.exportVentesOccasion(ventes, String(req.body?.filtres || '').slice(0, 500));
+  await excel.sendWorkbook(res, workbook, `ventes_occasion_${new Date().toISOString().slice(0, 10)}.xlsx`);
+};
+
 exports.getOne = async (req, res) => {
   res.json({ success: true, data: await svc.getOne(req.params.id) });
 };

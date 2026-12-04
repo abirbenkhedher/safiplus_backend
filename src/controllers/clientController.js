@@ -1,6 +1,8 @@
+const mongoose = require('mongoose');
 const ExcelJS = require('exceljs');
 const Client = require('../models/Client');
-const { avecStats } = require('../services/clientStatsService');
+const { avecStats, occasionParClient } = require('../services/clientStatsService');
+const VenteOccasion = require('../models/VenteOccasion');
 const Reparation = require('../models/Reparation');
 const DocumentVente = require('../models/DocumentVente');
 const { infosPaiementMany } = require('../services/venteService');
@@ -406,6 +408,23 @@ exports.getAll = async (req, res) => {
 
       let filtered = statsMap.filter((s) => s._id);
 
+      // ✅ Ventes occasion : payé / reste ajoutés à ceux des réparations (filtre « Paiement »)
+      if (paymentStatus !== 'all') {
+        const occ = await occasionParClient();
+        const parId = new Map(filtered.map((s) => [String(s._id), s]));
+        occ.forEach((o, id) => {
+          const s = parId.get(id);
+          if (s) {
+            s.totalPaye = (s.totalPaye || 0) + o.occasionPaye;
+            s.totalRestant = (s.totalRestant || 0) + o.occasionRestant;
+          } else {
+            const n = { _id: new mongoose.Types.ObjectId(id), totalReparations: 0, totalPaye: o.occasionPaye, totalRestant: o.occasionRestant };
+            filtered.push(n);
+            parId.set(id, n);
+          }
+        });
+      }
+
       if (paymentStatus !== 'all') {
         filtered = filtered.filter((s) => {
           const restant = s.totalRestant || 0;
@@ -570,16 +589,49 @@ exports.getOne = async (req, res) => {
       0
     );
 
+    // ✅ Ventes occasion du client (y compris les anciens dossiers transférés depuis les réparations)
+    const occ = await VenteOccasion.find({ client: client._id, isDeleted: { $ne: true } })
+      .populate('categorie', 'nom').populate('objet', 'nom').populate('marque', 'nom').populate('modele', 'nom')
+      .sort({ createdAt: -1 })
+      .limit(500);
+    const toM = (v) => Math.round((Number(v) || 0) * 1000);
+    const ventesOccasion = occ.map((v) => {
+      const prochaine = v.statut === 'annule' ? null
+        : (v.echeances || []).find((e) => toM(e.montantPaye) < toM(e.montant)) || null;
+      return {
+        _id: v._id,
+        numero: v.numero,
+        ancienNumero: v.origine?.numero || null,
+        date: v.createdAt,
+        dateVente: v.dateVente || null,
+        statut: v.statut,
+        appareil: [v.marque?.nom, v.modele?.nom].filter(Boolean).join(' ') || v.objet?.nom || '',
+        categorie: v.categorie?.nom || '',
+        etat: v.etat || '',
+        numeroSerie: v.numeroSerie || '',
+        prix: v.prix || 0,
+        paye: v.paye,
+        reste: v.reste,
+        prochaineEcheance: prochaine ? { date: prochaine.date, reste: (toM(prochaine.montant) - toM(prochaine.montantPaye)) / 1000 } : null,
+      };
+    });
+    const occasionPaye = ventesOccasion.reduce((t, v) => t + toM(v.paye), 0) / 1000;
+    const occasionRestant = ventesOccasion.reduce((t, v) => t + toM(v.reste), 0) / 1000;
+
     res.json({
       success: true,
       data: {
         client,
         reparations,
         ventes,
+        ventesOccasion,
         stats: {
           totalReparations: reparations.length,
           totalPaye,
           totalRestant,
+          totalOccasion: ventesOccasion.length,
+          occasionPaye,
+          occasionRestant,
         },
       },
     });

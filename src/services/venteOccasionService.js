@@ -309,6 +309,13 @@ const list = async (query = {}) => {
   return data;
 };
 
+/** ✅ Export Excel : ventes demandées (lecture filtrée par le tenant : seulement les boutiques de l'utilisateur). */
+const pourExport = async (ids) => {
+  const liste = (Array.isArray(ids) ? ids : []).filter((id) => mongoose.isValidObjectId(id)).slice(0, 5000);
+  if (!liste.length) throw new AppError('Aucune vente à exporter', 400, 'EXPORT_VIDE');
+  return VenteOccasion.find({ _id: { $in: liste }, isDeleted: { $ne: true } }).populate(POPULATE).sort({ createdAt: -1 });
+};
+
 /** Échéances arrivées et non payées que cet utilisateur n'a pas encore vues. */
 const alertes = async (userId) => {
   const now = new Date();
@@ -390,6 +397,6 @@ const paiementsCaisse = async (boutique, from, to) => {
 
 module.exports = {
   OCCASION_RE, referentiel, ajouterEtat, create, update, encaisser, annuler, supprimer, list, alertes, marquerVu,
-  paiementsCaisse,
+  paiementsCaisse, pourExport,
   getOne: async (id) => { await charger(id); return avecDetails(id); },
 };

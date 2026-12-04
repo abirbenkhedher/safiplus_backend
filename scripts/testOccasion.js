@@ -256,6 +256,65 @@ async function main() {
       && g.totaux.occasion.encaisse === 1100 && g.totaux.total.ca === g.totaux.reparations.ca + g.totaux.commerce.ca + 1600, g?.totaux);
     r = await api('GET', `/statistiques/ventes-occasion?${per}`, rp());
     check('Stats : réparateur sans permission « statistiques » refusé', r.status === 403, r.body);
+
+    // ---------- Export Excel (sélection / liste) ----------
+    const ExcelJS = require('exceljs');
+    const liste = (await api('GET', '/ventes-occasion', o())).body.data || [];
+    // Vente d'une AUTRE société (écrite directement) : ne doit jamais sortir dans l'export
+    const etrangere = new mongoose.Types.ObjectId();
+    await mongoose.connection.collection('venteoccasions').insertOne({
+      _id: etrangere, organisation: new mongoose.Types.ObjectId(), boutique: new mongoose.Types.ObjectId(),
+      numero: 'VO-ETRANGERE', prix: 999, statut: 'vendu', paiements: [], echeances: [], isDeleted: false, createdAt: new Date(),
+    });
+    const exporter = async (ids) => {
+      const res = await fetch(`${BASE}/ventes-occasion/export`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tOcc}`, 'X-Boutique-Id': A },
+        body: JSON.stringify({ ids, filtres: 'Statut : Vendu' }),
+      });
+      if (!res.ok || !(res.headers.get('content-type') || '').includes('spreadsheet')) return { status: res.status };
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(Buffer.from(await res.arrayBuffer()));
+      const ws = wb.getWorksheet('Ventes occasion');
+      const numeros = [];
+      ws.eachRow((row) => { const v = String(row.getCell(1).value || ''); if (/^VO-/.test(v)) numeros.push(v); });
+      return { status: res.status, numeros };
+    };
+    let ex = await exporter([liste[0]._id, liste[1]._id]);
+    check('Export : sélection de 2 ventes → fichier Excel avec 2 lignes', ex.status === 200 && ex.numeros?.length === 2
+      && ex.numeros.includes(liste[0].numero) && ex.numeros.includes(liste[1].numero), ex);
+    ex = await exporter([...liste.map((v) => v._id), String(etrangere)]);
+    check('Export : toute la liste, vente d\'une autre société exclue', ex.status === 200 && ex.numeros?.length === liste.length
+      && !ex.numeros.includes('VO-ETRANGERE'), ex);
+    ex = await exporter([]);
+    check('Export : rien à exporter → 400', ex.status === 400, ex);
+    r = await api('POST', '/ventes-occasion/export', { token: tVend, boutique: A, body: { ids: [liste[0]._id] } });
+    check('Export : vendeur sans permission occasion refusé', r.status === 403, r.status);
+
+    // ---------- Fiche client : historique des ventes occasion + dette ----------
+    const cliId = String(liste[0].client?._id || liste[0].client);
+    const siennes = liste.filter((v) => String(v.client?._id || v.client) === cliId);
+    const m3 = (x) => Math.round(x * 1000);
+    const resteAttendu = siennes.reduce((t, v) => t + m3(v.reste || 0), 0) / 1000;
+    const payeAttendu = siennes.reduce((t, v) => t + m3(v.paye || 0), 0) / 1000;
+    r = await api('GET', `/clients/${cliId}`, o());
+    const fc = r.body.data || r.body;
+    check('Fiche client : ventes occasion listées (n°, appareil, reste)', r.status === 200 && fc.ventesOccasion?.length === siennes.length
+      && fc.ventesOccasion.every((v) => v.numero && v.appareil !== undefined && typeof v.reste === 'number'), fc.ventesOccasion?.length);
+    check('Fiche client : dette et payé occasion', m3(fc.stats?.occasionRestant) === m3(resteAttendu) && m3(fc.stats?.occasionPaye) === m3(payeAttendu)
+      && fc.stats?.totalOccasion === siennes.length, { stats: fc.stats, resteAttendu, payeAttendu });
+    // Anciens dossiers transférés (masqués) : la vente reprise apparaît, pas le dossier
+    await mongoose.connection.collection('venteoccasions').updateOne({ _id: new mongoose.Types.ObjectId(String(siennes[0]._id)) }, { $set: { 'origine.numero': 'R-ANCIEN-1' } });
+    r = await api('GET', `/clients/${cliId}`, o());
+    check('Fiche client : ancien n° de dossier affiché', (r.body.data || r.body).ventesOccasion?.some((v) => v.ancienNumero === 'R-ANCIEN-1'), null);
+    r = await api('GET', `/clients?search=${encodeURIComponent(S.cli.nom)}`, o());
+    const lc = (r.body.data || []).find((c) => String(c._id) === cliId);
+    check('Liste clients : reste occasion compté dans le restant', lc && m3(lc.occasionRestant) === m3(resteAttendu)
+      && m3(lc.totalRestant) >= m3(resteAttendu), lc && { totalRestant: lc.totalRestant, occasionRestant: lc.occasionRestant });
+    if (resteAttendu > 0) {
+      r = await api('GET', '/clients?paymentStatus=partial', o());
+      check('Liste clients : filtre « partiellement payé » trouve le client occasion', (r.body.data || []).some((c) => String(c._id) === cliId), r.body.data?.length);
+    }
   } finally {
     server.kill();
     await mongoose.disconnect();

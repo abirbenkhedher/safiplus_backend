@@ -16,6 +16,7 @@ router.post('/etats', c.ajouterEtat);
 router.get('/alertes', c.alertes);
 router.post('/alertes/vu', c.marquerVu);
 router.get('/', c.list);
+router.post('/export', c.exporter);
 router.get('/:id', c.getOne);
 router.post('/', idempotent, c.create);
 router.put('/:id', c.update);
