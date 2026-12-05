@@ -197,7 +197,13 @@ exports.getOverview = async (from, to) => {
   ]);
 
   // --- Vente occasion (module à part : hors CA des réparations) ---
-  const occasion = await require("./statsOccasionService").resume(from, to);
+  const statsOcc = require("./statsOccasionService");
+  const [occasion, occBenef] = await Promise.all([statsOcc.resume(from, to), statsOcc.beneficeResume(from, to)]);
+  // ✅ Bénéfice occasion (appareils remis au client dans la période, prix d'achat connu)
+  occasion.benefice = occBenef.benefice;
+  occasion.marge = occBenef.marge;
+  occasion.nb_remis_avec_cout = occBenef.nb;
+  occasion.nb_sans_cout = occBenef.nb_sans_cout;
 
   return {
     ...current,
@@ -1195,9 +1201,20 @@ const totauxBenefice = ({ reps, depenses }) => {
   return t;
 };
 
+/** ✅ Primes sur bénéfice des familles de réparation : déduites du bénéfice net. */
+const deduirePrimesFamilles = (t, p) => {
+  const primesSvc = require("./primesBeneficeService");
+  t.primes = primesSvc.fromM(primesSvc.sommeFamillesM(p));
+  t.beneficeNet -= t.primes;
+  return t;
+};
+
 exports.getBenefice = async (from, to) => {
+  const primesSvc = require("./primesBeneficeService");
   const base = await baseBenefice(from, to);
   const t = totauxBenefice(base);
+  const pCur = await primesSvc.primesParSource(from, to);
+  deduirePrimesFamilles(t, pCur);
   const { reps, depenses, nomsFamilles } = base;
   const nomFamille = (cle) => (cle && cle !== SANS_FAMILLE ? nomsFamilles.get(cle) || "Famille supprimée" : cle === SANS_FAMILLE ? "Non classé" : "Générale (toutes familles)");
 
@@ -1209,6 +1226,11 @@ exports.getBenefice = async (from, to) => {
     baseBenefice(from, to, "cloture").then(totauxBenefice),
     baseBenefice(prevDates.from, prevDates.to, "cloture").then(totauxBenefice),
   ]);
+  const pPrev = await primesSvc.primesParSource(prevDates.from, prevDates.to);
+  deduirePrimesFamilles(prev, pPrev);
+  deduirePrimesFamilles(tc, pCur);
+  deduirePrimesFamilles(prevC, pPrev);
+  const primesTotal = primesSvc.fromM(pCur.totalM);
   const variations = {
     ca_total: calcVariation(t.ca, prev.ca),
     depenses_total: calcVariation(t.coutsDirects + t.depDiverse, prev.coutsDirects + prev.depDiverse),
@@ -1305,7 +1327,17 @@ exports.getBenefice = async (from, to) => {
   ]);
 
   const m2 = (n) => Math.round((n || 0) * 100) / 100;
+  // ✅ Vente occasion : bénéfice à part (même règle que l'onglet Vente occasion), ajouté au total
+  const occ = await require("./statsOccasionService").beneficeResume(from, to);
   return {
+    occasion: occ,
+    benefice_total_avec_occasion: m2(t.beneficeNet + occ.benefice - primesTotal),
+    // ✅ Primes sur bénéfice déduites (familles de réparation / vente occasion / total)
+    primes_familles: m2(t.primes),
+    primes_occasion: m2(occ.primes),
+    primes_total: m2(primesTotal),
+    primes: m2(t.primes + (occ.primes || 0) + primesTotal),
+    ca_total_avec_occasion: m2(t.ca + occ.ca),
     // ---- KPI principaux ----
     ca_total: m2(t.ca), // HT
     ca_ttc: m2(t.caTTC),
@@ -1387,9 +1419,12 @@ exports.getBeneficeFamilles = async (from, to) => {
     ca_cloture: x?.ca || 0,
     benefice_cloture: x?.benefice || 0,
     taux_benefice_cloture: x?.taux_benefice || 0,
+    // détail clôturé (aperçu des primes sur bénéfice clôturé)
+    marge_cloture: x?.marge_directe || 0,
+    depenses_cloture: x?.depenses_total || 0,
   });
   const cParCle = new Map(C.familles.map((f) => [f.cle, f]));
-  const familles = R.familles.map((f) => {
+  let familles = R.familles.map((f) => {
     const c = cParCle.get(f.cle);
     const cats = new Map((c?.categories || []).map((x) => [x.categorie, x]));
     return {
@@ -1398,7 +1433,82 @@ exports.getBeneficeFamilles = async (from, to) => {
       categories: f.categories.map((cat) => ({ ...cat, ...resume(cats.get(cat.categorie)) })),
     };
   });
-  return { periode: { from, to }, ...R, totaux: { ...R.totaux, ...resume(C.totaux) }, familles };
+
+  // ✅ Primes sur bénéfice (Rémunération) : déduites de LEUR famille (catégories au prorata du CA),
+  //    occasion → famille occasion (statsOccasionService), total / prime ordinaire → total général.
+  const primesSvc = require("./primesBeneficeService");
+  const pr = await primesSvc.primesParSource(from, to);
+  const ajusterPrimes = (row, primes) => {
+    const ben = r3(row.benefice - primes);
+    const benC = r3((row.benefice_cloture || 0) - primes);
+    return {
+      ...row, primes: r3(primes), benefice: ben, taux_benefice: pct(ben, row.ca),
+      benefice_moyen: row.nb_reparations > 0 ? r3(ben / row.nb_reparations) : 0,
+      benefice_cloture: benC, taux_benefice_cloture: pct(benC, row.ca_cloture),
+    };
+  };
+  const manquantes = [...pr.familles.keys()].filter((cle) => !familles.some((f) => f.cle === cle));
+  if (manquantes.length) {
+    const FamilleModel = require("../models/Famille");
+    const noms = new Map((await FamilleModel.find({ _id: { $in: manquantes } }).select("nom").lean()).map((x) => [String(x._id), x.nom]));
+    const zero = Object.fromEntries(Object.entries({ ...R.totaux, ...resume(null) }).map(([k, v]) => [k, typeof v === "number" ? 0 : v]));
+    for (const cle of manquantes) familles.push({ cle, famille: noms.get(cle) || "Famille supprimée", ...zero, part_ca: 0, categories: [] });
+  }
+  familles = familles.map((f) => {
+    const p = primesSvc.fromM(pr.familles.get(f.cle) || 0);
+    const part = (c) => (f.ca > 0 ? c.ca / f.ca : f.nb_reparations > 0 ? c.nb_reparations / f.nb_reparations : 0);
+    return {
+      ...ajusterPrimes(f, p),
+      categories: f.categories.map((c) => ajusterPrimes(c, r3(p * part(c)))).sort((a, b) => b.benefice - a.benefice),
+    };
+  }).sort((a, b) => b.benefice - a.benefice);
+  const primesFamilles = primesSvc.fromM(primesSvc.sommeFamillesM(pr));
+  const primesTotal = primesSvc.fromM(pr.totalM);
+  // ✅ Vente occasion : famille à part (ses catégories), mêmes colonnes ; ses propres dépenses
+  //    seulement (les dépenses générales de l'atelier restent réparties sur les réparations).
+  //    Une vente compte quand l'appareil est remis au client : réception = clôture.
+  const occ = await require("./statsOccasionService").beneficeParCategorie(from, to);
+  const ligneOcc = (x) => ({
+    nb_reparations: x.nb, ca: x.ca, encaisse: x.encaisse, reste: x.reste, part_ca: null,
+    cout_pieces: r3(x.cout_appareils + x.frais_apres_vente), commissions: 0,
+    marge_directe: x.marge, taux_marge_directe: x.taux_marge,
+    depenses_directes: x.depenses, depenses_generales: 0, primes: x.primes || 0,
+    depenses_reparation: 0, depenses_diverse: 0, achats_hors_stock: 0, depenses_total: x.depenses,
+    benefice: x.benefice, taux_benefice: x.taux_benefice,
+    panier_moyen: x.nb > 0 ? r3(x.ca / x.nb) : 0, benefice_moyen: x.nb > 0 ? r3(x.benefice / x.nb) : 0,
+    pieces_sans_cout: 0, nb_sans_cout: x.nb_sans_cout, ca_sans_cout: x.ca_sans_cout,
+    nb_cloturees: x.nb, ca_cloture: x.ca, benefice_cloture: x.benefice, taux_benefice_cloture: x.taux_benefice,
+    marge_cloture: x.marge, depenses_cloture: x.depenses,
+  });
+  const avecOccasion = occ.totaux.nb > 0 || occ.totaux.nb_sans_cout > 0 || occ.totaux.depenses !== 0 || occ.totaux.primes !== 0;
+  const familleOccasion = avecOccasion ? {
+    cle: "VENTE_OCCASION", famille: "VENTE OCCASION", occasion: true,
+    ...ligneOcc(occ.totaux),
+    categories: occ.categories.map((c) => ({ categorie: c.categorie, ...ligneOcc(c) })).sort((a, b) => b.benefice - a.benefice),
+  } : null;
+  const totaux = ajusterPrimes({ ...R.totaux, ...resume(C.totaux) }, primesFamilles);
+  const somme = (k) => r3((totaux[k] || 0) + (familleOccasion?.[k] || 0));
+  const beneficeGeneral = r3(somme("benefice") - primesTotal);
+  const beneficeGeneralCloture = r3(somme("benefice_cloture") - primesTotal);
+  const totauxAvecOccasion = familleOccasion || primesTotal ? {
+    nb_reparations: totaux.nb_reparations + (familleOccasion?.nb_reparations || 0),
+    ca: somme("ca"), encaisse: somme("encaisse"), reste: somme("reste"), part_ca: null,
+    cout_pieces: somme("cout_pieces"), commissions: somme("commissions"), marge_directe: somme("marge_directe"),
+    taux_marge_directe: pct(somme("marge_directe"), somme("ca")),
+    depenses_directes: somme("depenses_directes"), depenses_generales: somme("depenses_generales"),
+    depenses_total: somme("depenses_total"),
+    primes: r3(somme("primes") + primesTotal), primes_total: primesTotal,
+    benefice: beneficeGeneral, taux_benefice: pct(beneficeGeneral, somme("ca")),
+    nb_cloturees: totaux.nb_cloturees + (familleOccasion?.nb_cloturees || 0), ca_cloture: somme("ca_cloture"),
+    benefice_cloture: beneficeGeneralCloture, taux_benefice_cloture: pct(beneficeGeneralCloture, somme("ca_cloture")),
+    marge_cloture: somme("marge_cloture"), depenses_cloture: somme("depenses_cloture"),
+  } : null;
+  return {
+    periode: { from, to }, ...R, totaux, familles,
+    famille_occasion: familleOccasion,
+    totaux_avec_occasion: totauxAvecOccasion,
+    primes: { familles: primesFamilles, occasion: familleOccasion?.primes || 0, total: primesTotal, nb: pr.nb },
+  };
 };
 
 /** Bénéfice par famille / catégorie d'une base (enPlus : familles à afficher même sans réparation). */

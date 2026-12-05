@@ -410,3 +410,46 @@ exports.rouvrir = async (req, res) => {
   await logAction({ entityType: 'Cloture', entityId: c._id, action: 'REOPEN', userId: req.user._id, comment: req.body.motif, req });
   res.json({ success: true, message: 'Période rouverte', data: c });
 };
+
+// ------------------------------------------------------------
+// ✅ Primes sur bénéfice (famille, vente occasion ou total), à n'importe quelle date
+// ------------------------------------------------------------
+exports.apercuPrimeBenefice = async (req, res) => {
+  const primes = require('../services/primesBeneficeService');
+  const data = await primes.apercu(req.query);
+  res.json({ success: true, data });
+};
+
+exports.createPrimesBenefice = async (req, res) => {
+  const primes = require('../services/primesBeneficeService');
+  const { cible, famille, du, au, mode, taux, montant } = req.body;
+  const ids = [...new Set((req.body.beneficiaires || []).map(String))];
+  if (!ids.length) throw new AppError('Choisissez au moins un bénéficiaire');
+  for (const id of ids) await assertReparateur(req, id);
+  if (!isJour(du) || !isJour(au)) throw new AppError('Période invalide');
+  const ap = await primes.apercu({ cible, famille, du, au });
+  // Bénéfice nul ou négatif : pas de prime sur bénéfice
+  if (!(ap.benefice > 0)) throw new AppError(`Pas de bénéfice sur cette période (${ap.benefice} DT) : prime impossible`, 409);
+  const montants = primes.repartir({ mode, taux, montant, benefice: ap.benefice, nb: ids.length });
+
+  const now = new Date();
+  const boutique = requireBoutiqueId();
+  await assertPeriodeOuverte(boutique, now);
+  const libelle = primes.libelleDe({ mode, taux, nom: ap.source.nom, du, au, nb: ids.length });
+  const groupe = new mongoose.Types.ObjectId().toString();
+  const sourceBenefice = {
+    cible: ap.source.cible, famille: ap.source.famille, nom: ap.source.nom,
+    du: new Date(du), au: new Date(`${au}T23:59:59.999Z`), mode,
+    taux: mode === 'fixe' ? null : Number(taux), benefice: ap.benefice, groupe,
+  };
+  const docs = await EcritureRemuneration.insertMany(ids.map((reparateur, i) => ({
+    organisation: societe(), boutique, reparateur, type: 'prime', montant: primes.fromM(montants[i]), libelle,
+    date: now, periode: periodeKey(now), sourceBenefice, createdBy: req.user._id,
+  })));
+  const total = primes.fromM(montants.reduce((t, m) => t + m, 0));
+  await logAction({
+    entityType: 'EcritureRemuneration', entityId: docs[0]._id, action: 'ADJUST', userId: req.user._id,
+    newValue: { primeBenefice: sourceBenefice, beneficiaires: ids.length, total }, req,
+  });
+  res.status(201).json({ success: true, data: { ecritures: docs, total, benefice: ap.benefice, reste: money.round3(ap.benefice - total) } });
+};

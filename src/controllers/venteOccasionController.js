@@ -45,7 +45,9 @@ exports.list = async (req, res) => {
 exports.exporter = async (req, res) => {
   const excel = require('../services/excelService');
   const ventes = await svc.pourExport(req.body?.ids);
-  const workbook = await excel.exportVentesOccasion(ventes, String(req.body?.filtres || '').slice(0, 500));
+  const workbook = await excel.exportVentesOccasion(ventes, String(req.body?.filtres || '').slice(0, 500), {
+    avecCout: ['ADMIN', 'SUPER_ADMIN'].includes(req.user.role), // coûts et marges : administrateur
+  });
   await excel.sendWorkbook(res, workbook, `ventes_occasion_${new Date().toISOString().slice(0, 10)}.xlsx`);
 };
 
@@ -89,4 +91,72 @@ exports.alertes = async (req, res) => {
 
 exports.marquerVu = async (req, res) => {
   res.json({ success: true, data: await svc.marquerVu(req.user._id, req.body?.items) });
+};
+
+// ============================================================
+// ✅ Coût et bénéfice : prix d'achat (ventes hors stock), frais après la vente
+// ============================================================
+exports.prixAchat = async (req, res) => {
+  const v = await sansConflit(() => svc.definirPrixAchat(req.params.id, req.body));
+  await log(req, v, 'UPDATE', `Vente occasion ${v.numero} : prix d'achat ${v.cout?.prixAchat ?? 'effacé'}`);
+  res.json({ success: true, message: "Prix d'achat enregistré", data: v });
+};
+
+exports.ajouterFrais = async (req, res) => {
+  const v = await sansConflit(() => svc.ajouterFrais(req.params.id, req.body, req.user._id));
+  const f = v.frais[v.frais.length - 1];
+  await log(req, v, 'UPDATE', `Vente occasion ${v.numero} : frais « ${f?.libelle} » ${f?.montant} DT`);
+  res.status(201).json({ success: true, message: 'Frais ajouté', data: v });
+};
+
+exports.retirerFrais = async (req, res) => {
+  const v = await sansConflit(() => svc.retirerFrais(req.params.id, req.params.fraisId, req.user._id));
+  await log(req, v, 'UPDATE', `Vente occasion ${v.numero} : frais retiré`);
+  res.json({ success: true, message: 'Frais retiré', data: v });
+};
+
+// ============================================================
+// ✅ Appareils d'occasion en stock (achat → stock → vente au coût exact)
+// ============================================================
+const occ = require('../services/occasionStockService');
+const logApp = (req, a, action, comment) =>
+  logAction({ entityType: 'Stock', entityId: a._id, action, userId: req.user._id, req, comment });
+
+exports.appareils = async (req, res) => {
+  res.json({ success: true, data: await occ.liste({ tous: req.query.tous === '1' }) });
+};
+
+exports.appareil = async (req, res) => {
+  res.json({ success: true, data: await occ.getOne(req.params.id) });
+};
+
+exports.acheterAppareil = async (req, res) => {
+  const a = await occ.acheter(req.body, req.user._id);
+  await logApp(req, a, 'CREATE', `Achat appareil occasion ${a.designation} — ${a.prixAchat} DT`);
+  res.status(201).json({ success: true, message: `Appareil ${a.appareil} entré en stock`, data: a });
+};
+
+exports.modifierAppareil = async (req, res) => {
+  const a = await occ.modifier(req.params.id, req.body);
+  await logApp(req, a, 'UPDATE', `Appareil occasion ${a.designation} modifié`);
+  res.json({ success: true, message: 'Appareil modifié', data: a });
+};
+
+exports.ajouterFraisAppareil = async (req, res) => {
+  const a = await occ.ajouterFrais(req.params.id, req.body, req.user._id);
+  const f = a.frais[a.frais.length - 1];
+  await logApp(req, a, 'UPDATE', `Appareil occasion ${a.designation} : frais « ${f?.libelle} » ${f?.montant} DT (coût ${a.cout} DT)`);
+  res.status(201).json({ success: true, message: 'Frais ajouté au coût de l\'appareil', data: a });
+};
+
+exports.retirerFraisAppareil = async (req, res) => {
+  const a = await occ.retirerFrais(req.params.id, req.params.fraisId, req.user._id);
+  await logApp(req, a, 'UPDATE', `Appareil occasion ${a.designation} : frais retiré (coût ${a.cout} DT)`);
+  res.json({ success: true, message: 'Frais retiré', data: a });
+};
+
+exports.annulerAchatAppareil = async (req, res) => {
+  const a = await occ.annulerAchat(req.params.id, req.body, req.user._id);
+  await logApp(req, a, 'CANCEL', `Achat appareil occasion ${a.designation} annulé : ${req.body?.motif || ''}`);
+  res.json({ success: true, message: 'Achat annulé', data: a });
 };

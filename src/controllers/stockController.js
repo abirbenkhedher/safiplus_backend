@@ -163,6 +163,9 @@ exports.getAll = async (req, res) => {
 
     // ✅ usage=reparation | vente (inclut « les deux ») ; absent = tous
     const query = { ...Stock.filtreUsage(req.query.usage) };
+    // ✅ Appareils d'occasion vendus ou achat annulé (quantité 0) : plus dans la liste du stock
+    //    (ils restent visibles dans leur vente occasion)
+    query.$nor = [{ usage: 'occasion', quantite: { $lte: 0 } }];
 
     const categorieClause = buildInClause(categorie);
     if (categorieClause) query.categorie = categorieClause;
@@ -255,8 +258,8 @@ exports.getReferentiels = async (req, res) => {
     const [categories, objets, marques, modeles, typesArticle, familles, qualites] = await Promise.all([
       Categorie.find({}).select('nom famille').sort({ nom: 1 }),
       Objet.find({}).select('nom').sort({ nom: 1 }),
-      Marque.find({}).select('nom objet').sort({ nom: 1 }),
-      Modele.find({}).select('nom marque').sort({ nom: 1 }),
+      Marque.find({}).select('nom objet ordre').sort({ nom: 1 }),
+      Modele.find({}).select('nom marque ordre').sort({ nom: 1 }),
       TypeArticle.find({ isActive: true })
         .select('nom ordre')
         .sort({ ordre: 1, nom: 1 }),
@@ -426,7 +429,7 @@ exports.create = async (req, res) => {
       unite: unite || 'pièce',
       coutManuel: coutManuel !== undefined && coutManuel !== null && coutManuel !== '' ? Number(coutManuel) : null,
       commissionActive: commissionActive !== false,
-      usage: usage || 'reparation',
+      usage: usage === 'occasion' ? 'reparation' : (usage || 'reparation'), // occasion : achat par /stock/occasion (coût exact)
       tauxTVA,
       // Valorisation initiale (si un coût unitaire est fourni)
       cmp: coutUnitaire !== undefined && coutUnitaire !== null && coutUnitaire !== '' ? money.round3(coutUnitaire) : null,

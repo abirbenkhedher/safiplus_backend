@@ -97,6 +97,7 @@ const SYNONYMES = [
   [/^(ticket|tiquet|تيكي)/, 'tickets facturation caisse'],
   [/^(boutiq|magas|7anout|حانوت|succurs)/, 'boutiques autres'],
   [/^(colonn|cacher|masqu|affich|tableau|5ana|khana|خانة|عمود)/, 'colonnes tableau afficher'],
+  [/^(prim|bonus|cadeau|recompens|motiv|مكافأة|منحة)/, 'prime benefice remuneration'],
 ];
 const PAGE_MOTS = {
   '/comptoir': 'vendre comptoir', '/ventes': 'facture devis', '/reglements': 'encaisser doit', '/stock': 'produit stock',

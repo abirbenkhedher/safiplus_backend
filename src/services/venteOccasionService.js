@@ -5,7 +5,10 @@ const Famille = require('../models/Famille');
 const Categorie = require('../models/Categorie');
 const Panne = require('../models/Panne');
 const Client = require('../models/Client');
-const { requireBoutiqueId, assertPeriodeOuverte } = require('./atelierService');
+const Stock = require('../models/Stock');
+const { requireBoutiqueId, assertPeriodeOuverte, getParametres } = require('./atelierService');
+const { withTransaction, so } = require('./transaction');
+const occStock = require('./occasionStockService');
 const { toM, fromM, round3 } = require('../utils/money');
 const { AppError } = require('../utils/appError');
 
@@ -63,7 +66,14 @@ const referentiel = async () => {
       nom: c.nom,
       etats: etats.filter((p) => String(p.categorie) === String(c._id)).map((p) => p.nom),
     })),
+    // ✅ Stock détaillé : la vente prend obligatoirement un appareil du stock
+    modeStock: await modeStockActif(),
   };
+};
+
+/** Mode de stock de la boutique active (null hors boutique : vue toutes boutiques). */
+const modeStockActif = async () => {
+  try { return (await getParametres(requireBoutiqueId())).modeStock || null; } catch { return null; }
 };
 
 /** Nouvel état pour une catégorie occasion (ex. « Écran rayé ») ; déjà présent → réutilisé. */
@@ -167,8 +177,37 @@ const charger = async (id) => {
 const avecDetails = (id) => VenteOccasion.findById(id).populate(POPULATE);
 
 // ------------------------------------------------------------
+/** Prix d'achat saisi (ventes hors stock) : null = inconnu. */
+const lirePrixAchat = (v) => {
+  if (v === undefined || v === null || v === '') return null;
+  const p = round3(v);
+  if (!(p >= 0)) throw new AppError("Prix d'achat invalide");
+  return p;
+};
+
 const create = async (body, userId) => {
   const boutique = requireBoutiqueId();
+  // ✅ Appareil pris dans le stock occasion : ses informations remplissent la vente
+  let appareil = null;
+  if (body.stock) {
+    appareil = await Stock.findOne({ _id: oid(body.stock, 'Appareil'), usage: 'occasion' }).lean();
+    if (!appareil?.occasion) throw new AppError('Appareil occasion introuvable', 404);
+    body = {
+      ...body,
+      categorie: appareil.categorie, objet: appareil.objet, marque: appareil.marque, modele: appareil.modele,
+      numeroSerie: body.numeroSerie || appareil.occasion.numeroSerie,
+      etat: body.etat || appareil.occasion.etat,
+      accessoires: body.accessoires || appareil.occasion.accessoires,
+    };
+  }
+  // ✅ Stock détaillé : l'appareil vendu sort obligatoirement du stock (coût exact).
+  //    Il s'achète d'abord dans « Pièces & stock » → Nouveau → Appareil d'occasion.
+  if (!appareil) {
+    const params = await getParametres(boutique);
+    if (params.modeStock === 'detaille') {
+      throw new AppError("Stock détaillé : choisissez l'appareil dans le stock. S'il n'y est pas, achetez-le d'abord dans « Pièces & stock » (Nouveau → Appareil d'occasion).", 409, 'APPAREIL_STOCK_REQUIS');
+    }
+  }
   const data = champsAppareil(body);
   if (!data.etat) throw new AppError("L'état de l'appareil est obligatoire");
   await verifierCategorie(data.categorie);
@@ -192,8 +231,62 @@ const create = async (body, userId) => {
   const year = new Date().getFullYear();
   const seq = await Counter.next(`occasion:${boutique}:${year}`);
   vente.numero = `VO-${year}-${String(seq).padStart(4, '0')}`;
+  if (appareil) {
+    // Sortie du stock au coût exact (prix d'achat + frais), dans la même transaction que la vente
+    await withTransaction(async (session) => {
+      const r = await occStock.sortirPourVente({ stockId: appareil._id, venteId: vente._id, userId, session });
+      vente.stock = appareil._id;
+      vente.cout = r.cout;
+      await vente.save(so(session));
+    });
+  } else {
+    const prixAchat = lirePrixAchat(body.prixAchat);
+    if (prixAchat !== null) vente.cout = { prixAchat, fraisAppareil: 0, total: prixAchat, source: 'MANUEL' };
+    await vente.save();
+  }
+  return avecDetails(vente._id);
+};
+
+/** ✅ Prix d'achat d'une vente hors stock (ancienne vente, stock désactivé) : saisi ou effacé. */
+const definirPrixAchat = async (id, body) => {
+  const vente = await charger(id);
+  if (vente.cout?.source === 'STOCK') throw new AppError("Appareil vendu depuis le stock : son coût est déjà exact", 409);
+  const prixAchat = lirePrixAchat(body.prixAchat);
+  vente.cout = prixAchat === null
+    ? { prixAchat: null, fraisAppareil: 0, total: null, source: null }
+    : { prixAchat, fraisAppareil: 0, total: prixAchat, source: 'MANUEL' };
   await vente.save();
   return avecDetails(vente._id);
+};
+
+/** ✅ Frais après la vente (pièce du stock ou frais payés) — déduits de la marge. */
+const ajouterFrais = async (id, body, userId) => {
+  await withTransaction(async (session) => {
+    const vente = await VenteOccasion.findOne({ _id: oid(id), isDeleted: { $ne: true } }).session(session || null);
+    if (!vente) throw new AppError('Vente occasion introuvable', 404);
+    if (vente.statut === 'annule') throw new AppError('Vente annulée', 409);
+    const params = await getParametres(vente.boutique, session);
+    const ligne = await occStock.enregistrerFrais({
+      body: { ...body, vente: vente._id }, params, session, userId, sourceId: vente._id, cible: vente.numero,
+    });
+    vente.frais.push(ligne);
+    await vente.save(so(session));
+  });
+  return avecDetails(id);
+};
+
+const retirerFrais = async (id, fraisId, userId) => {
+  await withTransaction(async (session) => {
+    const vente = await VenteOccasion.findOne({ _id: oid(id), isDeleted: { $ne: true } }).session(session || null);
+    if (!vente) throw new AppError('Vente occasion introuvable', 404);
+    const f = (vente.frais || []).find((x) => String(x._id) === String(fraisId));
+    if (!f) throw new AppError('Frais introuvable', 404);
+    const params = await getParametres(vente.boutique, session);
+    await occStock.annulerFrais({ f, params, session, userId, sourceId: vente._id });
+    vente.frais.pull(f._id);
+    await vente.save(so(session));
+  });
+  return avecDetails(id);
 };
 
 const update = async (id, body) => {
@@ -265,7 +358,11 @@ const annuler = async (id, body, userId) => {
   }
   vente.statut = 'annule';
   vente.annulation = { date: new Date(), par: userId, motif, rembourse };
-  await vente.save();
+  // ✅ Appareil sorti du stock : il y revient au même coût
+  await withTransaction(async (session) => {
+    await occStock.remettreEnStock({ vente, userId, session });
+    await vente.save(so(session));
+  });
   return avecDetails(vente._id);
 };
 
@@ -276,7 +373,10 @@ const supprimer = async (id) => {
     throw new AppError('Cette vente a des paiements : annulez-la au lieu de la supprimer', 409);
   }
   vente.isDeleted = true;
-  await vente.save();
+  await withTransaction(async (session) => {
+    if (vente.statut !== 'annule') await occStock.remettreEnStock({ vente, userId: vente.createdBy, session });
+    await vente.save(so(session));
+  });
   return vente;
 };
 
@@ -397,6 +497,6 @@ const paiementsCaisse = async (boutique, from, to) => {
 
 module.exports = {
   OCCASION_RE, referentiel, ajouterEtat, create, update, encaisser, annuler, supprimer, list, alertes, marquerVu,
-  paiementsCaisse, pourExport,
+  paiementsCaisse, pourExport, definirPrixAchat, ajouterFrais, retirerFrais,
   getOne: async (id) => { await charger(id); return avecDetails(id); },
 };

@@ -147,6 +147,17 @@ async function main() {
     col = await api('GET', '/auth/colonnes', { token: TS });
     check('Colonnes : « Tout afficher » efface le réglage', !col.body.data?.reparations && !!col.body.data?.['/stock_x_y'], col.body.data);
 
+    // ---------- ✅ Nouveautés lues (message de l'assistant) : gardées sur le compte ----------
+    let nv = await api('GET', '/auth/nouveautes', { token: TS });
+    check('Nouveautés : rien de lu au départ', nv.status === 200 && Array.isArray(nv.body.data?.vues) && nv.body.data.vues.length === 0, nv.body);
+    await api('POST', '/auth/nouveautes/vues', { token: TS, body: { ids: ['prime-benefice-cloture', 'prime-benefice-cloture', 'MAUVAIS id$'] } });
+    nv = await api('GET', '/auth/nouveautes', { token: TS });
+    const nvAutre = await api('GET', '/auth/nouveautes', { token: T });
+    check('Nouveautés : « Compris » gardé pour cet utilisateur seulement (sans doublon ni id invalide)',
+      JSON.stringify(nv.body.data?.vues) === '["prime-benefice-cloture"]' && nvAutre.body.data?.vues?.length === 0, { a: nv.body.data, b: nvAutre.body.data });
+    nv = await api('POST', '/auth/nouveautes/vues', { token: TS, body: { ids: [] } });
+    check('Nouveautés : liste vide refusée', nv.status === 400, nv.status);
+
     // ---------- Réparation : la pièce consommée garde sa qualité ----------
     const c = await api('POST', '/stock/consommer', o({ body: { reparationId: S.rep._id, stockId: a1.body.data._id, quantite: 1 } }));
     check('Consommation de la pièce OLED', c.status === 200 || c.status === 201, c.body);

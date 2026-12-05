@@ -31,6 +31,12 @@ type: {
     'RETOUR_VENTE',
     // ✅ Achats : retour d'articles au fournisseur
     'RETOUR_FOURNISSEUR',
+    // ✅ Vente occasion : achat / vente / retour d'un appareil, pièces utilisées dessus
+    'ACHAT_OCCASION',
+    'ANNULATION_ACHAT_OCCASION',
+    'VENTE_OCCASION',
+    'RETOUR_OCCASION',
+    'FRAIS_OCCASION',
   ],
   required: true,
   index: true,

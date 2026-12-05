@@ -19,6 +19,22 @@ const ecritureSchema = new mongoose.Schema({
   statut: { type: String, enum: ['validee', 'annulee'], default: 'validee' },
   annule: { type: mongoose.Schema.Types.ObjectId, ref: 'EcritureRemuneration', default: null },
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+  // ✅ Prime sur bénéfice : source dont le bénéfice est réduit dans les statistiques
+  //    (famille, vente occasion ou total ; prime sans source = déduite du total)
+  sourceBenefice: {
+    type: new mongoose.Schema({
+      cible: { type: String, enum: ['famille', 'occasion', 'total'], required: true },
+      famille: { type: mongoose.Schema.Types.ObjectId, ref: 'Famille', default: null },
+      nom: { type: String, default: '' },
+      du: { type: Date, required: true },
+      au: { type: Date, required: true },
+      mode: { type: String, enum: ['pct_chacun', 'pct_partage', 'fixe'], required: true },
+      taux: { type: Number, default: null },
+      benefice: { type: Number, default: 0 },
+      groupe: { type: String, default: '' },
+    }, { _id: false }),
+    default: null,
+  },
 }, { timestamps: true });
 
 // ✅ Par société ; boutique = boutique qui porte le coût (salaire : boutique de rattachement)

@@ -54,7 +54,7 @@ async function seed() {
     const org = await Organisation.create({ nom: 'Org Test' });
     const A = await Boutique.create({ organisation: org._id, nom: 'Atelier A', code: 'TSTA' });
     const mk = (u) => User.create({ password: 'secret123', firstName: u.username, lastName: 'T', ...u });
-    await mk({ username: 'owner_o', role: 'ADMIN', isOwner: true, organisation: org._id });
+    const owner = await mk({ username: 'owner_o', role: 'ADMIN', isOwner: true, organisation: org._id });
     await mk({ username: 'rep_o', role: 'REPARATEUR', organisation: org._id, boutiques: [A._id] });
     await mk({ username: 'vend_o', role: 'COMMERCIAL', organisation: org._id, boutiques: [A._id], permissions: ['ventes'] });
     await mk({ username: 'occ_o', role: 'COMMERCIAL', organisation: org._id, boutiques: [A._id], permissions: ['ventes_occasion'] });
@@ -63,7 +63,11 @@ async function seed() {
     const obj = await Objet.create({ organisation: org._id, nom: 'Téléphone' });
     const mar = await Marque.create({ organisation: org._id, nom: 'MarqueX', objet: obj._id });
     const cli = await Client.create({ organisation: org._id, boutique: A._id, nom: 'Client Occasion', phone: '20000009' });
-    return { A, catRep, obj, mar, cli };
+    // Pièce de réparation en stock (frais sur un appareil d'occasion) : coût 10, quantité 5
+    const TypeArticle = M('TypeArticle'); const Stock = M('Stock');
+    const tPiece = await TypeArticle.create({ organisation: org._id, nom: 'Écran' });
+    const piece = await Stock.create({ organisation: org._id, boutique: A._id, categorie: catRep._id, typeArticle: tPiece._id, designation: 'Écran test', quantite: 5, cmp: 10, usage: 'reparation', createdBy: owner._id });
+    return { A, catRep, obj, mar, cli, piece };
   });
 }
 
@@ -315,6 +319,192 @@ async function main() {
       r = await api('GET', '/clients?paymentStatus=partial', o());
       check('Liste clients : filtre « partiellement payé » trouve le client occasion', (r.body.data || []).some((c) => String(c._id) === cliId), r.body.data?.length);
     }
+
+    // ---------- Appareils d'occasion en stock : achat → frais → vente au coût exact ----------
+    const db = mongoose.connection;
+    const stockDe = (id) => db.collection('stocks').findOne({ _id: new mongoose.Types.ObjectId(String(id)) });
+    r = await api('POST', '/stock/occasion', o({ body: {
+      categorie: catGsm, objet: S.obj._id, marque: S.mar._id, numeroSerie: 'IMEI-STOCK-1', etat: 'Très bon état',
+      prixAchat: 300, modePaiement: 'ESPECES', prixVente: 500, vendeur: { nom: 'Vendeur X', telephone: '22000000' },
+    } }));
+    const app = r.body.data;
+    check('Achat appareil : entré en stock (quantité 1, coût 300)', r.status === 201 && app?.enStock && app.cout === 300, r.body);
+    let sk = await stockDe(app?._id);
+    check('Achat appareil : ligne de stock usage occasion, CMP 300', sk?.quantite === 1 && sk.cmp === 300 && sk.usage === 'occasion', sk && { q: sk.quantite, cmp: sk.cmp });
+    const depAchat = await db.collection('depenses').findOne({ 'occasion.stock': sk?._id, 'occasion.categorie': 'ACHAT_APPAREIL' });
+    check('Achat appareil : dépense OCCASION 300 espèces (caisse)', depAchat?.type === 'OCCASION' && depAchat.montant === 300 && depAchat.modePaiement === 'ESPECES' && depAchat.statut === 'validee', depAchat);
+    // ✅ Pièces & stock, onglet « Appareils d'occasion » : uniquement les appareils (et pas dans les autres onglets)
+    r = await api('GET', '/stock?usage=occasion', o());
+    check('Stock, onglet occasion : seulement les appareils d’occasion', r.status === 200 && r.body.data?.length > 0
+      && r.body.data.every((x) => x.usage === 'occasion') && r.body.data.some((x) => String(x._id) === String(app._id)), r.body.data?.map((x) => x.usage));
+    const usagesAutres = [];
+    for (const u of ['reparation', 'vente']) usagesAutres.push(...((await api('GET', `/stock?usage=${u}`, o())).body.data || []).map((x) => x.usage));
+    check('Stock, onglets pièces / produits : aucun appareil d’occasion', usagesAutres.length > 0 && !usagesAutres.includes('occasion'), usagesAutres);
+    r = await api('GET', '/ventes-occasion/appareils', o());
+    check('Appareils en stock : listé', (r.body.data || []).some((a) => a._id === app._id), r.body.data?.length);
+    const comptoir = await api('GET', '/ventes/comptoir/articles?search=IMEI-STOCK', o());
+    check('Comptoir : l\'appareil occasion n\'est pas vendable en ticket', !(comptoir.body.data || []).some((a) => String(a._id) === app._id), comptoir.status);
+
+    r = await api('PATCH', `/stock/${app._id}/quantite`, o({ body: { quantite: 5, motif: 'test' } }));
+    const rDel = await api('DELETE', `/stock/${app._id}`, o());
+    check('Page Stock : quantité / suppression d’un appareil occasion bloquées', r.status === 409 && rDel.status === 409 && r.body?.code === 'APPAREIL_OCCASION', { q: r.status, d: rDel.status });
+    r = await api('POST', `/stock/occasion/${app._id}/frais`, o({ body: { libelle: 'Batterie', montant: 50, modePaiement: 'ESPECES' } }));
+    check('Frais payé sur l\'appareil : coût 350', r.status === 201 && r.body.data?.cout === 350, r.body);
+    r = await api('POST', `/stock/occasion/${app._id}/frais`, o({ body: { piece: String(S.piece._id), quantite: 1 } }));
+    check('Pièce du stock sur l\'appareil : coût 360, pièce −1', r.status === 201 && r.body.data?.cout === 360 && (await stockDe(S.piece._id)).quantite === 4, r.body);
+    sk = await stockDe(app._id);
+    const lot = await db.collection('lotstocks').findOne({ stock: sk._id, quantiteRestante: { $gt: 0 } });
+    check('Coût de revient : CMP et lot de l\'appareil = 360', sk.cmp === 360 && lot?.coutUnitaire === 360, { cmp: sk.cmp, lot: lot?.coutUnitaire });
+    const fPiece = r.body.data.frais.find((f) => f.piece);
+    r = await api('DELETE', `/stock/occasion/${app._id}/frais/${fPiece._id}`, o());
+    check('Pièce retirée : coût 350, pièce remise en stock', r.status === 200 && r.body.data?.cout === 350 && (await stockDe(S.piece._id)).quantite === 5, r.body);
+    r = await api('POST', `/depenses/${depAchat._id}/annuler`, o({ body: { motif: 'test' } }));
+    check('Dépenses : achat d\'appareil non annulable depuis Dépenses', r.status === 409, r.body);
+
+    r = await api('POST', '/ventes-occasion', o({ body: { stock: app._id, client: S.cli._id, prix: 500, acompte: 500, modePaiement: 'ESPECES', statut: 'vendu' } }));
+    const vs = r.body.data;
+    check('Vente depuis le stock : coût figé 350 (300 + 50), marge 150', r.status === 201 && vs?.cout?.source === 'STOCK' && vs.cout.total === 350
+      && vs.cout.prixAchat === 300 && vs.cout.fraisAppareil === 50 && vs.marge === 150 && vs.numeroSerie === 'IMEI-STOCK-1', r.body);
+    sk = await stockDe(app._id);
+    check('Vente : l\'appareil sort du stock', sk.quantite === 0 && String(sk.occasion.vente) === String(vs?._id), { q: sk.quantite });
+    r = await api('POST', '/ventes-occasion', o({ body: { stock: app._id, client: S.cli._id, prix: 500, acompte: 0, statut: 'reserve', echeances: [{ date: jour(5), montant: 500 }] } }));
+    check('Même appareil vendu deux fois : refusé', r.status === 409, r.body);
+    r = await api('POST', `/ventes-occasion/${vs._id}/frais`, o({ body: { libelle: 'Garantie', montant: 20, modePaiement: 'ESPECES' } }));
+    check('Frais après la vente : marge 130', r.status === 201 && r.body.data?.marge === 130, r.body.data?.marge);
+    r = await api('POST', '/depenses', o({ body: { type: 'OCCASION', montant: 30, designation: 'Publicité Facebook', modePaiement: 'ESPECES' } }));
+    check('Dépense générale occasion (Dépenses)', r.status === 201 && r.body.data?.occasion?.categorie === 'GENERALE', r.body);
+    const sb = (await api('GET', `/statistiques/ventes-occasion?${per}`, o())).body;
+    const bv = sb.benefice?.ventes?.find((x) => x.numero === vs.numero);
+    check('Statistiques : marge de la vente 130, dépenses générales 30, net = brut − 30', bv?.marge === 130 && sb.benefice.depenses_generales === 30
+      && Math.round((sb.benefice.marge_brute - 30) * 1000) === Math.round(sb.benefice.benefice_net * 1000), sb.benefice && { ...sb.benefice, ventes: undefined });
+    r = await api('GET', `/statistiques/benefice?${per}`, o());
+    check('Bénéfice réparations : dépenses occasion non comptées', r.status === 200 && !JSON.stringify(r.body).includes('Publicité Facebook'), null);
+    // ✅ Bénéfice occasion repris partout (même règle)
+    const mil = (n) => Math.round((Number(n) || 0) * 1000);
+    const bn = r.body;
+    check('Onglet Bénéfices : bénéfice occasion = onglet Vente occasion, total = réparations + occasion',
+      mil(bn.occasion?.benefice) === mil(sb.benefice.benefice_net)
+      && mil(bn.benefice_total_avec_occasion) === mil(bn.benefice_net) + mil(bn.occasion?.benefice), { occ: bn.occasion?.benefice, tot: bn.benefice_total_avec_occasion, rep: bn.benefice_net });
+    r = await api('GET', `/statistiques/benefice-familles?${per}`, o());
+    const fo = r.body.famille_occasion;
+    check('Bénéfice détaillé : famille VENTE OCCASION, bénéfice = onglet Vente occasion',
+      r.status === 200 && fo?.famille === 'VENTE OCCASION' && mil(fo.benefice) === mil(sb.benefice.benefice_net)
+      && mil(fo.depenses_directes) === mil(sb.benefice.depenses_generales), fo && { ...fo, categories: undefined });
+    check('Bénéfice détaillé : somme des catégories occasion = famille',
+      fo && fo.categories.reduce((t, c) => t + mil(c.benefice), 0) === mil(fo.benefice), fo?.categories);
+    check('Bénéfice détaillé : total réparations inchangé, total atelier + occasion = somme',
+      mil(r.body.totaux?.benefice) === mil(bn.benefice_net)
+      && mil(r.body.totaux_avec_occasion?.benefice) === mil(r.body.totaux?.benefice) + mil(fo?.benefice), { rep: r.body.totaux?.benefice, all: r.body.totaux_avec_occasion?.benefice });
+    r = await api('GET', `/statistiques/overview?${per}`, o());
+    check('Vue d’ensemble : bénéfice occasion', mil(r.body.occasion?.benefice) === mil(sb.benefice.benefice_net), r.body.occasion);
+    const catVo = (sb.par_categorie || []).find((c) => c.vendus > 0);
+    check('Onglet Vente occasion : marge par catégorie (vendus, coût, marge, taux)',
+      catVo && catVo.marge !== undefined && catVo.taux_marge !== undefined && (sb.par_marque || []).some((m) => m.vendus > 0), sb.par_categorie);
+
+    r = await api('POST', `/ventes-occasion/${vs._id}/annuler`, o({ body: { motif: 'Client renonce', rembourse: 500, mode: 'ESPECES' } }));
+    sk = await stockDe(app._id);
+    check('Vente annulée : l\'appareil revient en stock au coût 350', r.status === 200 && sk.quantite === 1 && sk.cmp === 350 && !sk.occasion.vente, { q: sk.quantite, cmp: sk.cmp });
+    r = await api('POST', `/stock/occasion/${app._id}/annuler`, o({ body: { motif: 'erreur' } }));
+    check('Annuler l\'achat avec des frais : refusé', r.status === 409, r.body);
+    const fLibre = (await api('GET', `/stock/occasion/${app._id}`, o())).body.data.frais[0];
+    await api('DELETE', `/stock/occasion/${app._id}/frais/${fLibre._id}`, o());
+    r = await api('POST', `/stock/occasion/${app._id}/annuler`, o({ body: { motif: 'erreur de saisie' } }));
+    sk = await stockDe(app._id);
+    const depA = await db.collection('depenses').findOne({ _id: depAchat._id });
+    check('Achat annulé : stock 0, dépense annulée', r.status === 200 && sk.quantite === 0 && depA.statut === 'annulee', { q: sk.quantite, dep: depA?.statut });
+
+    // Prix d'achat saisi (vente hors stock) : administrateur seulement
+    const horsStock = liste.find((v) => v.statut !== 'annule');
+    r = await api('PUT', `/ventes-occasion/${horsStock._id}/prix-achat`, rp({ body: { prixAchat: 100 } }));
+    check('Prix d\'achat saisi : réservé à l\'administrateur', r.status === 403, r.status);
+    r = await api('PUT', `/ventes-occasion/${horsStock._id}/prix-achat`, o({ body: { prixAchat: 100 } }));
+    check('Prix d\'achat saisi : coût MANUEL, marge = prix − 100', r.status === 200 && r.body.data?.cout?.source === 'MANUEL'
+      && r.body.data.marge === r.body.data.prix - 100, r.body.data?.cout);
+
+    // L'achat ne se fait plus dans « Vente occasion » (Pièces & stock seulement)
+    r = await api('POST', '/ventes-occasion/appareils', o({ body: { categorie: catGsm, objet: S.obj._id, marque: S.mar._id, etat: 'Bon état', prixAchat: 100 } }));
+    check('Achat : plus possible depuis /ventes-occasion (Pièces & stock)', r.status === 404 || r.status === 405, r.status);
+    r = await api('GET', '/ventes-occasion/appareils', o());
+    check('Vente occasion : liste des appareils en stock toujours lisible (choix à la vente)', r.status === 200 && Array.isArray(r.body.data), r.status);
+
+    // Stock détaillé : une vente doit prendre un appareil du stock
+    await db.collection('parametresateliers').updateOne({ boutique: S.A._id }, { $set: { modeStock: 'detaille' } }, { upsert: true });
+    r = await api('POST', '/ventes-occasion', o({ body: { ...base, echeances: [{ date: jour(5), montant: Number(base.prix) - Number(base.acompte || 0) }] } }));
+    check('Stock détaillé : vente sans appareil du stock refusée', r.status === 409 && r.body?.code === 'APPAREIL_STOCK_REQUIS', r.body);
+    r = await api('POST', '/stock/occasion', o({ body: { categorie: catGsm, objet: S.obj._id, marque: S.mar._id, etat: 'Bon état', prixAchat: 200, modePaiement: 'VIREMENT' } }));
+    const appDet = r.body.data;
+    check('Stock détaillé : achat depuis Pièces & stock', r.status === 201 && appDet?.enStock, r.body);
+    r = await api('POST', '/ventes-occasion', o({ body: { stock: appDet?._id, client: S.cli._id, prix: 350, acompte: 350, modePaiement: 'VIREMENT', statut: 'vendu' } }));
+    check('Stock détaillé : vente d’un appareil du stock acceptée (coût 200)', r.status === 201 && r.body.data?.cout?.total === 200, r.body);
+    await db.collection('parametresateliers').updateOne({ boutique: S.A._id }, { $set: { modeStock: 'simplifie' } });
+
+    // Stock désactivé : pas de stock d'appareils (prix d'achat sur la vente)
+    await db.collection('parametresateliers').updateOne({ boutique: S.A._id }, { $set: { modeStock: 'desactive' } }, { upsert: true });
+    r = await api('POST', '/stock/occasion', o({ body: { categorie: catGsm, objet: S.obj._id, marque: S.mar._id, etat: 'Bon état', prixAchat: 100 } }));
+    check('Stock désactivé : achat d\'appareil en stock refusé', r.status === 409 && r.body?.code === 'STOCK_DESACTIVE', r.body);
+    await db.collection('parametresateliers').updateOne({ boutique: S.A._id }, { $set: { modeStock: 'simplifie' } });
+
+    // ---------- ✅ Primes sur bénéfice (Rémunération) ----------
+    const du = jour(-1); const au = jour(1);
+    const repId = String((await db.collection('users').findOne({ username: 'rep_o' }))._id);
+    const ownerId = String((await db.collection('users').findOne({ username: 'owner_o' }))._id);
+    const bf = async () => (await api('GET', `/statistiques/benefice-familles?from=${du}&to=${au}`, o())).body;
+    const ap = async (q) => (await api('GET', `/remuneration/primes-benefice/apercu?du=${du}&au=${au}&${q}`, o()));
+    const f0 = await bf();
+    r = await ap('cible=occasion');
+    const B0 = r.body.data?.benefice;
+    check('Prime : aperçu = bénéfice net occasion réel (> 0)', r.status === 200 && B0 > 0 && mil(B0) === mil(f0.famille_occasion?.benefice), { ap: r.body, fo: f0.famille_occasion?.benefice });
+    r = await ap('cible=total');
+    check('Prime : aperçu total = bénéfice net CLÔTURÉ (atelier + occasion)', r.status === 200 && r.body.data?.base === 'cloture'
+      && mil(r.body.data?.benefice) === mil((f0.totaux_avec_occasion || f0.totaux)?.benefice_cloture), { ap: r.body.data, t: f0.totaux_avec_occasion });
+    r = await api('GET', `/remuneration/primes-benefice/apercu?cible=occasion&du=${du}&au=${au}`, rp());
+    check('Prime : aperçu réservé à la validation des commissions', r.status === 403, r.status);
+    r = await api('POST', '/remuneration/primes-benefice', o({ body: { cible: 'occasion', du, au, mode: 'pct_chacun', taux: 10, beneficiaires: [ownerId, repId] } }));
+    const p1 = mil(B0) / 10;
+    const ec = r.body.data?.ecritures || [];
+    check('Prime 10 % chacun : 2 écritures validées, 10 % du bénéfice chacune', r.status === 201 && ec.length === 2
+      && ec.every((e) => mil(e.montant) === Math.round(p1) && e.type === 'prime' && e.sourceBenefice?.cible === 'occasion')
+      && /^Prime 10 % bénéfice Vente occasion du /.test(ec[0]?.libelle || ''), r.body);
+    let f1 = await bf();
+    check('Prime : déduite du bénéfice occasion, réparations inchangées',
+      mil(f1.famille_occasion?.benefice) === mil(B0) - 2 * Math.round(p1) && mil(f1.famille_occasion?.primes) === 2 * Math.round(p1)
+      && mil(f1.totaux?.benefice) === mil(f0.totaux?.benefice)
+      && mil(f1.totaux_avec_occasion?.benefice) === mil(f1.totaux?.benefice) + mil(f1.famille_occasion?.benefice), { fo: f1.famille_occasion, t: f1.totaux_avec_occasion });
+    check('Prime : catégories occasion = famille (primes réparties)',
+      f1.famille_occasion.categories.reduce((t, c) => t + mil(c.benefice), 0) === mil(f1.famille_occasion.benefice), f1.famille_occasion.categories);
+    r = await api('GET', `/statistiques/benefice?from=${du}&to=${au}`, o());
+    check('Onglet Bénéfices : occasion et total après prime',
+      mil(r.body.occasion?.benefice) === mil(f1.famille_occasion.benefice) && mil(r.body.primes) === 2 * Math.round(p1)
+      && mil(r.body.benefice_total_avec_occasion) === mil(r.body.benefice_net) + mil(r.body.occasion?.benefice), r.body.occasion);
+    r = await ap('cible=occasion');
+    check('Aperçu suivant : bénéfice après primes + « du » conseillé = lendemain', mil(r.body.data?.benefice) === mil(f1.famille_occasion.benefice)
+      && r.body.data?.du_conseille === jour(2), r.body.data);
+    const B1 = r.body.data.benefice;
+    r = await ap('cible=total');
+    const at = r.body.data || {};
+    check('Aperçu total : détail cohérent (marge − dépenses − primes déjà données = bénéfice)',
+      mil(at.primes_deja) >= 2 * Math.round(p1) && mil(at.benefice) === mil(at.marge_directe) - mil(at.depenses) - mil(at.primes_deja), at);
+    r = await api('POST', '/remuneration/primes-benefice', o({ body: { cible: 'occasion', du, au, mode: 'pct_partage', taux: 10, beneficiaires: [ownerId, repId] } }));
+    const tot2 = (r.body.data?.ecritures || []).reduce((t, e) => t + mil(e.montant), 0);
+    check('Prime 10 % partagé : total = 10 % du bénéfice', r.status === 201 && tot2 === Math.round(mil(B1) / 10), { tot2, B1 });
+    r = await api('POST', '/remuneration/primes-benefice', o({ body: { cible: 'famille', famille: String(S.catRep.famille), du, au, mode: 'fixe', montant: 5, beneficiaires: [repId] } }));
+    check('Prime sur une famille sans bénéfice : refusée', r.status === 409, r.body);
+    const f2 = await bf();
+    r = await api('POST', '/remuneration/primes-benefice', o({ body: { cible: 'total', du, au, mode: 'fixe', montant: 5, beneficiaires: [repId] } }));
+    const pTot = r.body.data?.ecritures?.[0];
+    check('Prime fixe sur le bénéfice total', r.status === 201 && pTot?.montant === 5, r.body);
+    let f3 = await bf();
+    check('Prime sur total : déduite du total général seulement', mil(f3.totaux_avec_occasion?.benefice) === mil(f2.totaux_avec_occasion?.benefice) - 5000
+      && mil(f3.famille_occasion?.benefice) === mil(f2.famille_occasion?.benefice) && mil(f3.primes?.total) === 5000, f3.primes);
+    r = await api('POST', '/remuneration/ecritures', o({ body: { reparateur: repId, type: 'prime', montant: 7, libelle: 'Prime ordinaire' } }));
+    await api('POST', '/remuneration/ecritures', o({ body: { reparateur: repId, type: 'ajustement', montant: 11, libelle: 'Ajustement' } }));
+    f3 = await bf();
+    check('Prime ordinaire déduite du total, ajustement non', r.status === 201 && mil(f3.totaux_avec_occasion?.benefice) === mil(f2.totaux_avec_occasion?.benefice) - 12000, f3.totaux_avec_occasion);
+    r = await api('POST', `/remuneration/ecritures/${pTot?._id}/annuler`, o({ body: { motif: 'Erreur' } }));
+    const f4 = await bf();
+    check('Prime annulée : bénéfice rétabli', r.status === 200 && mil(f4.totaux_avec_occasion?.benefice) === mil(f2.totaux_avec_occasion?.benefice) - 7000, f4.totaux_avec_occasion);
+    r = await api('POST', '/remuneration/primes-benefice', o({ body: { cible: 'occasion', du, au, mode: 'pct_chacun', taux: 150, beneficiaires: [repId] } }));
+    check('Prime : pourcentage > 100 refusé', r.status === 400, r.body);
   } finally {
     server.kill();
     await mongoose.disconnect();

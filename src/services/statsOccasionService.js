@@ -1,4 +1,6 @@
 const VenteOccasion = require('../models/VenteOccasion');
+const Depense = require('../models/Depense');
+const Stock = require('../models/Stock');
 const { toM, fromM } = require('../utils/money');
 
 // ============================================================
@@ -51,6 +53,108 @@ const resume = async (from, to, filtre = {}) => {
     $or: [{ createdAt: { $gte: periode[0], $lte: periode[1] } }, { 'paiements.date': { $gte: periode[0], $lte: periode[1] } }],
   }).select('prix statut createdAt dateVente paiements.montant paiements.date').lean();
   return chiffres(ventes, periode);
+};
+
+// ============================================================
+// ✅ BÉNÉFICE OCCASION (même règle partout : onglet Vente occasion, Bénéfices,
+//    Bénéfice détaillé, Vue d'ensemble)
+//  - une vente compte le jour où l'appareil est REMIS au client (statut vendu, dateVente)
+//  - marge = prix − coût de l'appareil (achat + frais avant vente) − frais après vente
+//  - ventes sans prix d'achat connu : hors marge, comptées à part
+//  - dépenses de l'occasion (publicité, transport… : Dépense OCCASION « GENERALE ») :
+//    déduites du bénéfice, réparties entre catégories au prorata du CA
+//  - les dépenses générales de l'atelier restent sur les réparations
+// ============================================================
+const aCout = (v) => v.cout?.total !== null && v.cout?.total !== undefined;
+const fraisApresM = (v) => (v.frais || []).reduce((t, f) => t + toM(f.montant), 0);
+const coutTotalM = (v) => toM(v.cout.total) + fraisApresM(v);
+const pct = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : 0);
+
+/** Dépenses de l'occasion (hors achats d'appareils et frais d'appareils) sur la période. */
+const depensesOccasion = async (periode, filtre = {}) => {
+  const [d] = await Depense.aggregate([
+    { $match: { ...filtre, isDeleted: false, type: 'OCCASION', 'occasion.categorie': 'GENERALE', statut: { $nin: ['annulee', 'brouillon'] }, dateDepense: { $gte: periode[0], $lte: periode[1] } } },
+    { $group: { _id: null, t: { $sum: '$montant' }, n: { $sum: 1 } } },
+  ]);
+  return { m: toM(d?.t || 0), n: d?.n || 0 };
+};
+
+/** Agrégat d'un groupe de ventes remises (millimes). */
+const agreger = (ventes) => {
+  const x = { nb: 0, caM: 0, coutM: 0, fraisM: 0, payeM: 0, nbSansCout: 0, caSansCoutM: 0 };
+  for (const v of ventes) {
+    if (!aCout(v)) { x.nbSansCout += 1; x.caSansCoutM += toM(v.prix); continue; }
+    x.nb += 1; x.caM += toM(v.prix); x.coutM += toM(v.cout.total); x.fraisM += fraisApresM(v); x.payeM += payeM(v);
+  }
+  return x;
+};
+/** Ligne de bénéfice (depM : part des dépenses occasion de ce groupe). */
+const ligneBenefice = (x, depM = 0, primesM = 0) => {
+  const margeM = x.caM - x.coutM - x.fraisM;
+  const beneficeM = margeM - depM - primesM;
+  return {
+    nb: x.nb,
+    ca: fromM(x.caM),
+    cout_appareils: fromM(x.coutM),
+    frais_apres_vente: fromM(x.fraisM),
+    marge: fromM(margeM),
+    taux_marge: pct(margeM, x.caM),
+    depenses: fromM(depM),
+    primes: fromM(primesM), // ✅ primes sur bénéfice occasion (Rémunération)
+    benefice: fromM(beneficeM),
+    taux_benefice: pct(beneficeM, x.caM),
+    encaisse: fromM(x.payeM),
+    reste: fromM(Math.max(0, x.caM - x.payeM)),
+    nb_sans_cout: x.nbSansCout,
+    ca_sans_cout: fromM(x.caSansCoutM),
+  };
+};
+
+/** Ventes remises au client dans la période. */
+const ventesRemises = (periode, filtre = {}) => VenteOccasion.find({
+  ...filtre, isDeleted: { $ne: true }, statut: 'vendu', dateVente: { $gte: periode[0], $lte: periode[1] },
+}).populate({ path: 'categorie', select: 'nom famille', populate: { path: 'famille', select: 'nom' } })
+  .populate('client', 'nom phone').populate('marque', 'nom').populate('modele', 'nom').lean();
+
+/** Bénéfice occasion de la période : total + par catégorie (dépenses au prorata du CA). */
+const beneficeParCategorie = async (from, to, filtre = {}) => {
+  const periode = bornes(from, to);
+  const [ventes, dep, primes] = await Promise.all([
+    ventesRemises(periode, filtre), depensesOccasion(periode, filtre),
+    require('./primesBeneficeService').primesParSource(periode[0], periode[1], filtre),
+  ]);
+  const primesM = primes.occasionM;
+  const total = agreger(ventes);
+  const groupes = new Map();
+  for (const v of ventes) {
+    const k = String(v.categorie?._id || '—');
+    if (!groupes.has(k)) groupes.set(k, { categorie: v.categorie?.nom || 'Sans catégorie', famille: v.categorie?.famille?.nom || 'VENTE OCCASION', ventes: [] });
+    groupes.get(k).ventes.push(v);
+  }
+  // Répartition des dépenses : au prorata du CA (ou du nombre si CA nul) ; arrondi reporté sur la dernière ligne
+  const lignes = [...groupes.values()].map((g) => ({ ...g, x: agreger(g.ventes) }));
+  let resteDepM = dep.m;
+  let restePrimesM = primesM;
+  lignes.sort((a, b) => b.x.caM - a.x.caM);
+  const categories = lignes.map((l, i) => {
+    const part = total.caM > 0 ? l.x.caM / total.caM : total.nb > 0 ? l.x.nb / total.nb : 1 / lignes.length;
+    const dernier = i === lignes.length - 1;
+    const depM = dernier ? resteDepM : Math.round(dep.m * part);
+    const prM = dernier ? restePrimesM : Math.round(primesM * part);
+    resteDepM -= depM;
+    restePrimesM -= prM;
+    return { categorie: l.categorie.replace(/^VENTE\s+/i, ''), nom_complet: l.categorie, famille: l.famille, ...ligneBenefice(l.x, depM, prM) };
+  });
+  if (!lignes.length && (dep.m || primesM)) {
+    categories.push({ categorie: 'Dépenses sans vente', nom_complet: '', famille: 'VENTE OCCASION', ...ligneBenefice(agreger([]), dep.m, primesM) });
+  }
+  return { totaux: { ...ligneBenefice(total, dep.m, primesM), nb_depenses: dep.n }, categories, ventes };
+};
+
+/** Résumé du bénéfice (Vue d'ensemble, Bénéfices). */
+const beneficeResume = async (from, to, filtre = {}) => {
+  const { totaux } = await beneficeParCategorie(from, to, filtre);
+  return totaux;
 };
 
 const statistiques = async (from, to) => {
@@ -120,6 +224,70 @@ const statistiques = async (from, to) => {
   }
   const annulees = ventes.filter((v) => v.statut === 'annule' && dans(v.annulation?.date, periode));
 
+  // ✅ Bénéfice : ventes REMISES au client dans la période (règle commune : beneficeParCategorie)
+  const bp = await beneficeParCategorie(from, to);
+  const vendues = bp.ventes;
+  const enStock = await Stock.find({ usage: 'occasion', quantite: { $gt: 0 }, 'occasion.vente': null, 'occasion.annuleLe': null })
+    .select('cmp quantite').lean();
+  const t = bp.totaux;
+  const benefice = {
+    nb_vendues: vendues.length,
+    ca_vendu: fromM(vendues.reduce((x, v) => x + toM(v.prix), 0)),
+    nb_avec_cout: t.nb,
+    ca_avec_cout: t.ca,
+    cout_appareils: t.cout_appareils,
+    frais_apres_vente: t.frais_apres_vente,
+    marge_brute: t.marge,
+    taux_marge: t.taux_marge,
+    depenses_generales: t.depenses,
+    nb_depenses_generales: t.nb_depenses,
+    benefice_net: t.benefice,
+    taux_benefice: t.taux_benefice,
+    nb_sans_cout: t.nb_sans_cout,
+    ca_sans_cout: t.ca_sans_cout,
+    stock: { nb: enStock.length, valeur: fromM(enStock.reduce((x, st) => x + toM(st.cmp) * (st.quantite || 0), 0)) },
+    par_categorie: bp.categories,
+    ventes: vendues
+      .map((v) => ({
+        vente: v._id, numero: v.numero, client: v.client?.nom || '—',
+        appareil: [v.marque?.nom, v.modele?.nom].filter(Boolean).join(' ') || '—',
+        dateVente: v.dateVente, prix: v.prix,
+        cout: v.cout?.total ?? null, source: v.cout?.source || null, frais: fromM(fraisApresM(v)),
+        marge: aCout(v) ? fromM(toM(v.prix) - coutTotalM(v)) : null,
+      }))
+      .sort((a, b) => new Date(b.dateVente) - new Date(a.dateVente))
+      .slice(0, 200),
+  };
+
+  // ✅ Marge par catégorie / marque / modèle / état (ventes remises avec prix d'achat connu)
+  const margePar = (cle) => {
+    const m = new Map();
+    for (const v of vendues) {
+      const k = cle(v) || '—';
+      if (!m.has(k)) m.set(k, []);
+      m.get(k).push(v);
+    }
+    return m;
+  };
+  const avecMarge = (lignes, cle) => {
+    const m = margePar(cle);
+    const out = lignes.map((l) => {
+      const b = ligneBenefice(agreger(m.get(l.nom) || []));
+      m.delete(l.nom);
+      return { ...l, vendus: b.nb, ca_vendu: b.ca, cout: fromM(toM(b.cout_appareils) + toM(b.frais_apres_vente)), marge: b.marge, taux_marge: b.taux_marge, sans_cout: b.nb_sans_cout };
+    });
+    // Remises dans la période mais créées avant : lignes en plus (0 vente créée)
+    for (const [nom, vs] of m) {
+      const b = ligneBenefice(agreger(vs));
+      out.push({ nom, nb: 0, ca: 0, vendus: b.nb, ca_vendu: b.ca, cout: fromM(toM(b.cout_appareils) + toM(b.frais_apres_vente)), marge: b.marge, taux_marge: b.taux_marge, sans_cout: b.nb_sans_cout });
+    }
+    return out;
+  };
+  const cleCat = (v) => (v.categorie?.nom || '').replace(/^VENTE\s+/i, '');
+  const cleMarque = (v) => v.marque?.nom;
+  const cleApp = (v) => [v.marque?.nom, v.modele?.nom].filter(Boolean).join(' ');
+  const cleEtat = (v) => v.etat;
+
   return {
     ...cur,
     variations: {
@@ -129,6 +297,7 @@ const statistiques = async (from, to) => {
       nb_vendus: variation(cur.nb_vendus, prev.nb_vendus),
     },
     panier_moyen: cur.nb_ventes ? fromM(Math.round(toM(cur.ca) / cur.nb_ventes)) : 0,
+    benefice,
     annulees: { nb: annulees.length, rembourse: fromM(annulees.reduce((t, v) => t + toM(v.annulation?.rembourse), 0)) },
     actuel: {
       reserves: ouvertes.filter((v) => v.statut === 'reserve').length,
@@ -139,12 +308,12 @@ const statistiques = async (from, to) => {
     evolution: [...evo.values()].sort((a, b) => a.date.localeCompare(b.date))
       .map((x) => ({ date: x.date, ca: fromM(x.caM), encaisse: fromM(x.encM) })),
     par_mode: Object.entries(parModeM).map(([mode, m]) => ({ mode, montant: fromM(m) })).sort((a, b) => b.montant - a.montant),
-    par_categorie: grouper((v) => (v.categorie?.nom || '').replace(/^VENTE\s+/i, '')),
-    par_marque: grouper((v) => v.marque?.nom).slice(0, 10),
-    par_appareil: grouper((v) => [v.marque?.nom, v.modele?.nom].filter(Boolean).join(' ')).slice(0, 10),
-    par_etat: grouper((v) => v.etat),
+    par_categorie: avecMarge(grouper(cleCat), cleCat),
+    par_marque: avecMarge(grouper(cleMarque), cleMarque).sort((a, b) => b.ca - a.ca || b.ca_vendu - a.ca_vendu).slice(0, 15),
+    par_appareil: avecMarge(grouper(cleApp), cleApp).sort((a, b) => b.ca - a.ca || b.ca_vendu - a.ca_vendu).slice(0, 15),
+    par_etat: avecMarge(grouper(cleEtat), cleEtat),
     echeances_depassees: echues.slice(0, 50),
   };
 };
 
-module.exports = { statistiques, resume };
+module.exports = { statistiques, resume, beneficeParCategorie, beneficeResume };

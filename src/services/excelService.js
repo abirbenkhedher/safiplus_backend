@@ -1204,7 +1204,7 @@ const exportStatuts = async (statuts, filters = {}) => {
 // ============================================
 // ✅ EXPORT VENTES OCCASION (sélection ou liste filtrée)
 // ============================================
-const exportVentesOccasion = async (ventes, filtres = '') => {
+const exportVentesOccasion = async (ventes, filtres = '', { avecCout = false } = {}) => {
   const workbook = createWorkbook();
   const worksheet = workbook.addWorksheet('Ventes occasion');
   const STATUTS = { reserve: 'Réservé', vendu: 'Vendu', annule: 'Annulé' };
@@ -1216,15 +1216,18 @@ const exportVentesOccasion = async (ventes, filtres = '') => {
   const headers = [
     'N°', 'Ancien n°', 'Date', 'Client', 'Téléphone', 'Catégorie', 'Appareil', 'État', 'IMEI / série',
     'Statut', 'Prix (DT)', 'Payé (DT)', 'Reste (DT)', 'Prochaine échéance', 'Remis le', 'Créée par', 'Note',
+    ...(avecCout ? ['Coût appareil (DT)', 'Frais (DT)', 'Marge (DT)'] : []),
   ];
-  const widths = [16, 14, 12, 24, 14, 20, 26, 16, 20, 11, 13, 13, 13, 18, 12, 18, 30];
+  const widths = [16, 14, 12, 24, 14, 20, 26, 16, 20, 11, 13, 13, 13, 18, 12, 18, 30, ...(avecCout ? [16, 12, 13] : [])];
+  const coutConnu = (v) => v.cout?.total !== null && v.cout?.total !== undefined;
+  const fraisDe = (v) => (v.frais || []).reduce((t, f) => t + toM(f.montant), 0) / 1000;
 
   addTitle(worksheet, '📱 VENTES OCCASION',
     `Exporté le ${new Date().toLocaleString('fr-FR')} | Total: ${ventes.length} vente(s)`, headers.length);
   addHeader(worksheet, headers);
   setColumnWidths(worksheet, widths);
 
-  let tPrix = 0; let tPaye = 0; let tReste = 0;
+  let tPrix = 0; let tPaye = 0; let tReste = 0; let tCout = 0; let tFrais = 0; let tMarge = 0;
   ventes.forEach((v, index) => {
     const annule = v.statut === 'annule';
     const prochaine = annule ? null : (v.echeances || []).find((e) => toM(e.montantPaye) < toM(e.montant));
@@ -1247,18 +1250,26 @@ const exportVentesOccasion = async (ventes, filtres = '') => {
       jour(v.dateVente),
       nomUser(v.createdBy),
       v.note || '',
+      ...(avecCout ? [
+        coutConnu(v) ? Number(v.cout.total) : 'inconnu',
+        fraisDe(v),
+        !annule && coutConnu(v) ? Number(v.prix) - Number(v.cout.total) - fraisDe(v) : '-',
+      ] : []),
     ]);
     styleDataRow(row, index % 2 === 1);
     const st = row.getCell(10);
     st.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COULEURS[v.statut] || 'FF6C757D' } };
     st.font = { color: { argb: 'FFFFFFFF' }, bold: true };
     st.alignment = { vertical: 'middle', horizontal: 'center' };
-    [11, 12, 13].forEach((c) => {
+    [11, 12, 13, ...(avecCout ? [18, 19, 20] : [])].forEach((c) => {
       const cell = row.getCell(c);
       cell.numFmt = '#,##0.000" DT"';
       cell.alignment = { vertical: 'middle', horizontal: 'right' };
     });
-    if (!annule) { tPrix += toM(v.prix); tPaye += toM(v.paye); tReste += toM(reste); }
+    if (!annule) {
+      tPrix += toM(v.prix); tPaye += toM(v.paye); tReste += toM(reste);
+      if (coutConnu(v)) { tCout += toM(v.cout.total); tFrais += toM(fraisDe(v)); tMarge += toM(v.prix) - toM(v.cout.total) - toM(fraisDe(v)); }
+    }
   });
 
   if (ventes.length > 0) {
@@ -1267,12 +1278,13 @@ const exportVentesOccasion = async (ventes, filtres = '') => {
     totalRowData[10] = tPrix / 1000;
     totalRowData[11] = tPaye / 1000;
     totalRowData[12] = tReste / 1000;
+    if (avecCout) { totalRowData[17] = tCout / 1000; totalRowData[18] = tFrais / 1000; totalRowData[19] = tMarge / 1000; }
     const totalRow = worksheet.addRow(totalRowData);
     totalRow.eachCell((cell) => {
       cell.font = { bold: true };
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE7F1FF' } };
     });
-    [11, 12, 13].forEach((c) => {
+    [11, 12, 13, ...(avecCout ? [18, 19, 20] : [])].forEach((c) => {
       const cell = totalRow.getCell(c);
       cell.numFmt = '#,##0.000" DT"';
       cell.alignment = { vertical: 'middle', horizontal: 'right' };

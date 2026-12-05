@@ -9,7 +9,7 @@ const depenseSchema = new mongoose.Schema({
   },
   type: {
     type: String,
-    enum: ['REPARATION', 'DIVERSE', 'ACHAT'], // ✅ ACHAT = facture d'achat à lignes
+    enum: ['REPARATION', 'DIVERSE', 'ACHAT', 'OCCASION'], // ✅ ACHAT = facture d'achat à lignes ; OCCASION = partie vente occasion
     required: true,
     index: true,
   },
@@ -86,6 +86,15 @@ const depenseSchema = new mongoose.Schema({
     type: Number,
     required: [true, 'Le montant est obligatoire'],
     min: [0, 'Le montant ne peut pas être négatif'],
+  },
+
+  // ✅ Partie « vente occasion » (type OCCASION) :
+  //    ACHAT_APPAREIL / FRAIS_APPAREIL = créées par la vente occasion (coût de l'appareil,
+  //    compté via la vente) ; GENERALE = publicité, transport… (déduite du bénéfice occasion)
+  occasion: {
+    categorie: { type: String, enum: ['ACHAT_APPAREIL', 'FRAIS_APPAREIL', 'GENERALE', null], default: null },
+    stock: { type: mongoose.Schema.Types.ObjectId, ref: 'Stock', default: null },
+    vente: { type: mongoose.Schema.Types.ObjectId, ref: 'VenteOccasion', default: null },
   },
 
   // Catégorie libre uniquement pour DIVERSE

@@ -78,6 +78,7 @@ const VIDEOS = [
   { id: 'remuneration-contrats', titre: 'Rémunération : contrats des réparateurs', module: 'atelier' },
   { id: 'remuneration-regles', titre: 'Rémunération : règles de commission', module: 'atelier' },
   { id: 'remuneration-benefice', titre: 'Rémunération : commission sur le bénéfice', module: 'atelier' },
+  { id: 'primes-benefice-cloture', titre: 'Primes sur bénéfice clôturé', module: 'atelier' },
 ];
 
 const FICHES = [
@@ -225,6 +226,10 @@ Statut « Réservé » : l'appareil reste au magasin, le client paie le reste en
 Bouton « Encaisser » (main avec pièce) : paiement d'une tranche ; les espèces entrent dans la caisse. Quand tout est payé, cocher « passer en Vendu » ou utiliser le bouton « Remettre l'appareil ».
 À la date d'échéance d'une tranche non payée, une popup avec sonnerie s'affiche une seule fois pour chaque personne ; on les retrouve avec le filtre « Paiement » → « Échéance dépassée » (et la carte « Échéances dépassées » en haut).
 Annuler : motif obligatoire et montant rendu au client (0 = acompte gardé). Imprimer : bon de réservation / de vente avec l'échéancier.`, videos: ['vente-occasion'] },
+  { module: 'atelier', titre: "Acheter un appareil d'occasion (Pièces & stock)", texte: `
+L'achat d'un téléphone ou PC d'occasion se fait dans « Pièces & stock » → onglet « 📱 Appareils d'occasion » → bouton « Acheter un appareil d'occasion » (aussi : bouton « Nouveau » → « Achat appareil occasion »). On saisit catégorie, marque, modèle, IMEI, état, prix d'achat, vendeur et mode de paiement.
+Le crayon d'une ligne ouvre la fiche de l'appareil : modifier les infos, ajouter un frais (pièce du stock montée ou réparation payée) qui s'ajoute à son coût, ou annuler l'achat.
+Pour le vendre : « Vente occasion » → Nouvelle vente → choisir l'appareil dans « Appareil en stock » : la vente prend son coût exact (achat + frais) et la vraie marge apparaît dans les statistiques. En stock « détaillé », une vente occasion doit obligatoirement prendre un appareil du stock.`, videos: ['vente-occasion'] },
   { module: 'atelier', titre: 'Vente occasion : liste, filtres, dates, anciennes ventes', texte: `
 La page « Vente occasion » fonctionne comme la liste des réparations :
 - Cartes en haut : Total affiché, Réservés, Vendus, Reste à encaisser, Échéances dépassées.
@@ -242,6 +247,14 @@ Avec le module Ventes : Ventes → « Facturer des réparations » → choisir l
 - Catalogue (Configuration → Catalogue) : onglets dans l'ordre 1. Familles → 2. Catégories → 3. Objets → 4. Marques → 5. Modèles.` },
   { module: 'atelier', titre: 'Rémunération des réparateurs', texte: `
 Menu « Rémunérations » (section Argent), onglets : Soldes (ce que chacun doit recevoir), Commissions (à valider), Règles (taux par famille ou catégorie), Contrats (salaire fixe, commission ou les deux), Primes, Avances & paiements. Un employé voit la sienne dans « Ma rémunération » et ses chiffres dans « Mon tableau de bord ».`, videos: ['remuneration-contrats', 'remuneration-regles', 'remuneration-benefice'] },
+  { module: 'atelier', titre: 'Prime sur bénéfice clôturé (prime sur le bénéfice net)', texte: `
+À quoi ça sert : donner à n'importe quelle date une prime calculée sur le bénéfice NET réellement gagné, sans attendre la fin du mois.
+Où : Rémunérations → onglet « Primes / ajustements » → bouton vert « Prime sur bénéfice » (permission « valider les commissions »).
+Étapes : 1) « Bénéfice de » : une famille (Informatique, GSM…), « Vente occasion » ou « Bénéfice total (atelier + occasion) ». 2) Période Du / Au : par défaut le 1er du mois, ou le lendemain de la dernière prime sur cette source. 3) Le bénéfice net s'affiche tout de suite avec son détail (CA, marge, dépenses, primes déjà données). 4) Cocher les bénéficiaires (un, plusieurs ou « Tous »). 5) Calcul : « % pour chacun », « % partagé » (le % est divisé entre eux) ou « Montant fixe chacun ». 6) Le montant de chacun, le total et le bénéfice restant s'affichent ; bouton « Donner la prime ».
+Bénéfice clôturé = réparations sorties réparées ET payées dans la période (− pièces, commissions, dépenses) ; pour l'occasion = appareils vendus (remis au client).
+Exemple : bénéfice Vente occasion 1 000 DT → 10 % pour Ali = 100 DT, il reste 900 DT. Autre exemple : 100 DT pour chacun des 4 employés sur le bénéfice total = 400 DT.
+Règles : bénéfice nul ou négatif → prime impossible (en rouge). Primes plus grandes que le bénéfice → avertissement, mais possible. Une prime par personne, datée d'aujourd'hui et validée tout de suite.
+Statistiques : les primes sont retirées du bénéfice de leur source (colonne « Primes » dans Bénéfice détaillé ; prime sur le total ou prime ordinaire → ligne « Primes sur bénéfice total »). Les salaires ne sont pas retirés. Annuler une prime (bouton rouge « Contre-écriture ») rétablit le bénéfice.`, videos: ['primes-benefice-cloture'] },
 
   // ---------------- Achats ----------------
   { module: 'achats', titre: 'Achats et fournisseurs', texte: `

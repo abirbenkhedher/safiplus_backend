@@ -1,7 +1,20 @@
 const mongoose = require('mongoose');
 const tenantPlugin = require('./plugins/tenantPlugin');
 
-const USAGES = ['reparation', 'vente', 'mixte'];
+const USAGES = ['reparation', 'vente', 'mixte', 'occasion']; // occasion : appareil d'occasion (1 ligne = 1 appareil)
+
+// Frais sur un appareil d'occasion (chaque ligne a son identifiant : retrait ciblé)
+const fraisOccasionSchema = new mongoose.Schema({
+  libelle: { type: String, trim: true, default: '' },
+  montant: { type: Number, default: 0, min: 0 },          // coût retenu
+  piece: { type: mongoose.Schema.Types.ObjectId, ref: 'Stock', default: null }, // pièce prise du stock
+  quantite: { type: Number, default: 0 },
+  coutUnitaire: { type: Number, default: null },
+  stockPhysique: { type: Boolean, default: true },
+  depense: { type: mongoose.Schema.Types.ObjectId, ref: 'Depense', default: null }, // frais payés (caisse…)
+  date: { type: Date, default: Date.now },
+  par: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+});
 
 const stockSchema = new mongoose.Schema({
   categorie: {
@@ -82,6 +95,29 @@ const stockSchema = new mongoose.Schema({
   usage: { type: String, enum: USAGES, default: 'reparation', index: true },
   // ✅ TVA de vente propre à l'article (null = taux de la boutique)
   tauxTVA: { type: Number, default: null, min: 0, max: 100 },
+  // ✅ Appareil d'occasion acheté (usage « occasion ») : une ligne de stock par appareil,
+  //    coût exact = prix d'achat + frais (réparation, pièces…) ; sort du stock à la vente.
+  occasion: {
+    type: new mongoose.Schema({
+      numeroSerie: { type: String, trim: true, default: '' },
+      etat: { type: String, trim: true, default: '' },
+      accessoires: { type: String, trim: true, default: '' },
+      note: { type: String, trim: true, default: '' },
+      vendeur: {
+        nom: { type: String, trim: true, default: '' },
+        telephone: { type: String, trim: true, default: '' },
+        cin: { type: String, trim: true, default: '' },
+      },
+      dateAchat: { type: Date, default: Date.now },
+      prixAchat: { type: Number, default: 0, min: 0 },
+      modePaiement: { type: String, default: 'ESPECES' },
+      depense: { type: mongoose.Schema.Types.ObjectId, ref: 'Depense', default: null },
+      frais: [fraisOccasionSchema],
+      vente: { type: mongoose.Schema.Types.ObjectId, ref: 'VenteOccasion', default: null },
+      annuleLe: { type: Date, default: null },
+    }, { _id: false }),
+    default: undefined,
+  },
   isActive: { type: Boolean, default: true },
   createdBy: {
     type: mongoose.Schema.Types.ObjectId,
@@ -170,6 +206,7 @@ Stock.migrerIndex = async () => {
 Stock.filtreUsage = (cible) => {
   if (cible === 'reparation') return { usage: { $in: ['reparation', 'mixte', null] } };
   if (cible === 'vente') return { usage: { $in: ['vente', 'mixte'] } };
+  if (cible === 'occasion') return { usage: 'occasion' }; // ✅ onglet « Appareils d'occasion »
   return {};
 };
 /** true si l'article peut servir à cette cible. */

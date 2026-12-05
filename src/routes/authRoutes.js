@@ -25,5 +25,8 @@ router.get('/me', requireAuth, getMe);
 const colonnes = require('../controllers/colonnesController');
 router.get('/colonnes', requireAuth, colonnes.lire);
 router.put('/colonnes', requireAuth, colonnes.enregistrer);
+const nouveautes = require('../controllers/nouveautesController');
+router.get('/nouveautes', requireAuth, nouveautes.lire);
+router.post('/nouveautes/vues', requireAuth, nouveautes.marquerVues);
 
 module.exports = router;

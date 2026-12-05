@@ -78,10 +78,10 @@ const depensesEspeces = async (boutique, from, to) => {
       { type: { $ne: 'ACHAT' }, createdAt: { $gte: from, $lte: to } },
       { type: 'ACHAT', valideeLe: { $gte: from, $lte: to } },
     ],
-  }).select('numero type montant motifDiverse fournisseur').lean();
+  }).select('numero type montant motifDiverse fournisseur designation').lean();
   const details = deps.map((d) => ({
     depense: d._id, numero: d.numero, montant: round3(d.montant),
-    libelle: d.motifDiverse || d.fournisseur || (d.type === 'ACHAT' ? "Facture d'achat" : 'Dépense'),
+    libelle: d.motifDiverse || (d.type === 'OCCASION' ? d.designation : '') || d.fournisseur || (d.type === 'ACHAT' ? "Facture d'achat" : 'Dépense'),
   }));
   // ✅ Règlements fournisseur en espèces (paiements : sorties ; remboursements reçus : négatifs)
   details.push(...await require('./achatService').especesFournisseurs(boutique, from, to));

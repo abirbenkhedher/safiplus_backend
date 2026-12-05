@@ -32,6 +32,8 @@ router.post('/commissions/valider', requirePermission('commissions_valider'), id
 
 router.get('/ecritures', read, c.listEcritures);
 router.post('/ecritures', requirePermission('commissions_valider'), idempotent, c.createEcriture);
+router.get('/primes-benefice/apercu', requirePermission('commissions_valider'), c.apercuPrimeBenefice);
+router.post('/primes-benefice', requirePermission('commissions_valider'), idempotent, c.createPrimesBenefice);
 router.post('/ecritures/:id/annuler', requirePermission('operations_annuler'), idempotent, c.annulerEcriture);
 
 router.get('/paiements', read, c.listPaiements);

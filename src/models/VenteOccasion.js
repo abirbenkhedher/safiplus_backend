@@ -60,6 +60,30 @@ const venteOccasionSchema = new mongoose.Schema({
   },
 
   // ✅ Vente reprise d'un ancien dossier de réparation (catégorie « occasion ») : dates d'origine conservées
+  // ✅ Coût de l'appareil (bénéfice) : STOCK = sorti du stock au coût exact (prix d'achat
+  //    + frais avant la vente) ; MANUEL = prix d'achat saisi (ventes hors stock / reprises)
+  stock: { type: mongoose.Schema.Types.ObjectId, ref: 'Stock', default: null },
+  cout: {
+    prixAchat: { type: Number, default: null },
+    fraisAppareil: { type: Number, default: 0 },
+    total: { type: Number, default: null },
+    source: { type: String, enum: ['STOCK', 'MANUEL', null], default: null },
+    mouvement: { type: mongoose.Schema.Types.ObjectId, default: null },
+    stockPhysique: { type: Boolean, default: true },
+  },
+  // Frais après la vente (garantie, pièce changée…)
+  frais: [{
+    libelle: { type: String, trim: true, default: '' },
+    montant: { type: Number, default: 0, min: 0 },
+    piece: { type: mongoose.Schema.Types.ObjectId, ref: 'Stock', default: null },
+    quantite: { type: Number, default: 0 },
+    coutUnitaire: { type: Number, default: null },
+    stockPhysique: { type: Boolean, default: true },
+    depense: { type: mongoose.Schema.Types.ObjectId, ref: 'Depense', default: null },
+    date: { type: Date, default: Date.now },
+    par: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  }],
+
   origine: {
     reparation: { type: mongoose.Schema.Types.ObjectId, ref: 'Reparation', default: null },
     numero: { type: String, default: null },
@@ -79,6 +103,14 @@ venteOccasionSchema.plugin(tenantPlugin, { scope: 'boutique', requireBoutique: t
 const toM = (v) => Math.round((Number(v) || 0) * 1000);
 venteOccasionSchema.virtual('paye').get(function () {
   return (this.paiements || []).reduce((t, p) => t + toM(p.montant), 0) / 1000;
+});
+// ✅ Frais après la vente et marge (null = prix d'achat inconnu)
+venteOccasionSchema.virtual('fraisTotal').get(function () {
+  return (this.frais || []).reduce((t, f) => t + toM(f.montant), 0) / 1000;
+});
+venteOccasionSchema.virtual('marge').get(function () {
+  if (this.statut === 'annule' || this.cout?.total === null || this.cout?.total === undefined) return null;
+  return (toM(this.prix) - toM(this.cout.total) - (this.frais || []).reduce((t, f) => t + toM(f.montant), 0)) / 1000;
 });
 venteOccasionSchema.virtual('reste').get(function () {
   if (this.statut === 'annule') return 0;

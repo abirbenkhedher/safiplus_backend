@@ -11,7 +11,7 @@ const canRead = requireAnyPermission(['marques', 'marques:read', 'reparations'])
 router.get('/', canRead, marqueController.getAll);
 router.get('/:id', canRead, marqueController.getOne);
 // Creation rapide aussi possible depuis le formulaire de reparation
-router.post('/', requireAnyPermission(['marques', 'reparations']), marqueController.create);
+router.post('/', requireAnyPermission(['marques', 'reparations', 'stock']), marqueController.create);
 router.put('/:id', requirePermission('marques'), marqueController.update);
 router.delete('/:id', requirePermission('marques'), marqueController.delete);
 

@@ -12,7 +12,13 @@ const valorisation = require('../services/valorisationService');
 const { AppError } = require('../utils/appError');
 const achats = require('../services/achatService');
 
-const TYPES = ['REPARATION', 'DIVERSE', 'ACHAT'];
+const TYPES = ['REPARATION', 'DIVERSE', 'ACHAT', 'OCCASION'];
+// ✅ Dépenses créées par la vente occasion (achat / frais d'un appareil) : gérées là-bas
+const assertPasOccasionAuto = (d) => {
+  if (d?.type === 'OCCASION' && ['ACHAT_APPAREIL', 'FRAIS_APPAREIL'].includes(d.occasion?.categorie)) {
+    throw new AppError("Dépense liée à un appareil d'occasion : modifiez-la depuis « Vente occasion » (appareil ou vente)", 409, 'DEPENSE_OCCASION');
+  }
+};
 const UPLOAD_DIR = path.join(__dirname, '../../uploads/depenses');
 
 // ============================================================
@@ -198,15 +204,17 @@ exports.getStats = async (req, res) => {
     const reparation = pick('REPARATION');
     const diverse = pick('DIVERSE');
     const achat = pick('ACHAT');
+    const occasion = pick('OCCASION');
 
     res.json({
       success: true,
       data: {
-        total: Math.round((reparation.total + diverse.total + achat.total) * 1000) / 1000,
-        count: reparation.count + diverse.count + achat.count,
+        total: Math.round((reparation.total + diverse.total + achat.total + occasion.total) * 1000) / 1000,
+        count: reparation.count + diverse.count + achat.count + occasion.count,
         reparation,
         diverse,
         achat,
+        occasion,
       },
     });
   } catch (error) {
@@ -252,6 +260,11 @@ exports.create = async (req, res) => {
     famille: await checkFamille(famille),
     createdBy: req.user.id,
   };
+  if (type === 'OCCASION') {
+    doc.occasion = { categorie: 'GENERALE' };
+    doc.famille = null; // hors bénéfice des réparations
+    if (!doc.designation) throw new AppError('Indiquez la dépense (ex. publicité, transport)');
+  }
   if (type === 'ACHAT') {
     doc.lignes = await parseLignes(lignes);
     doc.prixSaisis = prixSaisis(req.body.prixSaisis);
@@ -278,6 +291,7 @@ exports.update = async (req, res) => {
   const depense = await Depense.findById(req.params.id);
   if (!depense || depense.isDeleted) throw new AppError('Dépense non trouvée', 404);
   assertTypePermission(req, depense.type);
+  assertPasOccasionAuto(depense);
   if (depense.statut === 'annulee') throw new AppError('Dépense annulée : modification impossible', 409);
   if (depense.type === 'ACHAT' && depense.statut !== 'brouillon') {
     throw new AppError("Facture d'achat validée : utilisez l'annulation (contre-écriture)", 409);
@@ -365,6 +379,7 @@ exports.annuler = async (req, res) => {
   const userId = req.user._id;
   const motif = String(req.body.motif || '').trim();
   if (!motif) throw new AppError("Le motif d'annulation est obligatoire");
+  assertPasOccasionAuto(await Depense.findById(req.params.id).select('type occasion').lean());
 
   const result = await withTransaction(async (session) => {
     const dep = await Depense.findOneAndUpdate(
@@ -410,6 +425,7 @@ exports.delete = async (req, res) => {
   const depense = await Depense.findById(req.params.id);
   if (!depense || depense.isDeleted) throw new AppError('Dépense non trouvée', 404);
   assertTypePermission(req, depense.type);
+  assertPasOccasionAuto(depense);
   if (depense.type === 'ACHAT' && depense.statut === 'validee') {
     throw new AppError("Facture d'achat validée : utilisez l'annulation", 409);
   }
