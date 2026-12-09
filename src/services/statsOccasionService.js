@@ -60,31 +60,43 @@ const resume = async (from, to, filtre = {}) => {
 //    Bénéfice détaillé, Vue d'ensemble)
 //  - une vente compte le jour où l'appareil est REMIS au client (statut vendu, dateVente)
 //  - marge = prix − coût de l'appareil (achat + frais avant vente) − frais après vente
-//  - ventes sans prix d'achat connu : hors marge, comptées à part
+//  - ventes sans prix d'achat saisi : coût 0 (tout le prix est bénéfice, comme une
+//    réparation sans pièce) — comptées à part pour information (nb_sans_cout)
 //  - dépenses de l'occasion (publicité, transport… : Dépense OCCASION « GENERALE ») :
-//    déduites du bénéfice, réparties entre catégories au prorata du CA
+//    déduites du bénéfice de LEUR catégorie (vente GSM / PC occasion) ; anciennes
+//    dépenses sans catégorie : réparties au prorata du CA
+//  - primes sur bénéfice : « occasion » (tout) au prorata du CA, ou d'une catégorie
 //  - les dépenses générales de l'atelier restent sur les réparations
 // ============================================================
 const aCout = (v) => v.cout?.total !== null && v.cout?.total !== undefined;
 const fraisApresM = (v) => (v.frais || []).reduce((t, f) => t + toM(f.montant), 0);
-const coutTotalM = (v) => toM(v.cout.total) + fraisApresM(v);
+const coutTotalM = (v) => toM(v.cout?.total) + fraisApresM(v); // prix d'achat inconnu = 0
 const pct = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : 0);
 
 /** Dépenses de l'occasion (hors achats d'appareils et frais d'appareils) sur la période. */
+/** { m: total, n, parCat: Map(idCatégorie → M), communM : sans catégorie (anciennes) } */
 const depensesOccasion = async (periode, filtre = {}) => {
-  const [d] = await Depense.aggregate([
+  const lignes = await Depense.aggregate([
     { $match: { ...filtre, isDeleted: false, type: 'OCCASION', 'occasion.categorie': 'GENERALE', statut: { $nin: ['annulee', 'brouillon'] }, dateDepense: { $gte: periode[0], $lte: periode[1] } } },
-    { $group: { _id: null, t: { $sum: '$montant' }, n: { $sum: 1 } } },
+    { $group: { _id: '$occasion.categorieVente', t: { $sum: '$montant' }, n: { $sum: 1 } } },
   ]);
-  return { m: toM(d?.t || 0), n: d?.n || 0 };
+  const parCat = new Map();
+  let m = 0; let n = 0; let communM = 0;
+  for (const l of lignes) {
+    const x = toM(l.t);
+    m += x; n += l.n;
+    if (l._id) parCat.set(String(l._id), x); else communM += x;
+  }
+  return { m, n, parCat, communM };
 };
 
 /** Agrégat d'un groupe de ventes remises (millimes). */
 const agreger = (ventes) => {
   const x = { nb: 0, caM: 0, coutM: 0, fraisM: 0, payeM: 0, nbSansCout: 0, caSansCoutM: 0 };
   for (const v of ventes) {
-    if (!aCout(v)) { x.nbSansCout += 1; x.caSansCoutM += toM(v.prix); continue; }
-    x.nb += 1; x.caM += toM(v.prix); x.coutM += toM(v.cout.total); x.fraisM += fraisApresM(v); x.payeM += payeM(v);
+    // ✅ Prix d'achat non saisi : coût 0 → la vente compte dans le bénéfice (info : nbSansCout)
+    if (!aCout(v)) { x.nbSansCout += 1; x.caSansCoutM += toM(v.prix); }
+    x.nb += 1; x.caM += toM(v.prix); x.coutM += toM(v.cout?.total); x.fraisM += fraisApresM(v); x.payeM += payeM(v);
   }
   return x;
 };
@@ -116,37 +128,49 @@ const ventesRemises = (periode, filtre = {}) => VenteOccasion.find({
 }).populate({ path: 'categorie', select: 'nom famille', populate: { path: 'famille', select: 'nom' } })
   .populate('client', 'nom phone').populate('marque', 'nom').populate('modele', 'nom').lean();
 
-/** Bénéfice occasion de la période : total + par catégorie (dépenses au prorata du CA). */
+/** Bénéfice occasion de la période : total + par catégorie (vente GSM / PC occasion…). */
 const beneficeParCategorie = async (from, to, filtre = {}) => {
   const periode = bornes(from, to);
   const [ventes, dep, primes] = await Promise.all([
     ventesRemises(periode, filtre), depensesOccasion(periode, filtre),
     require('./primesBeneficeService').primesParSource(periode[0], periode[1], filtre),
   ]);
-  const primesM = primes.occasionM;
+  const primesCats = primes.occasionCats || new Map();
+  const primesM = primes.occasionM + [...primesCats.values()].reduce((t, m) => t + m, 0);
   const total = agreger(ventes);
   const groupes = new Map();
-  for (const v of ventes) {
-    const k = String(v.categorie?._id || '—');
-    if (!groupes.has(k)) groupes.set(k, { categorie: v.categorie?.nom || 'Sans catégorie', famille: v.categorie?.famille?.nom || 'VENTE OCCASION', ventes: [] });
-    groupes.get(k).ventes.push(v);
+  const groupe = (k, nom, famille) => {
+    if (!groupes.has(k)) groupes.set(k, { cle: k, categorie: nom || 'Sans catégorie', famille: famille || 'VENTE OCCASION', ventes: [] });
+    return groupes.get(k);
+  };
+  for (const v of ventes) groupe(String(v.categorie?._id || '—'), v.categorie?.nom, v.categorie?.famille?.nom).ventes.push(v);
+  // Catégories avec dépenses ou primes mais sans vente remise dans la période
+  const sansVente = [...new Set([...dep.parCat.keys(), ...primesCats.keys()])].filter((k) => !groupes.has(k));
+  if (sansVente.length) {
+    const Categorie = require('../models/Categorie');
+    const cats = await Categorie.find({ _id: { $in: sansVente } }).select('nom').lean();
+    const noms = new Map(cats.map((c) => [String(c._id), c.nom]));
+    for (const k of sansVente) groupe(k, noms.get(k) || 'Catégorie supprimée');
   }
-  // Répartition des dépenses : au prorata du CA (ou du nombre si CA nul) ; arrondi reporté sur la dernière ligne
+  // Part commune (dépenses sans catégorie, primes « occasion » globales) : au prorata du CA
+  // (ou du nombre si CA nul) ; arrondi reporté sur la dernière ligne
   const lignes = [...groupes.values()].map((g) => ({ ...g, x: agreger(g.ventes) }));
-  let resteDepM = dep.m;
-  let restePrimesM = primesM;
+  let resteDepM = dep.communM;
+  let restePrimesM = primes.occasionM;
   lignes.sort((a, b) => b.x.caM - a.x.caM);
   const categories = lignes.map((l, i) => {
     const part = total.caM > 0 ? l.x.caM / total.caM : total.nb > 0 ? l.x.nb / total.nb : 1 / lignes.length;
     const dernier = i === lignes.length - 1;
-    const depM = dernier ? resteDepM : Math.round(dep.m * part);
-    const prM = dernier ? restePrimesM : Math.round(primesM * part);
-    resteDepM -= depM;
-    restePrimesM -= prM;
-    return { categorie: l.categorie.replace(/^VENTE\s+/i, ''), nom_complet: l.categorie, famille: l.famille, ...ligneBenefice(l.x, depM, prM) };
+    const depCommunM = dernier ? resteDepM : Math.round(dep.communM * part);
+    const prCommunM = dernier ? restePrimesM : Math.round(primes.occasionM * part);
+    resteDepM -= depCommunM;
+    restePrimesM -= prCommunM;
+    const depM = depCommunM + (dep.parCat.get(l.cle) || 0);
+    const prM = prCommunM + (primesCats.get(l.cle) || 0);
+    return { cle: l.cle, categorie: l.categorie.replace(/^VENTE\s+/i, ''), nom_complet: l.categorie, famille: l.famille, ...ligneBenefice(l.x, depM, prM) };
   });
   if (!lignes.length && (dep.m || primesM)) {
-    categories.push({ categorie: 'Dépenses sans vente', nom_complet: '', famille: 'VENTE OCCASION', ...ligneBenefice(agreger([]), dep.m, primesM) });
+    categories.push({ cle: '—', categorie: 'Dépenses sans vente', nom_complet: '', famille: 'VENTE OCCASION', ...ligneBenefice(agreger([]), dep.m, primesM) });
   }
   return { totaux: { ...ligneBenefice(total, dep.m, primesM), nb_depenses: dep.n }, categories, ventes };
 };
@@ -253,7 +277,7 @@ const statistiques = async (from, to) => {
         appareil: [v.marque?.nom, v.modele?.nom].filter(Boolean).join(' ') || '—',
         dateVente: v.dateVente, prix: v.prix,
         cout: v.cout?.total ?? null, source: v.cout?.source || null, frais: fromM(fraisApresM(v)),
-        marge: aCout(v) ? fromM(toM(v.prix) - coutTotalM(v)) : null,
+        marge: fromM(toM(v.prix) - coutTotalM(v)), // prix d'achat inconnu = 0
       }))
       .sort((a, b) => new Date(b.dateVente) - new Date(a.dateVente))
       .slice(0, 200),

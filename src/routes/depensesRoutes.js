@@ -28,6 +28,7 @@ const upload = multer({
 
 router.get('/', requireAuth, canRead, depensesController.getAll);
 router.get('/stats', requireAuth, canRead, depensesController.getStats);
+router.get('/categories-occasion', requireAuth, canRead, depensesController.categoriesOccasion);
 router.get('/:id', requireAuth, canRead, depensesController.getOne);
 router.post('/', requireAuth, canWrite, depensesController.create);
 router.put('/:id', requireAuth, canWrite, depensesController.update);

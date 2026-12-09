@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const Famille = require('../models/Famille');
+const Categorie = require('../models/Categorie');
 const path = require('path');
 const fs = require('fs');
 const Depense = require('../models/Depense');
@@ -113,18 +114,34 @@ const populateDepense = (q) => q
   .populate('valideePar', 'username firstName lastName')
   .populate('annuleePar', 'username firstName lastName')
   .populate('fournisseurRef', 'nom telephone adresse matriculeFiscal email') // ✅ impression de la facture d'achat
-  .populate('famille', 'nom');
+  .populate('famille', 'nom')
+  .populate('occasion.categorieVente', 'nom');
 
 // ============================================================
 // GET - Liste des dépenses avec filtres
 // ============================================================
 // ✅ Famille de la dépense : doit appartenir à la société (référentiel filtré par le tenant)
+/** ✅ Catégorie de vente occasion (VENTE GSM OCCASION, VENTE PC OCCASION…) d'une dépense occasion. */
+const checkCategorieOccasion = async (id) => {
+  if (!id) throw new AppError('Choisissez la catégorie : vente GSM occasion ou vente PC occasion');
+  if (!mongoose.isValidObjectId(id)) throw new AppError('Catégorie occasion invalide');
+  const c = await Categorie.findById(id).select('nom').lean();
+  if (!c || !/occasion/i.test(c.nom)) throw new AppError('Catégorie occasion invalide');
+  return c._id;
+};
+
 const checkFamille = async (id) => {
   if (!id) return null;
   if (!mongoose.isValidObjectId(id)) throw new AppError('Famille invalide');
   const f = await Famille.findById(id).select('_id').lean();
   if (!f) throw new AppError('Famille introuvable');
   return f._id;
+};
+
+// ✅ Catégories de la vente occasion (vente GSM occasion, vente PC occasion…) : choix d'une dépense / prime
+exports.categoriesOccasion = async (req, res) => {
+  const cats = await Categorie.find({ nom: /occasion/i }).sort({ ordre: 1, nom: 1 }).select('nom').lean();
+  res.json({ success: true, data: cats });
 };
 
 exports.getAll = async (req, res) => {
@@ -140,6 +157,10 @@ exports.getAll = async (req, res) => {
 
     const dates = buildDateFilter(dateDebut, dateFin);
     if (dates) query.dateDepense = dates;
+    // ✅ Vente occasion : une catégorie (GSM / PC occasion)
+    if (req.query.categorieVente && mongoose.isValidObjectId(req.query.categorieVente)) {
+      query['occasion.categorieVente'] = new mongoose.Types.ObjectId(String(req.query.categorieVente));
+    }
 
     if (search) {
       const s = String(search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -205,6 +226,16 @@ exports.getStats = async (req, res) => {
     const diverse = pick('DIVERSE');
     const achat = pick('ACHAT');
     const occasion = pick('OCCASION');
+    // ✅ Vente occasion : détail par catégorie (vente GSM occasion / vente PC occasion)
+    const parCat = await Depense.aggregate([
+      { $match: { ...match, type: 'OCCASION' } },
+      { $group: { _id: '$occasion.categorieVente', total: { $sum: '$montant' }, count: { $sum: 1 } } },
+    ]);
+    const noms = new Map((await Categorie.find({ _id: { $in: parCat.map((x) => x._id).filter(Boolean) } }).select('nom').lean())
+      .map((c) => [String(c._id), c.nom]));
+    occasion.categories = parCat
+      .map((x) => ({ categorie: x._id || null, nom: x._id ? noms.get(String(x._id)) || 'Catégorie supprimée' : 'Non précisée', total: Math.round(x.total * 1000) / 1000, count: x.count }))
+      .sort((a, b) => b.total - a.total);
 
     res.json({
       success: true,
@@ -261,7 +292,7 @@ exports.create = async (req, res) => {
     createdBy: req.user.id,
   };
   if (type === 'OCCASION') {
-    doc.occasion = { categorie: 'GENERALE' };
+    doc.occasion = { categorie: 'GENERALE', categorieVente: await checkCategorieOccasion(req.body.categorieVente) };
     doc.famille = null; // hors bénéfice des réparations
     if (!doc.designation) throw new AppError('Indiquez la dépense (ex. publicité, transport)');
   }
@@ -303,6 +334,9 @@ exports.update = async (req, res) => {
   ];
   if (req.body.famille !== undefined) depense.famille = await checkFamille(req.body.famille);
   if (depense.type !== 'ACHAT') allowed.push('montant');
+  if (depense.type === 'OCCASION' && req.body.categorieVente !== undefined) {
+    depense.set('occasion.categorieVente', await checkCategorieOccasion(req.body.categorieVente));
+  }
   const before = depense.toObject();
   allowed.forEach((k) => { if (req.body[k] !== undefined) depense[k] = req.body[k]; });
   if (depense.type === 'ACHAT' && req.body.lignes !== undefined) {

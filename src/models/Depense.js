@@ -95,6 +95,10 @@ const depenseSchema = new mongoose.Schema({
     categorie: { type: String, enum: ['ACHAT_APPAREIL', 'FRAIS_APPAREIL', 'GENERALE', null], default: null },
     stock: { type: mongoose.Schema.Types.ObjectId, ref: 'Stock', default: null },
     vente: { type: mongoose.Schema.Types.ObjectId, ref: 'VenteOccasion', default: null },
+    // ✅ Partie de la vente occasion concernée (catégorie « VENTE GSM OCCASION », « VENTE PC
+    //    OCCASION »…) : la dépense est déduite du bénéfice de CETTE catégorie.
+    //    null (anciennes dépenses) = répartie entre catégories au prorata du CA.
+    categorieVente: { type: mongoose.Schema.Types.ObjectId, ref: 'Categorie', default: null },
   },
 
   // Catégorie libre uniquement pour DIVERSE

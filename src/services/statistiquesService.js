@@ -1484,7 +1484,7 @@ exports.getBeneficeFamilles = async (from, to) => {
   const familleOccasion = avecOccasion ? {
     cle: "VENTE_OCCASION", famille: "VENTE OCCASION", occasion: true,
     ...ligneOcc(occ.totaux),
-    categories: occ.categories.map((c) => ({ categorie: c.categorie, ...ligneOcc(c) })).sort((a, b) => b.benefice - a.benefice),
+    categories: occ.categories.map((c) => ({ cle: c.cle, categorie: c.categorie, ...ligneOcc(c) })).sort((a, b) => b.benefice - a.benefice),
   } : null;
   const totaux = ajusterPrimes({ ...R.totaux, ...resume(C.totaux) }, primesFamilles);
   const somme = (k) => r3((totaux[k] || 0) + (familleOccasion?.[k] || 0));

@@ -372,7 +372,12 @@ async function main() {
     r = await api('POST', `/ventes-occasion/${vs._id}/frais`, o({ body: { libelle: 'Garantie', montant: 20, modePaiement: 'ESPECES' } }));
     check('Frais après la vente : marge 130', r.status === 201 && r.body.data?.marge === 130, r.body.data?.marge);
     r = await api('POST', '/depenses', o({ body: { type: 'OCCASION', montant: 30, designation: 'Publicité Facebook', modePaiement: 'ESPECES' } }));
-    check('Dépense générale occasion (Dépenses)', r.status === 201 && r.body.data?.occasion?.categorie === 'GENERALE', r.body);
+    check('Dépense occasion sans catégorie (GSM / PC) : refusée', r.status === 400, r.body);
+    r = await api('POST', '/depenses', o({ body: { type: 'OCCASION', montant: 30, designation: 'Publicité Facebook', modePaiement: 'ESPECES', categorieVente: catGsm } }));
+    check('Dépense générale occasion (Dépenses)', r.status === 201 && r.body.data?.occasion?.categorie === 'GENERALE'
+      && String(r.body.data?.occasion?.categorieVente) === String(catGsm), r.body);
+    r = await api('GET', '/depenses/categories-occasion', o());
+    check('Dépenses : catégories occasion (GSM + PC)', r.status === 200 && r.body.data?.length === 2, r.body);
     const sb = (await api('GET', `/statistiques/ventes-occasion?${per}`, o())).body;
     const bv = sb.benefice?.ventes?.find((x) => x.numero === vs.numero);
     check('Statistiques : marge de la vente 130, dépenses générales 30, net = brut − 30', bv?.marge === 130 && sb.benefice.depenses_generales === 30
@@ -505,6 +510,31 @@ async function main() {
     check('Prime annulée : bénéfice rétabli', r.status === 200 && mil(f4.totaux_avec_occasion?.benefice) === mil(f2.totaux_avec_occasion?.benefice) - 7000, f4.totaux_avec_occasion);
     r = await api('POST', '/remuneration/primes-benefice', o({ body: { cible: 'occasion', du, au, mode: 'pct_chacun', taux: 150, beneficiaires: [repId] } }));
     check('Prime : pourcentage > 100 refusé', r.status === 400, r.body);
+
+    // ---------- ✅ Bénéfice par catégorie : vente GSM occasion / vente PC occasion ----------
+    const catPc = cats.find((c) => c.nom === 'INFORMATIQUE OCCASION')._id;
+    const ligneCat = (x, id) => (x.famille_occasion?.categories || []).find((c) => c.cle === String(id));
+    let g0 = await bf();
+    r = await api('POST', '/depenses', o({ body: { type: 'OCCASION', montant: 40, designation: 'Transport PC', modePaiement: 'VIREMENT', categorieVente: catPc } }));
+    let g1 = await bf();
+    check('Dépense PC occasion : déduite de PC seulement (GSM inchangé)', r.status === 201
+      && mil(ligneCat(g1, catGsm)?.benefice) === mil(ligneCat(g0, catGsm)?.benefice)
+      && mil(ligneCat(g1, catPc)?.depenses_directes) === 40000
+      && mil(g1.famille_occasion?.benefice) === mil(g0.famille_occasion?.benefice) - 40000, { g0: g0.famille_occasion?.categories, g1: g1.famille_occasion?.categories });
+    r = await api('GET', `/remuneration/primes-benefice/apercu?cible=occasion&categorie=${catGsm}&du=${du}&au=${au}`, o());
+    const bGsm = r.body.data?.benefice;
+    check('Prime : aperçu vente GSM occasion = bénéfice de la catégorie', r.status === 200 && mil(bGsm) === mil(ligneCat(g1, catGsm)?.benefice_cloture)
+      && r.body.data?.source?.nom === 'GSM OCCASION', r.body);
+    r = await api('POST', '/remuneration/primes-benefice', o({ body: { cible: 'occasion', categorie: catGsm, du, au, mode: 'fixe', montant: 10, beneficiaires: [ownerId] } }));
+    let g2 = await bf();
+    check('Prime GSM occasion : déduite de GSM seulement', r.status === 201 && String(r.body.data?.ecritures?.[0]?.sourceBenefice?.categorie) === String(catGsm)
+      && mil(ligneCat(g2, catGsm)?.benefice) === mil(ligneCat(g1, catGsm)?.benefice) - 10000
+      && mil(ligneCat(g2, catPc)?.benefice) === mil(ligneCat(g1, catPc)?.benefice), { g1: g1.famille_occasion?.categories, g2: g2.famille_occasion?.categories });
+    r = await api('GET', `/remuneration/primes-benefice/apercu?cible=occasion&du=${du}&au=${au}`, o());
+    check('Prime : « Vente occasion » (toute) reste disponible', r.status === 200 && r.body.data?.source?.nom === 'Vente occasion'
+      && mil(r.body.data?.benefice) === mil(g2.famille_occasion?.benefice_cloture), r.body.data);
+    const sansAchat = (await api('GET', `/statistiques/ventes-occasion?from=${du}&to=${au}`, o())).body.benefice;
+    check("Vente sans prix d'achat : comptée avec un coût 0", sansAchat?.nb_sans_cout >= 1 && sansAchat.nb_avec_cout === sansAchat.nb_vendues, sansAchat && { ...sansAchat, ventes: undefined });
   } finally {
     server.kill();
     await mongoose.disconnect();

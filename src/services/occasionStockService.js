@@ -99,11 +99,19 @@ const liste = async ({ tous } = {}) => {
 const getOne = async (id) => vue(await Stock.findById((await charger(id))._id).populate(POPULATE));
 
 /** Dépense de la partie occasion (caisse si espèces). */
-const creerDepense = async ({ montant, mode, designation, fournisseur = '', categorie, stock = null, vente = null, date, userId, session }) => {
+const creerDepense = async ({ montant, mode, designation, fournisseur = '', categorie, stock = null, vente = null, categorieVente = null, date, userId, session }) => {
+  // ✅ Catégorie de vente (GSM / PC occasion) : celle de l'appareil ou de la vente
+  let catVente = categorieVente;
+  if (!catVente && (stock || vente)) {
+    const src = vente
+      ? await require('../models/VenteOccasion').findById(vente).select('categorie').session(session || null).lean()
+      : await Stock.findById(stock).select('categorie').session(session || null).lean();
+    catVente = src?.categorie || null;
+  }
   const [d] = await Depense.create([{
     type: 'OCCASION', montant: round3(montant), modePaiement: lireMode(mode), designation,
     fournisseur, dateDepense: date || new Date(), createdBy: userId,
-    occasion: { categorie, stock, vente },
+    occasion: { categorie, stock, vente, categorieVente: catVente },
   }], so(session));
   return d;
 };

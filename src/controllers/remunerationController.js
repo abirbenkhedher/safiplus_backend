@@ -422,12 +422,12 @@ exports.apercuPrimeBenefice = async (req, res) => {
 
 exports.createPrimesBenefice = async (req, res) => {
   const primes = require('../services/primesBeneficeService');
-  const { cible, famille, du, au, mode, taux, montant } = req.body;
+  const { cible, famille, categorie, du, au, mode, taux, montant } = req.body;
   const ids = [...new Set((req.body.beneficiaires || []).map(String))];
   if (!ids.length) throw new AppError('Choisissez au moins un bénéficiaire');
   for (const id of ids) await assertReparateur(req, id);
   if (!isJour(du) || !isJour(au)) throw new AppError('Période invalide');
-  const ap = await primes.apercu({ cible, famille, du, au });
+  const ap = await primes.apercu({ cible, famille, categorie, du, au });
   // Bénéfice nul ou négatif : pas de prime sur bénéfice
   if (!(ap.benefice > 0)) throw new AppError(`Pas de bénéfice sur cette période (${ap.benefice} DT) : prime impossible`, 409);
   const montants = primes.repartir({ mode, taux, montant, benefice: ap.benefice, nb: ids.length });
@@ -438,7 +438,7 @@ exports.createPrimesBenefice = async (req, res) => {
   const libelle = primes.libelleDe({ mode, taux, nom: ap.source.nom, du, au, nb: ids.length });
   const groupe = new mongoose.Types.ObjectId().toString();
   const sourceBenefice = {
-    cible: ap.source.cible, famille: ap.source.famille, nom: ap.source.nom,
+    cible: ap.source.cible, famille: ap.source.famille, categorie: ap.source.categorie || null, nom: ap.source.nom,
     du: new Date(du), au: new Date(`${au}T23:59:59.999Z`), mode,
     taux: mode === 'fixe' ? null : Number(taux), benefice: ap.benefice, groupe,
   };

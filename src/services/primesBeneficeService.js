@@ -10,7 +10,8 @@ const { AppError } = require('../utils/appError');
 // Une prime (écriture « prime » validée, non annulée) réduit le bénéfice des
 // statistiques à sa DATE :
 //  - source famille  → bénéfice de cette famille
-//  - source occasion → bénéfice de la vente occasion
+//  - source occasion → bénéfice de la vente occasion (toute, au prorata du CA de ses
+//    catégories ; ou d'une catégorie : vente GSM occasion, vente PC occasion…)
 //  - source total ou prime ordinaire (sans source) → bénéfice total
 // Les salaires et ajustements ne sont pas déduits. Une prime annulée (contre-écriture)
 // ne compte plus : le bénéfice est rétabli.
@@ -44,11 +45,12 @@ const primesActives = async (periode, filtre = {}, extra = {}) => {
 
 /**
  * Primes de la période par source (millimes) :
- * { familles: Map(idFamille → M), occasionM, totalM, nb }
+ * { familles: Map(idFamille → M), occasionM (toute l'occasion), occasionCats: Map(idCatégorie → M), totalM, nb }
  */
 const primesParSource = async (from, to, filtre = {}) => {
   const primes = await primesActives(bornes(from, to), filtre);
   const familles = new Map();
+  const occasionCats = new Map();
   let occasionM = 0;
   let totalM = 0;
   for (const p of primes) {
@@ -57,10 +59,13 @@ const primesParSource = async (from, to, filtre = {}) => {
     if (s?.cible === 'famille' && s.famille) {
       const k = String(s.famille);
       familles.set(k, (familles.get(k) || 0) + m);
+    } else if (s?.cible === 'occasion' && s.categorie) {
+      const k = String(s.categorie);
+      occasionCats.set(k, (occasionCats.get(k) || 0) + m);
     } else if (s?.cible === 'occasion') occasionM += m;
     else totalM += m;
   }
-  return { familles, occasionM, totalM, nb: primes.length };
+  return { familles, occasionM, occasionCats, totalM, nb: primes.length };
 };
 
 const sommeFamillesM = (p) => [...p.familles.values()].reduce((t, m) => t + m, 0);
@@ -71,9 +76,16 @@ const sommeFamillesM = (p) => [...p.familles.values()].reduce((t, m) => t + m, 0
 const CIBLES = ['famille', 'occasion', 'total'];
 const isJour = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
 
-const lireSource = async ({ cible, famille }) => {
+const lireSource = async ({ cible, famille, categorie }) => {
   if (!CIBLES.includes(cible)) throw new AppError('Source : famille, occasion ou total');
-  if (cible !== 'famille') return { cible, famille: null, nom: cible === 'occasion' ? 'Vente occasion' : 'Bénéfice total' };
+  if (cible === 'occasion' && categorie) {
+    // ✅ Une catégorie de la vente occasion (vente GSM occasion, vente PC occasion…)
+    if (!mongoose.isValidObjectId(categorie)) throw new AppError('Catégorie occasion invalide');
+    const c = await require('../models/Categorie').findById(categorie).select('nom').lean();
+    if (!c || !/occasion/i.test(c.nom)) throw new AppError('Catégorie occasion introuvable', 404);
+    return { cible, famille: null, categorie: c._id, nom: c.nom };
+  }
+  if (cible !== 'famille') return { cible, famille: null, categorie: null, nom: cible === 'occasion' ? 'Vente occasion' : 'Bénéfice total' };
   if (!mongoose.isValidObjectId(famille)) throw new AppError('Famille invalide');
   const f = await Famille.findById(famille).select('nom').lean();
   if (!f) throw new AppError('Famille introuvable', 404);
@@ -84,17 +96,21 @@ const lireSource = async ({ cible, famille }) => {
 const derniereFin = async (source) => {
   const extra = { 'sourceBenefice.cible': source.cible };
   if (source.famille) extra['sourceBenefice.famille'] = source.famille;
+  // Occasion : chaque catégorie a sa propre suite de périodes (null = toute l'occasion)
+  if (source.cible === 'occasion') extra['sourceBenefice.categorie'] = source.categorie || null;
   const primes = await primesActives([new Date(0), new Date(8.64e15)], {}, extra);
   const fins = primes.map((p) => p.sourceBenefice?.au).filter(Boolean).map((d) => new Date(d).getTime());
   return fins.length ? new Date(Math.max(...fins)) : null;
 };
 
-const apercu = async ({ cible, famille, du, au }) => {
-  const source = await lireSource({ cible, famille });
+const apercu = async ({ cible, famille, categorie, du, au }) => {
+  const source = await lireSource({ cible, famille, categorie });
   const fin = await derniereFin(source);
   const lendemain = fin ? new Date(fin.getTime() + 864e5).toISOString().slice(0, 10) : null;
   if (!isJour(du) || !isJour(au)) {
-    return { source, derniere_fin: fin ? fin.toISOString().slice(0, 10) : null, du_conseille: lendemain };
+    // ✅ Catégories de la vente occasion (choix : vente GSM occasion, vente PC occasion…)
+    const categoriesOccasion = await require('../models/Categorie').find({ nom: /occasion/i }).sort({ ordre: 1, nom: 1 }).select('nom').lean();
+    return { source, derniere_fin: fin ? fin.toISOString().slice(0, 10) : null, du_conseille: lendemain, categories_occasion: categoriesOccasion };
   }
   if (du > au) throw new AppError('La date « du » doit précéder la date « au »');
 
@@ -102,6 +118,8 @@ const apercu = async ({ cible, famille, du, au }) => {
   let ligne;
   if (cible === 'famille') {
     ligne = stats.familles.find((f) => f.cle === String(source.famille)) || null;
+  } else if (cible === 'occasion' && source.categorie) {
+    ligne = (stats.famille_occasion?.categories || []).find((c) => c.cle === String(source.categorie)) || null;
   } else if (cible === 'occasion') {
     ligne = stats.famille_occasion || null;
   } else {

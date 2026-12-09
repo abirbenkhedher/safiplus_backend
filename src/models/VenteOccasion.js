@@ -109,8 +109,9 @@ venteOccasionSchema.virtual('fraisTotal').get(function () {
   return (this.frais || []).reduce((t, f) => t + toM(f.montant), 0) / 1000;
 });
 venteOccasionSchema.virtual('marge').get(function () {
-  if (this.statut === 'annule' || this.cout?.total === null || this.cout?.total === undefined) return null;
-  return (toM(this.prix) - toM(this.cout.total) - (this.frais || []).reduce((t, f) => t + toM(f.montant), 0)) / 1000;
+  // ✅ Prix d'achat non saisi : coût 0 (tout le prix est bénéfice), comme dans les statistiques
+  if (this.statut === 'annule') return null;
+  return (toM(this.prix) - toM(this.cout?.total) -(this.frais || []).reduce((t, f) => t + toM(f.montant), 0)) / 1000;
 });
 venteOccasionSchema.virtual('reste').get(function () {
   if (this.statut === 'annule') return 0;

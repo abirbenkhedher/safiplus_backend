@@ -25,6 +25,8 @@ const ecritureSchema = new mongoose.Schema({
     type: new mongoose.Schema({
       cible: { type: String, enum: ['famille', 'occasion', 'total'], required: true },
       famille: { type: mongoose.Schema.Types.ObjectId, ref: 'Famille', default: null },
+      // ✅ cible occasion : catégorie (vente GSM / PC occasion) ; null = toute la vente occasion
+      categorie: { type: mongoose.Schema.Types.ObjectId, ref: 'Categorie', default: null },
       nom: { type: String, default: '' },
       du: { type: Date, required: true },
       au: { type: Date, required: true },
