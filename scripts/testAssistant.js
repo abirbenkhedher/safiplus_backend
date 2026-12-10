@@ -118,6 +118,8 @@ async function unitaires() {
   const fe = svc.choisirFiches({ question: 'Stock insuffisant', modules: tous, erreur: true }).map((f) => f.titre);
   check('Explication d\'erreur : la fiche des messages d\'erreur est toujours jointe (en premier)', /Messages d'erreur/.test(fe[0]) && fe.length <= 4, fe);
   check('Question « sms » → fiche SMS', titres('comment envoyer un sms au client').includes('Envoyer un SMS au client'), titres('comment envoyer un sms au client'));
+  const sansSms = svc.choisirFiches({ question: 'comment envoyer un sms au client', modules: { ...tous, sms: false } }).map((f) => f.titre);
+  check("Société sans l'option SMS : la fiche SMS n'est jamais proposée", !sansSms.includes('Envoyer un SMS au client'), sansSms);
   const ancien = process.env.ASSISTANT_API_KEY; delete process.env.ASSISTANT_API_KEY;
   check('Sans clé API : assistant inactif', svc.estActif() === false);
   if (ancien) process.env.ASSISTANT_API_KEY = ancien;

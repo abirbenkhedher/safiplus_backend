@@ -20,7 +20,7 @@ const { AppError } = require('../utils/appError');
 //  - encaissement : réparti sur les échéances non soldées, de la plus ancienne à la plus récente
 //  - popup d'échéance : une seule fois par personne et par échéance (echeances[].vuPar)
 // ============================================================
-const OCCASION_RE = /occasion/i;
+const { OCCASION_RE, filtreCategoriesOccasion, categorieOccasion } = require('../utils/categoriesOccasion');
 const FAMILLE_OCCASION = 'VENTE OCCASION';
 const CATEGORIES_DEFAUT = ['GSM OCCASION', 'INFORMATIQUE OCCASION'];
 const ETATS_DEFAUT = ['État neuf', 'Très bon état', 'Bon état', 'État correct', 'Retour client', 'Accessoires manquants'];
@@ -46,7 +46,7 @@ const creer = async (Model, data) => {
 
 /** Catégories occasion + leurs états. Crée famille / catégories / états s'il n'y en a aucun. */
 const referentiel = async () => {
-  let cats = await Categorie.find({ nom: OCCASION_RE }).sort({ ordre: 1, nom: 1 }).lean();
+  let cats = await Categorie.find(await filtreCategoriesOccasion()).sort({ ordre: 1, nom: 1 }).lean();
   if (!cats.length) {
     const fam = (await Famille.findOne({ nom: FAMILLE_OCCASION })) || (await creer(Famille, { nom: FAMILLE_OCCASION, ordre: 99 }))
       || (await Famille.findOne({ nom: FAMILLE_OCCASION }));
@@ -55,7 +55,7 @@ const referentiel = async () => {
       if (!c) continue;
       for (const [i, etat] of ETATS_DEFAUT.entries()) await creer(Panne, { nom: etat, categorie: c._id, ordre: i });
     }
-    cats = await Categorie.find({ nom: OCCASION_RE }).sort({ ordre: 1, nom: 1 }).lean();
+    cats = await Categorie.find(await filtreCategoriesOccasion()).sort({ ordre: 1, nom: 1 }).lean();
   }
   const etats = await Panne.find({ categorie: { $in: cats.map((c) => c._id) }, isActive: { $ne: false } })
     .sort({ ordre: 1, nom: 1 }).select('nom categorie').lean();
@@ -80,8 +80,8 @@ const modeStockActif = async () => {
 const ajouterEtat = async (body) => {
   const nom = String(body?.nom || '').trim().replace(/\s+/g, ' ');
   if (nom.length < 2 || nom.length > 60) throw new AppError("Nom de l'état : 2 à 60 caractères");
-  const cat = await Categorie.findById(oid(body?.categorie, 'Catégorie')).select('nom').lean();
-  if (!cat || !OCCASION_RE.test(cat.nom)) throw new AppError('Catégorie occasion invalide');
+  const cat = await categorieOccasion(oid(body?.categorie, 'Catégorie'));
+  if (!cat) throw new AppError('Catégorie occasion invalide');
   const existe = await Panne.findOne({ categorie: cat._id, nom }).collation({ locale: 'fr', strength: 1 }).lean(); // sans casse ni accents
   if (existe) {
     if (existe.isActive === false) await Panne.updateOne({ _id: existe._id }, { $set: { isActive: true } });
@@ -151,8 +151,8 @@ const verifierCouverture = (vente) => {
 };
 
 const verifierCategorie = async (id) => {
-  const c = await Categorie.findById(oid(id, 'Catégorie')).select('nom').lean();
-  if (!c || !OCCASION_RE.test(c.nom)) throw new AppError('Catégorie occasion invalide (GSM occasion ou Informatique occasion)');
+  const c = await categorieOccasion(oid(id, 'Catégorie'));
+  if (!c) throw new AppError('Catégorie occasion invalide (catégorie de la famille Vente occasion)');
 };
 
 const lireMode = (m) => (MODES.includes(m) ? m : 'ESPECES');

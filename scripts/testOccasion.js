@@ -458,10 +458,10 @@ async function main() {
     const f0 = await bf();
     r = await ap('cible=occasion');
     const B0 = r.body.data?.benefice;
-    check('Prime : aperçu = bénéfice net occasion réel (> 0)', r.status === 200 && B0 > 0 && mil(B0) === mil(f0.famille_occasion?.benefice), { ap: r.body, fo: f0.famille_occasion?.benefice });
+    check('Prime : aperçu = bénéfice net occasion réel (> 0)', r.status === 200 && B0 > 0 && mil(B0) === mil(f0.famille_occasion?.benefice_final), { ap: r.body, fo: f0.famille_occasion?.benefice_final });
     r = await ap('cible=total');
     check('Prime : aperçu total = bénéfice net CLÔTURÉ (atelier + occasion)', r.status === 200 && r.body.data?.base === 'cloture'
-      && mil(r.body.data?.benefice) === mil((f0.totaux_avec_occasion || f0.totaux)?.benefice_cloture), { ap: r.body.data, t: f0.totaux_avec_occasion });
+      && mil(r.body.data?.benefice) === mil((f0.totaux_avec_occasion || f0.totaux)?.benefice_final_cloture), { ap: r.body.data, t: f0.totaux_avec_occasion });
     r = await api('GET', `/remuneration/primes-benefice/apercu?cible=occasion&du=${du}&au=${au}`, rp());
     check('Prime : aperçu réservé à la validation des commissions', r.status === 403, r.status);
     r = await api('POST', '/remuneration/primes-benefice', o({ body: { cible: 'occasion', du, au, mode: 'pct_chacun', taux: 10, beneficiaires: [ownerId, repId] } }));
@@ -472,17 +472,17 @@ async function main() {
       && /^Prime 10 % bénéfice Vente occasion du /.test(ec[0]?.libelle || ''), r.body);
     let f1 = await bf();
     check('Prime : déduite du bénéfice occasion, réparations inchangées',
-      mil(f1.famille_occasion?.benefice) === mil(B0) - 2 * Math.round(p1) && mil(f1.famille_occasion?.primes) === 2 * Math.round(p1)
-      && mil(f1.totaux?.benefice) === mil(f0.totaux?.benefice)
-      && mil(f1.totaux_avec_occasion?.benefice) === mil(f1.totaux?.benefice) + mil(f1.famille_occasion?.benefice), { fo: f1.famille_occasion, t: f1.totaux_avec_occasion });
+      mil(f1.famille_occasion?.benefice_final) === mil(B0) - 2 * Math.round(p1) && mil(f1.famille_occasion?.primes) === 2 * Math.round(p1)
+      && mil(f1.totaux?.benefice_final) === mil(f0.totaux?.benefice_final)
+      && mil(f1.totaux_avec_occasion?.benefice_final) === mil(f1.totaux?.benefice_final) + mil(f1.famille_occasion?.benefice_final), { fo: f1.famille_occasion, t: f1.totaux_avec_occasion });
     check('Prime : catégories occasion = famille (primes réparties)',
-      f1.famille_occasion.categories.reduce((t, c) => t + mil(c.benefice), 0) === mil(f1.famille_occasion.benefice), f1.famille_occasion.categories);
+      f1.famille_occasion.categories.reduce((t, c) => t + mil(c.benefice_final), 0) === mil(f1.famille_occasion.benefice_final), f1.famille_occasion.categories);
     r = await api('GET', `/statistiques/benefice?from=${du}&to=${au}`, o());
     check('Onglet Bénéfices : occasion et total après prime',
-      mil(r.body.occasion?.benefice) === mil(f1.famille_occasion.benefice) && mil(r.body.primes) === 2 * Math.round(p1)
+      mil(r.body.occasion?.benefice) === mil(f1.famille_occasion.benefice_final) && mil(r.body.primes) === 2 * Math.round(p1)
       && mil(r.body.benefice_total_avec_occasion) === mil(r.body.benefice_net) + mil(r.body.occasion?.benefice), r.body.occasion);
     r = await ap('cible=occasion');
-    check('Aperçu suivant : bénéfice après primes + « du » conseillé = lendemain', mil(r.body.data?.benefice) === mil(f1.famille_occasion.benefice)
+    check('Aperçu suivant : bénéfice après primes + « du » conseillé = lendemain', mil(r.body.data?.benefice) === mil(f1.famille_occasion.benefice_final)
       && r.body.data?.du_conseille === jour(2), r.body.data);
     const B1 = r.body.data.benefice;
     r = await ap('cible=total');
@@ -499,15 +499,15 @@ async function main() {
     const pTot = r.body.data?.ecritures?.[0];
     check('Prime fixe sur le bénéfice total', r.status === 201 && pTot?.montant === 5, r.body);
     let f3 = await bf();
-    check('Prime sur total : déduite du total général seulement', mil(f3.totaux_avec_occasion?.benefice) === mil(f2.totaux_avec_occasion?.benefice) - 5000
-      && mil(f3.famille_occasion?.benefice) === mil(f2.famille_occasion?.benefice) && mil(f3.primes?.total) === 5000, f3.primes);
+    check('Prime sur total : déduite du total général seulement', mil(f3.totaux_avec_occasion?.benefice_final) === mil(f2.totaux_avec_occasion?.benefice_final) - 5000
+      && mil(f3.famille_occasion?.benefice_final) === mil(f2.famille_occasion?.benefice_final) && mil(f3.primes?.total) === 5000, f3.primes);
     r = await api('POST', '/remuneration/ecritures', o({ body: { reparateur: repId, type: 'prime', montant: 7, libelle: 'Prime ordinaire' } }));
     await api('POST', '/remuneration/ecritures', o({ body: { reparateur: repId, type: 'ajustement', montant: 11, libelle: 'Ajustement' } }));
     f3 = await bf();
-    check('Prime ordinaire déduite du total, ajustement non', r.status === 201 && mil(f3.totaux_avec_occasion?.benefice) === mil(f2.totaux_avec_occasion?.benefice) - 12000, f3.totaux_avec_occasion);
+    check('Prime ordinaire déduite du total, ajustement non', r.status === 201 && mil(f3.totaux_avec_occasion?.benefice_final) === mil(f2.totaux_avec_occasion?.benefice_final) - 12000, f3.totaux_avec_occasion);
     r = await api('POST', `/remuneration/ecritures/${pTot?._id}/annuler`, o({ body: { motif: 'Erreur' } }));
     const f4 = await bf();
-    check('Prime annulée : bénéfice rétabli', r.status === 200 && mil(f4.totaux_avec_occasion?.benefice) === mil(f2.totaux_avec_occasion?.benefice) - 7000, f4.totaux_avec_occasion);
+    check('Prime annulée : bénéfice rétabli', r.status === 200 && mil(f4.totaux_avec_occasion?.benefice_final) === mil(f2.totaux_avec_occasion?.benefice_final) - 7000, f4.totaux_avec_occasion);
     r = await api('POST', '/remuneration/primes-benefice', o({ body: { cible: 'occasion', du, au, mode: 'pct_chacun', taux: 150, beneficiaires: [repId] } }));
     check('Prime : pourcentage > 100 refusé', r.status === 400, r.body);
 
@@ -518,23 +518,39 @@ async function main() {
     r = await api('POST', '/depenses', o({ body: { type: 'OCCASION', montant: 40, designation: 'Transport PC', modePaiement: 'VIREMENT', categorieVente: catPc } }));
     let g1 = await bf();
     check('Dépense PC occasion : déduite de PC seulement (GSM inchangé)', r.status === 201
-      && mil(ligneCat(g1, catGsm)?.benefice) === mil(ligneCat(g0, catGsm)?.benefice)
+      && mil(ligneCat(g1, catGsm)?.benefice_final) === mil(ligneCat(g0, catGsm)?.benefice_final)
       && mil(ligneCat(g1, catPc)?.depenses_directes) === 40000
-      && mil(g1.famille_occasion?.benefice) === mil(g0.famille_occasion?.benefice) - 40000, { g0: g0.famille_occasion?.categories, g1: g1.famille_occasion?.categories });
+      && mil(g1.famille_occasion?.benefice_final) === mil(g0.famille_occasion?.benefice_final) - 40000, { g0: g0.famille_occasion?.categories, g1: g1.famille_occasion?.categories });
     r = await api('GET', `/remuneration/primes-benefice/apercu?cible=occasion&categorie=${catGsm}&du=${du}&au=${au}`, o());
     const bGsm = r.body.data?.benefice;
-    check('Prime : aperçu vente GSM occasion = bénéfice de la catégorie', r.status === 200 && mil(bGsm) === mil(ligneCat(g1, catGsm)?.benefice_cloture)
+    check('Prime : aperçu vente GSM occasion = bénéfice de la catégorie', r.status === 200 && mil(bGsm) === mil(ligneCat(g1, catGsm)?.benefice_final_cloture)
       && r.body.data?.source?.nom === 'GSM OCCASION', r.body);
     r = await api('POST', '/remuneration/primes-benefice', o({ body: { cible: 'occasion', categorie: catGsm, du, au, mode: 'fixe', montant: 10, beneficiaires: [ownerId] } }));
     let g2 = await bf();
     check('Prime GSM occasion : déduite de GSM seulement', r.status === 201 && String(r.body.data?.ecritures?.[0]?.sourceBenefice?.categorie) === String(catGsm)
-      && mil(ligneCat(g2, catGsm)?.benefice) === mil(ligneCat(g1, catGsm)?.benefice) - 10000
-      && mil(ligneCat(g2, catPc)?.benefice) === mil(ligneCat(g1, catPc)?.benefice), { g1: g1.famille_occasion?.categories, g2: g2.famille_occasion?.categories });
+      && mil(ligneCat(g2, catGsm)?.benefice_final) === mil(ligneCat(g1, catGsm)?.benefice_final) - 10000
+      && mil(ligneCat(g2, catPc)?.benefice_final) === mil(ligneCat(g1, catPc)?.benefice_final), { g1: g1.famille_occasion?.categories, g2: g2.famille_occasion?.categories });
     r = await api('GET', `/remuneration/primes-benefice/apercu?cible=occasion&du=${du}&au=${au}`, o());
     check('Prime : « Vente occasion » (toute) reste disponible', r.status === 200 && r.body.data?.source?.nom === 'Vente occasion'
-      && mil(r.body.data?.benefice) === mil(g2.famille_occasion?.benefice_cloture), r.body.data);
+      && mil(r.body.data?.benefice) === mil(g2.famille_occasion?.benefice_final_cloture), r.body.data);
     const sansAchat = (await api('GET', `/statistiques/ventes-occasion?from=${du}&to=${au}`, o())).body.benefice;
     check("Vente sans prix d'achat : comptée avec un coût 0", sansAchat?.nb_sans_cout >= 1 && sansAchat.nb_avec_cout === sansAchat.nb_vendues, sansAchat && { ...sansAchat, ventes: undefined });
+
+    // ---------- ✅ Catégorie ajoutée à la main dans la famille VENTE OCCASION (comme les autres familles) ----------
+    const famOcc = await db.collection('familles').findOne({ nom: 'VENTE OCCASION' });
+    r = await api('POST', '/categories', o({ body: { nom: 'PLAYSTATION', famille: famOcc?._id } }));
+    const catPs = r.body.data?._id;
+    check('Catalogue : catégorie PLAYSTATION ajoutée à la famille VENTE OCCASION', r.status === 201 && !!catPs, r.body);
+    r = await api('GET', '/ventes-occasion/referentiel', o());
+    check('Vente occasion : PLAYSTATION proposée (famille VENTE OCCASION, sans « occasion » dans le nom)',
+      (r.body.data?.categories || []).some((c) => String(c._id) === String(catPs)), r.body.data?.categories?.map((c) => c.nom));
+    r = await api('GET', '/depenses/categories-occasion', o());
+    check('Dépenses occasion : PLAYSTATION proposée', (r.body.data || []).some((c) => String(c._id) === String(catPs)), r.body.data);
+    r = await api('POST', '/ventes-occasion', o({ body: { client: S.cli._id, categorie: catPs, objet: S.obj._id, marque: S.mar._id, etat: 'Bon état', prix: 300, acompte: 300, modePaiement: 'ESPECES', statut: 'vendu', prixAchat: 200 } }));
+    check('Vente PLAYSTATION acceptée', r.status === 201, r.body);
+    const gPs = await bf();
+    const lPs = (gPs.famille_occasion?.categories || []).find((c) => c.cle === String(catPs));
+    check('Bénéfice détaillé : PLAYSTATION = catégorie de la famille VENTE OCCASION (marge 100)', lPs && lPs.marge_directe === 100, gPs.famille_occasion?.categories);
   } finally {
     server.kill();
     await mongoose.disconnect();

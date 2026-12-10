@@ -27,7 +27,13 @@ const statusSchema = new mongoose.Schema({
   isEditableByReparateur: {
     type: Boolean,
     default: true
-  }
+  },
+  // ✅ Modèle de SMS de ce statut (option SMS) — cf. utils/smsModeles.js
+  //    actif null = par défaut (actif si un texte par défaut existe pour ce libellé) ; texte vide = texte par défaut
+  sms: {
+    actif: { type: Boolean, default: null },
+    texte: { type: String, trim: true, default: '', maxlength: 640 },
+  },
 }, {
   timestamps: true
 });

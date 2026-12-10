@@ -81,8 +81,8 @@ const lireSource = async ({ cible, famille, categorie }) => {
   if (cible === 'occasion' && categorie) {
     // ✅ Une catégorie de la vente occasion (vente GSM occasion, vente PC occasion…)
     if (!mongoose.isValidObjectId(categorie)) throw new AppError('Catégorie occasion invalide');
-    const c = await require('../models/Categorie').findById(categorie).select('nom').lean();
-    if (!c || !/occasion/i.test(c.nom)) throw new AppError('Catégorie occasion introuvable', 404);
+    const c = await require('../utils/categoriesOccasion').categorieOccasion(categorie);
+    if (!c) throw new AppError('Catégorie occasion introuvable', 404);
     return { cible, famille: null, categorie: c._id, nom: c.nom };
   }
   if (cible !== 'famille') return { cible, famille: null, categorie: null, nom: cible === 'occasion' ? 'Vente occasion' : 'Bénéfice total' };
@@ -109,7 +109,7 @@ const apercu = async ({ cible, famille, categorie, du, au }) => {
   const lendemain = fin ? new Date(fin.getTime() + 864e5).toISOString().slice(0, 10) : null;
   if (!isJour(du) || !isJour(au)) {
     // ✅ Catégories de la vente occasion (choix : vente GSM occasion, vente PC occasion…)
-    const categoriesOccasion = await require('../models/Categorie').find({ nom: /occasion/i }).sort({ ordre: 1, nom: 1 }).select('nom').lean();
+    const categoriesOccasion = await require('../utils/categoriesOccasion').categoriesOccasion('nom');
     return { source, derniere_fin: fin ? fin.toISOString().slice(0, 10) : null, du_conseille: lendemain, categories_occasion: categoriesOccasion };
   }
   if (du > au) throw new AppError('La date « du » doit précéder la date « au »');
@@ -125,8 +125,9 @@ const apercu = async ({ cible, famille, categorie, du, au }) => {
   } else {
     ligne = stats.totaux_avec_occasion || stats.totaux;
   }
-  // ✅ Bénéfice CLÔTURÉ : réparations sorties réparées et payées dans la période
-  //    (occasion : appareils vendus = remis au client) — primes déjà données déduites
+  // ✅ Bénéfice FINAL CLÔTURÉ : réparations sorties réparées et payées dans la période
+  //    (occasion : appareils vendus = remis au client), après les commissions imputables
+  //    et les primes déjà données (marge − charges − primes et commissions)
   const v = (k) => Number(ligne?.[k]) || 0;
   const detail = {
     base: 'cloture',
@@ -134,8 +135,9 @@ const apercu = async ({ cible, famille, categorie, du, au }) => {
     ca: v('ca_cloture'),
     marge_directe: v('marge_cloture'),
     depenses: v('depenses_cloture'),
-    primes_deja: v('primes'), // total : toutes les primes (familles + occasion + total)
-    benefice: v('benefice_cloture'),
+    benefice_net: v('benefice_cloture'),
+    primes_deja: v('primes_commissions_cloture'), // primes déjà données + commissions imputables
+    benefice: v('benefice_final_cloture'),
   };
   return {
     source, du, au, ...detail,

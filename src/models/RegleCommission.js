@@ -8,9 +8,13 @@ const tenantPlugin = require('./plugins/tenantPlugin');
 // Une règle déjà utilisée n'est jamais modifiée : nouvelle version.
 // ============================================================
 const CALC_TYPES = ['pourcentage', 'fixe_unite', 'forfait_intervention', 'palier'];
-// benefice_net : % du bénéfice net MENSUEL (TTC) = prix des dossiers − coût des pièces
-//                − part des dépenses imputées à la famille (calcul par période)
-const BASES = ['prix_vente', 'main_oeuvre', 'marge', 'cout_achat', 'benefice_net'];
+// benefice_net         : % du bénéfice net CLÔTURÉ du mois (TTC) = prix des dossiers clôturés
+//                        (réalisés, livrés, payés) − coût des pièces − part des dépenses
+//                        imputées à la famille (nom historique : les règles existantes gardent ce calcul)
+// benefice_net_periode : % du bénéfice net du mois (TTC) : mêmes calculs sur les réparations
+//                        REÇUES dans le mois (clôturées ou non)
+const BASES = ['prix_vente', 'main_oeuvre', 'marge', 'cout_achat', 'benefice_net', 'benefice_net_periode'];
+const BASES_BENEFICE = ['benefice_net', 'benefice_net_periode'];
 
 const palierSchema = new mongoose.Schema({
   de: { type: Number, required: true, min: 0 },      // quantité / nb interventions (inclus)
@@ -26,6 +30,11 @@ const regleSchema = new mongoose.Schema({
   categorie: { type: mongoose.Schema.Types.ObjectId, ref: 'Categorie', default: null },
   // ✅ Famille (Informatique, GSM…) : uniquement pour la base « bénéfice net »
   famille: { type: mongoose.Schema.Types.ObjectId, ref: 'Famille', default: null },
+  // ✅ Plusieurs familles / catégories dans une même règle (s'ajoutent à famille / categorie)
+  //    bénéfice et interventions : famille / catégorie de la RÉPARATION ;
+  //    pièces : catégorie de la pièce (et sa famille)
+  familles: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Famille' }],
+  categories: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Categorie' }],
   typeArticle: { type: mongoose.Schema.Types.ObjectId, ref: 'TypeArticle', default: null },
   panne: { type: String, trim: true, default: null }, // type d'intervention (nom de panne)
 
@@ -59,25 +68,31 @@ regleSchema.add({ boutiqueCible: { type: mongoose.Schema.Types.ObjectId, ref: 'B
 regleSchema.index({ organisation: 1, actif: 1, validFrom: 1 });
 
 regleSchema.pre('validate', function () {
-  const targets = [this.article, this.categorie, this.typeArticle, this.panne, this.famille].filter(Boolean);
-  if (targets.length > 1) {
-    this.invalidate('article', 'Une règle cible un seul élément : article, catégorie, famille, type ou intervention');
+  // ✅ famille / categorie (une seule) rangées dans les listes : une seule façon de cibler
+  const uniq = (a) => [...new Map(a.filter(Boolean).map((x) => [String(x), x])).values()];
+  this.familles = uniq([...(this.familles || []), this.famille]);
+  this.categories = uniq([...(this.categories || []), this.categorie]);
+  this.famille = null;
+  this.categorie = null;
+  const liste = this.familles.length > 0 || this.categories.length > 0;
+  const autres = [this.article, this.typeArticle, this.panne].filter(Boolean);
+  if (autres.length > 1 || (autres.length && liste)) {
+    this.invalidate('article', 'Une règle cible : un article, un type, une intervention, OU des familles / catégories');
   }
-  if (this.base === 'benefice_net') {
+  if (BASES_BENEFICE.includes(this.base)) {
     if (this.typeCalcul !== 'pourcentage') this.invalidate('typeCalcul', 'Le bénéfice net se calcule en pourcentage');
     if (this.article || this.typeArticle || this.panne) {
-      this.invalidate('base', 'Bénéfice net : choisissez une famille, une catégorie ou une règle générale');
+      this.invalidate('base', 'Bénéfice net : choisissez des familles / catégories ou une règle générale');
     }
   } else {
-    if (this.famille) this.invalidate('famille', 'La cible « famille » est réservée à la base « bénéfice net »');
     this.repartitionBenefice = 'propre'; // répartition : base « bénéfice » uniquement
   }
-  if (this.typeCalcul === 'forfait_intervention' && (this.article || this.categorie || this.typeArticle)) {
-    this.invalidate('typeCalcul', 'Un forfait par intervention cible une panne/intervention ou est général');
+  if (this.typeCalcul === 'forfait_intervention' && (this.article || this.typeArticle)) {
+    this.invalidate('typeCalcul', 'Un forfait par intervention cible une intervention, des familles / catégories ou est général');
   }
   if (this.base === 'main_oeuvre' && ['pourcentage', 'palier'].includes(this.typeCalcul)
-    && (this.article || this.categorie || this.typeArticle)) {
-    this.invalidate('base', "La main-d'œuvre se calcule sur la réparation : choisissez une intervention / panne ou une règle générale");
+    && (this.article || this.typeArticle)) {
+    this.invalidate('base', "La main-d'œuvre se calcule sur la réparation : choisissez une intervention, des familles / catégories ou une règle générale");
   }
   if (this.typeCalcul === 'palier' && (!this.paliers || this.paliers.length === 0)) {
     this.invalidate('paliers', 'Au moins un palier est requis');
@@ -90,4 +105,5 @@ regleSchema.pre('validate', function () {
 const RegleCommission = mongoose.model('RegleCommission', regleSchema);
 RegleCommission.CALC_TYPES = CALC_TYPES;
 RegleCommission.BASES = BASES;
+RegleCommission.BASES_BENEFICE = BASES_BENEFICE;
 module.exports = RegleCommission;

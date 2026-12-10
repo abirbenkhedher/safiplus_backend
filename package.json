@@ -12,6 +12,8 @@
     "migrate:multiboutique": "node scripts/migrateMultiBoutique.js",
     "migrate:references": "node scripts/migrateReferences.js",
     "migrate:occasion": "node scripts/migrateOccasion.js",
+    "migrate:sms": "node scripts/migrateSms.js",
+    "simulateur:sms": "node scripts/simulateurTelephoneSms.js",
     "rattrapage:clotures": "node scripts/rattrapageClotures.js",
     "superadmin": "node scripts/superAdmin.js",
     "seed:pannes": "node scripts/seedPannes.js",
@@ -24,7 +26,8 @@
     "fixture:calculs": "node scripts/fixtureCalculs.js",
     "backup": "node scripts/backup.js",
     "restore": "node scripts/restore.js",
-    "test:occasion": "node scripts/testTout.js occasion"
+    "test:occasion": "node scripts/testTout.js occasion",
+    "test:sms": "node scripts/testTout.js sms"
   },
   "keywords": [],
   "author": "",

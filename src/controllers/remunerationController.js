@@ -62,10 +62,11 @@ exports.listReparateurs = async (req, res) => {
 // ------------------------------------------------------------
 // Règles de commission (versionnées)
 // ------------------------------------------------------------
-const RULE_FIELDS = ['nom', 'reparateur', 'boutiqueCible', 'article', 'categorie', 'famille', 'typeArticle', 'panne', 'typeCalcul', 'base', 'taux', 'montantFixe', 'paliers', 'validFrom', 'validTo', 'priorite', 'repartitionBenefice', 'cleRepartition'];
+const RULE_FIELDS = ['nom', 'reparateur', 'boutiqueCible', 'article', 'categorie', 'famille', 'familles', 'categories', 'typeArticle', 'panne', 'typeCalcul', 'base', 'taux', 'montantFixe', 'paliers', 'validFrom', 'validTo', 'priorite', 'repartitionBenefice', 'cleRepartition'];
 const pickRule = (b) => {
   const o = {};
   for (const k of RULE_FIELDS) if (b[k] !== undefined) o[k] = b[k] === '' ? null : b[k];
+  for (const k of ['familles', 'categories']) if (o[k] !== undefined) o[k] = (Array.isArray(o[k]) ? o[k] : []).filter(Boolean);
   if (isJour(o.validFrom)) o.validFrom = jourBounds(o.validFrom)[0];
   if (isJour(o.validTo)) o.validTo = jourBounds(o.validTo)[1];
   return o;
@@ -76,7 +77,7 @@ exports.listRegles = async (req, res) => {
   if (req.query.actif !== 'all') q.actif = true;
   if (req.query.reparateur) q.reparateur = req.query.reparateur;
   const data = await RegleCommission.find(q)
-    .populate('reparateur', userPop).populate('categorie', 'nom').populate('famille', 'nom').populate('typeArticle', 'nom').populate('boutiqueCible', 'nom code')
+    .populate('reparateur', userPop).populate('categorie', 'nom').populate('famille', 'nom').populate('categories', 'nom').populate('familles', 'nom').populate('typeArticle', 'nom').populate('boutiqueCible', 'nom code')
     .populate({ path: 'article', select: 'code typeArticle marque modele qualite', populate: [{ path: 'typeArticle', select: 'nom' }, { path: 'marque', select: 'nom' }, { path: 'modele', select: 'nom' }, { path: 'qualite', select: 'nom' }] })
     .sort({ actif: -1, validFrom: -1 }).lean();
   const now = new Date();

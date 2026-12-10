@@ -402,7 +402,14 @@ async function main() {
 
       // Bénéfice détaillé = même total, ventilé par famille
       const somme = f.familles.reduce((s, x) => s + x.benefice, 0);
-      check('Bénéfice détaillé : total = bénéfice net de l\'onglet Bénéfices', near(f.totaux.benefice, b.benefice_net) && near(f.totaux.ca, b.ca_total), [f.totaux.benefice, b.benefice_net]);
+      // ✅ Bénéfice final (après commissions) = bénéfice net de l'onglet Bénéfices
+      check("Bénéfice détaillé : bénéfice final = bénéfice net de l'onglet Bénéfices", near(f.totaux.benefice_final, b.benefice_net) && near(f.totaux.ca, b.ca_total), [f.totaux.benefice_final, b.benefice_net]);
+      check('Bénéfice détaillé : marge directe = CA − pièces ; net = marge − charges hors commissions',
+        near(f.totaux.marge_directe, f.totaux.ca - f.totaux.cout_pieces)
+        && near(f.totaux.benefice, f.totaux.marge_directe - f.totaux.charges_hors_commissions), f.totaux);
+      check('Bénéfice détaillé : final = net − primes et commissions (pas de double déduction)',
+        near(f.totaux.benefice_final, f.totaux.benefice - f.totaux.primes_commissions)
+        && near(f.totaux.primes_commissions, f.totaux.commissions + f.totaux.commissions_benefice + f.totaux.primes), f.totaux);
       check('Bénéfice détaillé : somme des familles = total', near(somme, f.totaux.benefice), [somme, f.totaux.benefice]);
       const fTel = f.familles.find((x) => x.famille === 'Téléphonie');
       const fTelAvant = avant.f.familles.find((x) => x.famille === 'Téléphonie') || { depenses_directes: 0 };
@@ -431,9 +438,9 @@ async function main() {
       check('Clôturé : les 3 réparations clôturées du test sont comptées (revenu = CA reçu)',
         cl.nb_reparations === b.nb_reparations && cl.nb_reparations >= 3 && near(cl.revenu, b.ca_total), [cl.nb_reparations, b.nb_reparations, cl.revenu, b.ca_total]);
       const sommeCl = f.familles.reduce((s, x) => s + x.benefice_cloture, 0);
-      check('Clôturé par famille : total = bénéfice clôturé de l\'onglet Bénéfices',
-        near(f.totaux.benefice_cloture, cl.benefice) && near(f.totaux.ca_cloture, cl.revenu) && f.totaux.nb_cloturees === cl.nb_reparations,
-        [f.totaux.benefice_cloture, cl.benefice, f.totaux.ca_cloture, cl.revenu]);
+      check("Clôturé par famille : final clôturé = bénéfice clôturé de l'onglet Bénéfices",
+        near(f.totaux.benefice_final_cloture, cl.benefice) && near(f.totaux.ca_cloture, cl.revenu) && f.totaux.nb_cloturees === cl.nb_reparations,
+        [f.totaux.benefice_final_cloture, cl.benefice, f.totaux.ca_cloture, cl.revenu]);
       check('Clôturé par famille : somme des familles = total', near(sommeCl, f.totaux.benefice_cloture), [sommeCl, f.totaux.benefice_cloture]);
       const telCatsCl = fTel.categories.reduce((s, c) => s + c.ca_cloture, 0);
       check('Clôturé : somme des catégories = famille (revenu)', near(telCatsCl, fTel.ca_cloture), [telCatsCl, fTel.ca_cloture]);
@@ -640,7 +647,10 @@ async function main() {
       r = await api('POST', '/remuneration/regles', o({ body: { nom: 'Info 30 % bénéfice', reparateur: repBN, famille: famBN._id, typeCalcul: 'pourcentage', base: 'benefice_net', taux: 30, validFrom: from } }));
       check('Règle « 30 % du bénéfice net » sur la famille Informatique créée', r.status === 201, r.body);
       r = await api('POST', '/remuneration/regles', o({ body: { nom: 'x', famille: famBN._id, typeCalcul: 'fixe_unite', base: 'prix_vente', montantFixe: 1, validFrom: from } }));
-      check('Cible famille hors bénéfice net refusée (400)', r.status === 400, r.body);
+      // ✅ Familles / catégories possibles pour toutes les règles (plusieurs dans une même règle)
+      check('Cible famille sur un montant fixe acceptée (rangée dans « familles »)', r.status === 201
+        && r.body.data?.familles?.length === 1 && r.body.data?.famille === null, r.body);
+      if (r.body.data?._id) await api('DELETE', `/remuneration/regles/${r.body.data._id}`, o());
       const comBN = async () => {
         await api('POST', '/remuneration/commissions/calculate', o({ body: range }));
         const l = (await api('GET', '/remuneration/commissions?' + new URLSearchParams({ ...range, reparateur: repBN }), o())).body.data || [];
@@ -697,6 +707,50 @@ async function main() {
       r = await api('PUT', `/remuneration/regles/${r.body.data?._id}`, o({ body: { cleRepartition: 'prorata_nb', validFrom: jour } }));
       p = await comPool();
       check('Partagé au nombre de réparations (1 / 1) : 37,5 chacun', p.all.length === 2 && p.a[0]?.montant === 37.5 && p.b[0]?.montant === 37.5, p.all);
+      if (r.body.data?._id) await api('DELETE', `/remuneration/regles/${r.body.data._id}`, o());
+
+      const presque = (x, y, tol = 0.02) => Math.abs((Number(x) || 0) - (Number(y) || 0)) <= tol;
+      // ---- ✅ Plusieurs familles dans une règle ; bénéfice net (reçu) / net clôturé ; intervention éligible ----
+      const { famQ, catQ } = await runAsSystem(async () => {
+        const f0 = await req('src/models/Famille').create({ organisation: S.r1.organisation, nom: 'Console Q' });
+        const c0 = await req('src/models/Categorie').create({ organisation: S.r1.organisation, nom: 'PlayStation Q', famille: f0._id });
+        return { famQ: f0, catQ: c0 };
+      });
+      const mkRepQ = (tech, prix) => runAsSystem(() => Reparation.create({
+        organisation: S.r1.organisation, boutique: S.A._id, client: S.r1.client, categorie: catQ._id, objet: S.obj._id, marque: S.mar._id,
+        panneType: ['Manette'], status: S.r1.status, createdBy: S.owner._id, reparateur: tech, prix, acompte: 0, piecesStock: [],
+      }));
+      const repQ = await mkRepQ(rep2, 100);
+      await setCloture(repQ._id);
+      await mkRepQ(rep2, 50); // reçue ce mois, NON clôturée
+      const listeCom = async () => {
+        await api('POST', '/remuneration/commissions/calculate', o({ body: range }));
+        return ((await api('GET', '/remuneration/commissions?' + new URLSearchParams({ ...range, reparateur: rep2 }), o())).body.data || [])
+          .filter((c) => c.statut !== 'annulee');
+      };
+      r = await api('POST', '/remuneration/regles', o({ body: { nom: 'PC + Console 10 % net clôturé', reparateur: rep2, familles: [famP._id, famQ._id], typeCalcul: 'pourcentage', base: 'benefice_net', taux: 10, validFrom: from } }));
+      const regleMulti = r.body.data?._id;
+      check('Règle sur PLUSIEURS familles créée', r.status === 201 && r.body.data?.familles?.length === 2, r.body);
+      r = await api('POST', '/remuneration/regles', o({ body: { nom: 'Console 10 % net (reçu)', reparateur: rep2, familles: [famQ._id], typeCalcul: 'pourcentage', base: 'benefice_net_periode', taux: 10, validFrom: from } }));
+      const reglePeriode = r.body.data?._id;
+      check('Règle « % du bénéfice net » (réparations reçues) créée', r.status === 201 && r.body.data?.base === 'benefice_net_periode', r.body);
+      r = await api('POST', '/remuneration/regles', o({ body: { nom: 'Forfait PlayStation', reparateur: rep2, categories: [catQ._id], typeCalcul: 'forfait_intervention', base: 'prix_vente', montantFixe: 7, validFrom: from } }));
+      check('Forfait par intervention éligible (catégorie) créé', r.status === 201 && r.body.data?.categories?.length === 1, r.body);
+      let lc = await listeCom();
+      const deRegle = (id) => lc.filter((c) => String(c.regle?._id || c.regle) === String(id));
+      check('Plusieurs familles : 10 % × (PC 100 + Console 100) = 20 DT (net clôturé)', deRegle(regleMulti).length === 1 && deRegle(regleMulti)[0].montant === 20
+        && deRegle(regleMulti)[0].details?.familles?.length === 2, deRegle(regleMulti));
+      check('Bénéfice net (reçu) : 10 % × (100 clôturée + 50 non clôturée) = 15 DT', deRegle(reglePeriode).length === 1 && deRegle(reglePeriode)[0].montant === 15
+        && deRegle(reglePeriode)[0].details?.base === 'benefice_net_periode', deRegle(reglePeriode));
+      const forfait = lc.filter((c) => c.sourceType === 'INTERVENTION' && String(c.reparation?._id || c.reparation) === String(repQ._id));
+      check('Forfait 7 DT sur la réparation PlayStation (intervention éligible)', forfait.length === 1 && forfait[0].montant === 7, forfait);
+      const bfQ = (await api('GET', `/statistiques/benefice-familles?from=${range.from.slice(0, 10)}&to=${range.to.slice(0, 10)}`, o())).body;
+      const lQ = (bfQ.familles || []).find((x) => x.cle === String(famQ._id));
+      check('Bénéfice détaillé : commissions sur bénéfice imputées à la famille (net 15 en plus du clôturé)',
+        lQ && lQ.commissions_benefice > 15 && presque(lQ.primes_commissions - lQ.primes_commissions_cloture, 15)
+        && presque(lQ.benefice_final, lQ.benefice - lQ.primes_commissions) && presque(lQ.benefice_final_cloture, lQ.benefice_cloture - lQ.primes_commissions_cloture), lQ);
+      check('Bénéfice détaillé : somme des familles = total (commissions sur bénéfice)',
+        presque(bfQ.familles.reduce((s, x) => s + x.commissions_benefice, 0), bfQ.totaux.commissions_benefice), [bfQ.totaux.commissions_benefice]);
       await api('PUT', '/atelier/parametres', o({ body: { prixTTC: prixTTCAvant !== false } }));
     }
 

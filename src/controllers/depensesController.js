@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const Famille = require('../models/Famille');
 const Categorie = require('../models/Categorie');
+const { categoriesOccasion, categorieOccasion } = require('../utils/categoriesOccasion');
 const path = require('path');
 const fs = require('fs');
 const Depense = require('../models/Depense');
@@ -125,8 +126,8 @@ const populateDepense = (q) => q
 const checkCategorieOccasion = async (id) => {
   if (!id) throw new AppError('Choisissez la catégorie : vente GSM occasion ou vente PC occasion');
   if (!mongoose.isValidObjectId(id)) throw new AppError('Catégorie occasion invalide');
-  const c = await Categorie.findById(id).select('nom').lean();
-  if (!c || !/occasion/i.test(c.nom)) throw new AppError('Catégorie occasion invalide');
+  const c = await categorieOccasion(id);
+  if (!c) throw new AppError('Catégorie occasion invalide');
   return c._id;
 };
 
@@ -140,7 +141,7 @@ const checkFamille = async (id) => {
 
 // ✅ Catégories de la vente occasion (vente GSM occasion, vente PC occasion…) : choix d'une dépense / prime
 exports.categoriesOccasion = async (req, res) => {
-  const cats = await Categorie.find({ nom: /occasion/i }).sort({ ordre: 1, nom: 1 }).select('nom').lean();
+  const cats = await categoriesOccasion('nom');
   res.json({ success: true, data: cats });
 };
 

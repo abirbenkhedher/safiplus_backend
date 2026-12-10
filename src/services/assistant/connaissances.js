@@ -173,7 +173,7 @@ Le reste dû apparaît ensuite dans Clients → « Qui me doit » et dans Paieme
 - La page a un onglet par type de document (factures, devis, tickets, retours) et des filtres (période, statut, paiement, recherche).
 - Une facture validée ne se modifie plus : on la corrige par un retour / avoir.`, videos: ['page-ventes'] },
   { module: 'commercial', titre: 'Facture : en-tête, matricule fiscal, timbre, bons de livraison', texte: `
-Configuration → Paramètres → onglet « Atelier & stock », carte « Identité de la boutique » : nom affiché (raison sociale), adresse, téléphone, email et logo (imprimés sur les tickets de réparation et les factures, et en signature des SMS). Onglet « Ventes & documents » : matricule fiscal, registre de commerce, RIB, pied de page, timbre fiscal, validité des devis, délai de paiement. « Mode complet » ajoute les bons de commande et bons de livraison. Le matricule fiscal du client se saisit dans sa fiche client.` },
+Configuration → Paramètres → onglet « Atelier & stock », carte « Identité de la boutique » : nom affiché (raison sociale), adresse, téléphone, email et logo (imprimés sur les tickets de réparation et les factures). Onglet « Ventes & documents » : matricule fiscal, registre de commerce, RIB, pied de page, timbre fiscal, validité des devis, délai de paiement. « Mode complet » ajoute les bons de commande et bons de livraison. Le matricule fiscal du client se saisit dans sa fiche client.` },
   { module: 'commercial', titre: 'Caisse : ouvrir, entrée/sortie, fermer', texte: `
 - Ouvrir : Caisse → onglet « 1. Caisse » → « Ouvrir la caisse » (avec le fond de caisse). Aussi proposé au comptoir.
 - Si le paramètre « Caisse obligatoire » est activé, on ne peut pas encaisser en espèces sans caisse ouverte.
@@ -216,9 +216,10 @@ Menu « Statistiques » : onglets Atelier, Ventes, et Vue globale (si « Toutes 
 - Une réparation est clôturée quand elle passe au statut de sortie « Sortie réparé » et que le reste à payer est 0.
 - Réparations en retard : alerte en haut de l'écran (et rappel sonore si activé dans Paramètres).
 - Recherche : n° de reçu, téléphone, client, marque… Filtres : dates, famille, statut, réparateur, zone. Export « Excel ».`, videos: ['presentation-atelier'] },
-  { module: 'atelier', titre: 'Envoyer un SMS au client', texte: `
+  { module: 'sms', titre: 'Envoyer un SMS au client', texte: `
 Dans le formulaire de la réparation (« Nouvelle réparation » ou « Modifier »), cocher « 📱 Envoyer un SMS au client » puis « Enregistrer » : le SMS part à l'enregistrement, au numéro de téléphone du client (8 chiffres valides).
-Si le message « SMS non activés pour cette société » s'affiche : les SMS sont activés par le support Safiteck (ils sont désactivés pendant l'essai gratuit en ligne). Contacter le support.
+Les SMS partent du téléphone SMS de la boutique : « SMS en cours d'envoi » = il part dans quelques secondes (téléphone allumé et connecté). Le résultat (envoyé / échoué) apparaît dans l'historique de la réparation.
+Si « Aucun téléphone SMS lié à cette boutique » s'affiche : contacter le support Safiteck.
 Si « SMS non envoyé » ou « SMS échoué » s'affiche, la réparation est quand même enregistrée : vérifier le numéro du client.` },
   { module: 'atelier', titre: "Vente occasion (téléphones et PC d'occasion)", texte: `
 Menu « Vente occasion » (sous Réparations) → « Nouvelle vente occasion » : client, catégorie (GSM occasion ou Informatique occasion : l'objet se remplit tout seul), marque, modèle, IMEI (écrire ou scanner), état en un clic (« + Ajouter » crée un nouvel état), prix, acompte. Tout tient sur un seul écran ; si la fenêtre est fermée avant d'enregistrer, la saisie revient (« Brouillon récupéré », bouton Effacer).

@@ -167,7 +167,7 @@ async function trySendSMS(reparationId, statusIdOrDoc, userId) {
 
     const smsInfo = await smsService.sendStatusSMS(
       repWithClient,
-      statusDoc.label,
+      statusDoc, // ✅ document : modèle SMS du statut (Paramètres → SMS)
       userId
     );
 

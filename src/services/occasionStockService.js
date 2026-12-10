@@ -22,7 +22,7 @@ const { AppError } = require('../utils/appError');
 //  - Vente : l'appareil sort du stock à ce coût (figé sur la vente) → bénéfice exact.
 //  - Mode de stock « désactivé » : pas de stock d'appareils, prix d'achat saisi sur la vente.
 // ============================================================
-const OCCASION_RE = /occasion/i;
+const { categorieOccasion } = require('../utils/categoriesOccasion');
 const MODES = ['ESPECES', 'CHEQUE', 'VIREMENT', 'CARTE'];
 const TYPE_NOM = 'Appareil occasion';
 
@@ -126,8 +126,8 @@ const acheter = async (body, userId) => {
   }
   const etat = String(body.etat || '').trim();
   if (!etat) throw new AppError("L'état de l'appareil est obligatoire");
-  const cat = await Categorie.findById(oid(body.categorie, 'Catégorie')).select('nom').lean();
-  if (!cat || !OCCASION_RE.test(cat.nom)) throw new AppError('Catégorie occasion invalide (GSM occasion ou Informatique occasion)');
+  const cat = await categorieOccasion(oid(body.categorie, 'Catégorie'));
+  if (!cat) throw new AppError('Catégorie occasion invalide (catégorie de la famille Vente occasion)');
   const objet = oid(body.objet, 'Objet');
   const marque = oid(body.marque, 'Marque');
   const modele = body.modele ? oid(body.modele, 'Modèle') : null;

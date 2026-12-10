@@ -252,10 +252,17 @@ const reparationSchema = new mongoose.Schema({
       type: Date,
       default: Date.now,
     },
+    // ✅ en_attente : dans la file du téléphone SMS de la boutique (mis à jour à l'envoi)
     statutEnvoi: {
       type: String,
-      enum: ['succes', 'echec'],
+      enum: ['succes', 'echec', 'en_attente'],
       default: 'succes',
+    },
+    // ✅ SMS de la file (SmsMessage) : relie l'historique au résultat rendu par le téléphone
+    sms: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'SmsMessage',
+      default: null,
     },
     erreur: {
       type: String,

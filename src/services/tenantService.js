@@ -28,8 +28,11 @@ const getUserBoutiques = async (user) => {
 /** Organisation de l'utilisateur (document léger). */
 const getUserOrganisation = async (user) => {
   if (!user || !user.organisation) return null;
-  const org = await Organisation.findById(user.organisation).select('nom isActive modules abonnement.offre abonnement.dateFin origine validation.statut').lean();
+  const org = await Organisation.findById(user.organisation).select('nom isActive modules abonnement.offre abonnement.dateFin origine validation.statut sms.actif').lean();
   if (org) {
+    // ✅ Option SMS : seul « actif » est rendu (offert / payant et quota restent au backoffice)
+    org.smsActif = !!org.sms?.actif;
+    delete org.sms;
     org.modules = require('../middleware/modules').modulesOf(org);
     // ✅ État de l'abonnement (bandeau d'avertissement / lecture seule côté interface)
     org.abonnement = require('../utils/abonnement').etatAbonnement(org);

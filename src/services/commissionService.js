@@ -37,19 +37,39 @@ const NIVEAUX = {
 // ✅ Une règle « main-d'œuvre » porte sur la réparation (une fois par dossier), même
 //    sans panne choisie : appliquée aux pièces, sa base vaudrait toujours 0.
 //    (une ancienne règle main-d'œuvre ciblant un article reste au niveau article)
+const BASES_BENEFICE = ['benefice_net', 'benefice_net_periode'];
+// ✅ Cibles d'une règle : familles / catégories (listes + anciens champs uniques)
+const ciblesDe = (r) => ({
+  cats: new Set([r.categorie, ...(r.categories || [])].filter(Boolean).map(sid)),
+  fams: new Set([r.famille, ...(r.familles || [])].filter(Boolean).map(sid)),
+});
+/** Cible unique (détail des commissions) : la famille / catégorie si la règle n'en vise qu'une. */
+const uneCible = (r) => {
+  const c = ciblesDe(r);
+  return { famille: c.fams.size === 1 ? [...c.fams][0] : null, categorie: c.cats.size === 1 ? [...c.cats][0] : null };
+};
+const aListe = (r) => { const c = ciblesDe(r); return c.cats.size > 0 || c.fams.size > 0; };
+/** La règle vise-t-elle cette catégorie (ou sa famille) ? Sans liste : oui. */
+const visePar = (r, categorie, famille) => {
+  const c = ciblesDe(r);
+  if (!c.cats.size && !c.fams.size) return true;
+  return (categorie && c.cats.has(sid(categorie))) || (famille && c.fams.has(sid(famille)));
+};
+
 const niveauRegle = (r) => {
-  if (r.base === 'benefice_net') return 'benefice'; // calcul mensuel, hors réparation
+  if (BASES_BENEFICE.includes(r.base)) return 'benefice'; // calcul mensuel, hors réparation
   if (r.typeCalcul === 'forfait_intervention' || r.panne) return 'intervention';
   if (r.base === 'main_oeuvre' && ['pourcentage', 'palier'].includes(r.typeCalcul)
-    && !r.article && !r.categorie && !r.typeArticle) return 'intervention';
+    && !r.article && !r.typeArticle && !r.categorie) return 'intervention';
   return 'article';
 };
 
 const specificite = (r) => {
   let t = 0;
+  const c = ciblesDe(r);
   if (r.article) t = 4;
-  else if (r.categorie || r.typeArticle || r.panne) t = 2;
-  else if (r.famille) t = 1.5; // famille : plus large qu'une catégorie
+  else if (c.cats.size || r.typeArticle || r.panne) t = 2;
+  else if (c.fams.size) t = 1.5; // famille : plus large qu'une catégorie
   return t + (r.reparateur ? 1 : 0) + (r.boutiqueCible ? 0.5 : 0); // ✅ exception boutique prioritaire
 };
 
@@ -64,18 +84,19 @@ const estValide = (r, date) =>
   r.actif !== false && debutJour(r.validFrom) <= date && (!r.validTo || new Date(r.validTo) >= date);
 
 /** Règle la plus spécifique applicable (ou null). */
-const resoudreRegle = (rules, { reparateur, stock, panne, date, niveau, boutique }) => {
+// familleDe(idCatégorie) → id de famille ; repCategorie : catégorie de la réparation (interventions)
+const resoudreRegle = (rules, { reparateur, stock, panne, date, niveau, boutique, familleDe = () => null, repCategorie = null }) => {
   const cands = rules.filter((r) => {
     if (!estValide(r, date) || niveauRegle(r) !== niveau) return false;
     if (r.boutiqueCible && boutique && sid(r.boutiqueCible) !== sid(boutique)) return false;
     if (r.reparateur && sid(r.reparateur) !== sid(reparateur)) return false;
     if (niveau === 'article') {
       if (r.article) return sid(r.article) === sid(stock?._id);
-      if (r.categorie) return sid(r.categorie) === sid(stock?.categorie);
       if (r.typeArticle) return sid(r.typeArticle) === sid(stock?.typeArticle);
-      return true;
+      return visePar(r, stock?.categorie, familleDe(stock?.categorie));
     }
-    return r.panne ? norm(r.panne) === norm(panne) : true;
+    if (r.panne && norm(r.panne) !== norm(panne)) return false;
+    return visePar(r, repCategorie, familleDe(repCategorie)); // ✅ intervention éligible (famille / catégorie)
   });
   cands.sort((a, b) =>
     specificite(b) - specificite(a)
@@ -163,7 +184,13 @@ const buildCtxFactory = () => {
     if (!stocks.has(k)) stocks.set(k, await Stock.findById(k).lean());
     return stocks.get(k);
   };
-  return { getCtx, getStock, alertes };
+  // ✅ Famille de chaque catégorie (règles ciblant des familles)
+  let famillesCat = null;
+  const chargerFamilles = async () => {
+    if (!famillesCat) famillesCat = new Map((await Categorie.find().select('famille').lean()).map((c) => [sid(c._id), sid(c.famille)]));
+    return (id) => famillesCat.get(sid(id)) || null;
+  };
+  return { getCtx, getStock, alertes, chargerFamilles };
 };
 
 const modeContrat = (ctx, reparateur, date) => {
@@ -180,7 +207,7 @@ const modeContrat = (ctx, reparateur, date) => {
 const souhaitLigne = async (f, ctx, { cleBase, sourceType, reparation, ligne, reparateur, part, date }) => {
   const stock = await f.getStock(ligne.stock);
   if (!stock || stock.commissionActive === false) return null;
-  const rule = resoudreRegle(ctx.rules, { boutique: ctx.boutique, reparateur, stock, date, niveau: 'article' });
+  const rule = resoudreRegle(ctx.rules, { boutique: ctx.boutique, reparateur, stock, date, niveau: 'article', familleDe: await f.chargerFamilles() });
   if (!rule) {
     f.alertes.push({ type: 'AUCUNE_REGLE', cleBase, reparateur, article: sid(stock._id), message: `Aucune règle applicable (article ${stock.code || sid(stock._id)})` });
     return null;
@@ -247,7 +274,10 @@ const souhaitsReparation = async (f, rep) => {
     const pannes = [...new Set((rep.panneType || []).map(norm).filter(Boolean))];
     let unique = null;
     for (const panne of pannes.length ? pannes : ['']) {
-      const rule = resoudreRegle(ctx.rules, { boutique: ctx.boutique, reparateur, panne, date, niveau: 'intervention' });
+      const rule = resoudreRegle(ctx.rules, {
+        boutique: ctx.boutique, reparateur, panne, date, niveau: 'intervention',
+        familleDe: await f.chargerFamilles(), repCategorie: rep.categorie,
+      });
       if (!rule) continue;
       if (rule.typeCalcul === 'forfait_intervention') {
         out.push({
@@ -423,11 +453,18 @@ const beneficeMois = async (f, boutique, mois, userId) => {
   const from = debutMois(mois); const to = finMois(mois);
   const periode = periodeKey(from);
   const ctx = await f.getCtx(boutique);
-  const regles = ctx.rules.filter((r) => niveauRegle(r) === 'benefice' && estValide(r, to));
+  const toutes = ctx.rules.filter((r) => niveauRegle(r) === 'benefice' && estValide(r, to));
 
   const souhaits = [];
-  if (regles.length) {
-    const reps = await Reparation.find({ boutique, isDeleted: { $ne: true }, dateCloture: { $gte: from, $lte: to } })
+  // ✅ Deux bases : bénéfice net CLÔTURÉ (réparations clôturées dans le mois : réalisées,
+  //    livrées, payées) et bénéfice net (réparations REÇUES dans le mois)
+  for (const base of BASES_BENEFICE) {
+    const regles = toutes.filter((r) => r.base === base);
+    if (!regles.length) continue;
+    const filtreReps = base === 'benefice_net'
+      ? { dateCloture: { $gte: from, $lte: to } }
+      : { $or: [{ dateReception: { $gte: from, $lte: to } }, { dateReception: null, createdAt: { $gte: from, $lte: to } }] };
+    const reps = await Reparation.find({ boutique, isDeleted: { $ne: true }, ...filtreReps })
       .select('numero boutique categorie prix diagnosticImprevus piecesStock repartitionCommission reparateur reparateurSAV isSAV').lean();
     const catIds = [...new Set(reps.map((r) => sid(r.categorie)).filter(Boolean))];
     const cats = await Categorie.find({ _id: { $in: catIds } }).select('famille nom').lean();
@@ -464,9 +501,7 @@ const beneficeMois = async (f, boutique, mois, userId) => {
         const cands = regles.filter((r) => {
           if (r.boutiqueCible && sid(r.boutiqueCible) !== sid(boutique)) return false;
           if (r.reparateur && sid(r.reparateur) !== sid(reparateur)) return false;
-          if (r.categorie) return sid(r.categorie) === sid(l.rep.categorie);
-          if (r.famille) return sid(r.famille) === l.famille;
-          return true;
+          return visePar(r, l.rep.categorie, l.famille);
         }).sort((a, b) => specificite(b) - specificite(a) || (b.priorite || 0) - (a.priorite || 0)
           || new Date(b.validFrom) - new Date(a.validFrom));
         const rule = cands[0];
@@ -502,8 +537,7 @@ const beneficeMois = async (f, boutique, mois, userId) => {
       if (!pools.has(k)) pools.set(k, { rule: g.rule, membres: [] });
       pools.get(k).membres.push(g);
     }
-    const dansCible = (r, l) => (r.categorie ? sid(r.categorie) === sid(l.rep.categorie)
-      : r.famille ? sid(r.famille) === l.famille : true);
+    const dansCible = (r, l) => visePar(r, l.rep.categorie, l.famille);
 
     for (const { rule, membres } of pools.values()) {
       // Bénéfice de TOUTE la cible : toutes les réparations clôturées du mois (tous réparateurs)
@@ -539,7 +573,7 @@ const beneficeMois = async (f, boutique, mois, userId) => {
           cleBase: `B:${sid(boutique)}:${periode}:${g.reparateur}:${sid(rule._id)}`, sourceType: 'BENEFICE_NET',
           boutique, reparation: null, sourceLigneId: null, article: null, panne: null,
           reparateur: g.reparateur, dateSource: to, quantite: 1, part: partPct, rule,
-          bases: { benefice_net: money.fromM(benefPosM) },
+          bases: { benefice_net: money.fromM(benefPosM), benefice_net_periode: money.fromM(benefPosM) },
           ...(partage ? { montantImpose: money.fromM(parts[i]) } : {}),
           details: {
             periode, mode: rule.repartitionBenefice, cle: partage ? cle : null,
@@ -548,7 +582,8 @@ const beneficeMois = async (f, boutique, mois, userId) => {
             participants: membres.length, pot: partage ? money.fromM(potM) : null,
             margePropre: money.fromM([...g.parFamille.values()].reduce((s, m) => s + m, 0)),
             nbReparationsPropres: g.reparations.size,
-            famille: sid(rule.famille), categorie: sid(rule.categorie), ttc: true,
+            famille: uneCible(rule).famille, categorie: uneCible(rule).categorie, ttc: true, base,
+            familles: [...ciblesDe(rule).fams], categories: [...ciblesDe(rule).cats],
           },
         });
       });
@@ -562,15 +597,16 @@ const beneficeMois = async (f, boutique, mois, userId) => {
         cleBase: `B:${sid(boutique)}:${periode}:${g.reparateur}:${sid(g.rule._id)}`, sourceType: 'BENEFICE_NET',
         boutique, reparation: null, sourceLigneId: null, article: null, panne: null,
         reparateur: g.reparateur, dateSource: to, quantite: 1, part: 100, rule: g.rule,
-        bases: { benefice_net: money.fromM(Math.max(0, beneficeM)) },
+        bases: { benefice_net: money.fromM(Math.max(0, beneficeM)), benefice_net_periode: money.fromM(Math.max(0, beneficeM)) },
         details: {
           periode, marge: money.fromM(margeM), depenses: money.fromM(depM), benefice: money.fromM(beneficeM),
           nbReparations: g.reparations.size, reparations: [...g.reparations].slice(0, 50),
-          famille: sid(g.rule.famille), categorie: sid(g.rule.categorie), ttc: true,
+          famille: uneCible(g.rule).famille, categorie: uneCible(g.rule).categorie, ttc: true, base,
+          familles: [...ciblesDe(g.rule).fams], categories: [...ciblesDe(g.rule).cats],
         },
       });
     }
-  }
+  } // for base
   return reconcilier(f, souhaits, {
     sourceType: 'BENEFICE_NET', boutique, cleBase: { $regex: `^B:${sid(boutique)}:${periode}:` },
   }, userId);
@@ -582,6 +618,11 @@ const calculerBeneficeNet = async ({ from, to, userId }) => {
   const total = { crees: 0, recalculees: 0, annulees: 0, contrePassations: 0 };
   const boutiques = new Set([
     ...(await Reparation.distinct('boutique', { dateCloture: { $gte: debutMois(new Date(from)), $lte: finMois(new Date(to)) } })).map(String),
+    // ✅ base « bénéfice net » (réparations reçues dans le mois)
+    ...(await Reparation.distinct('boutique', { $or: [
+      { dateReception: { $gte: debutMois(new Date(from)), $lte: finMois(new Date(to)) } },
+      { dateReception: null, createdAt: { $gte: debutMois(new Date(from)), $lte: finMois(new Date(to)) } },
+    ] })).map(String),
     ...(await Commission.distinct('boutique', { sourceType: 'BENEFICE_NET', dateSource: { $gte: debutMois(new Date(from)), $lte: finMois(new Date(to)) } })).map(String),
   ]);
   for (let m = debutMois(new Date(from)); m <= new Date(to); m = new Date(m.getFullYear(), m.getMonth() + 1, 1)) {
@@ -623,7 +664,7 @@ const valider = async (filter, userId) => {
 };
 
 module.exports = {
-  resoudreRegle, calculerMontant, specificite, niveauRegle, NIVEAUX, repartition,
+  resoudreRegle, calculerMontant, specificite, niveauRegle, NIVEAUX, repartition, ciblesDe, aListe,
   prixTotalReparation, toHT, ttcDe, coutTTCM,
   syncReparation, syncReparationSafe, calculerPeriode, calculerBeneficeNet, valider,
 };

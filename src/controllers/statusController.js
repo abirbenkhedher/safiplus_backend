@@ -5,10 +5,13 @@ const { contient, egalSansCasse } = require('../utils/regex');
 // GET - Liste des statuts
 exports.getAll = async (req, res) => {
   try {
-    const statuses = await Status.find().sort({ order: 1 });
+    const statuses = await Status.find().sort({ order: 1 }).lean();
+    // ✅ Option SMS : smsActif = un SMS part pour ce statut (case « Envoyer un SMS » de la réparation)
+    const { modeleDuStatut } = require('../utils/smsModeles');
+    const avecSms = req.tenant?.modules?.sms === true;
     res.json({
       success: true,
-      data: statuses
+      data: statuses.map((s) => (avecSms ? { ...s, smsActif: modeleDuStatut(s).actif } : s))
     });
   } catch (error) {
     logger.error('Erreur getAll statuses:', error);

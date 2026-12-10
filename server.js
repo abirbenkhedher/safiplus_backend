@@ -41,12 +41,15 @@ const venteRoutes = require('./src/routes/venteRoutes'); // ✅ gestion commerci
 const caisseRoutes = require('./src/routes/caisseRoutes'); // ✅ caisse + rapport commercial
 const pushRoutes = require('./src/routes/pushRoutes'); // ✅ notifications push (rappel des retards)
 const assistantRoutes = require('./src/routes/assistantRoutes'); // ✅ assistant IA (aide)
+const smsPasserelleRoutes = require('./src/routes/smsPasserelleRoutes'); // ✅ téléphone SMS des boutiques
+const smsRoutes = require('./src/routes/smsRoutes'); // ✅ Paramètres → SMS (option SMS)
 
 const helmet = require('helmet');
 const limites = require('./src/middleware/rateLimit');
 const { demarrerSauvegardeAuto } = require('./src/services/backupService');
 const { demarrerPurgeDemandes } = require('./src/services/validationInscriptionService');
 const { demarrerRappelsRetards } = require('./src/services/pushService');
+const { demarrerEntretienSms } = require('./src/services/smsService');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -127,6 +130,8 @@ app.use('/api/caisse', caisseRoutes.caisse);
 app.use('/api/rapport-commercial', caisseRoutes.rapport);
 app.use('/api/push', pushRoutes);
 app.use('/api/assistant', assistantRoutes);
+app.use('/api/sms-passerelle', smsPasserelleRoutes);
+app.use('/api/sms', smsRoutes);
 
 // Error handler
 app.use(errorHandler);
@@ -151,6 +156,7 @@ const startServer = async () => {
     demarrerSauvegardeAuto(); // ✅ sauvegarde quotidienne (BACKUP_AUTO=false pour désactiver)
     demarrerPurgeDemandes(); // ✅ inscriptions en attente / refusées depuis plus de 30 jours supprimées
     demarrerRappelsRetards(); // ✅ notifications push des retards (9 h – 18 h, toutes les 30 min)
+    demarrerEntretienSms(); // ✅ SMS bloqués (téléphone éteint) : remis en file ou abandonnés, toutes les 10 min
   } catch (error) {
     logger.error('❌ Erreur lors du démarrage:', error);
     process.exit(1);

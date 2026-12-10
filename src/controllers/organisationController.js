@@ -13,6 +13,53 @@ const modulesDepuis = (body, actuels = {}) => {
   return Object.fromEntries(MODULES.map((m) => [m, typeof body?.[m] === 'boolean' ? body[m] : actuels?.[m] !== false]));
 };
 
+/** Option SMS envoyée par le backoffice : { smsActif, smsFacturation, smsQuotaMensuel, smsPasserelle }. Retourne une erreur ou null. */
+const appliquerSms = (org, body = {}) => {
+  if (typeof body.smsActif === 'boolean') org.set('sms.actif', body.smsActif);
+  if (body.smsFacturation !== undefined) {
+    if (!['payant', 'offert'].includes(body.smsFacturation)) return 'Facturation SMS inconnue';
+    org.set('sms.facturation', body.smsFacturation);
+  }
+  if (body.smsQuotaMensuel !== undefined) {
+    const q = Number(body.smsQuotaMensuel);
+    if (!Number.isInteger(q) || q < 0) return 'Quota SMS : nombre entier positif (0 = illimité)';
+    org.set('sms.quotaMensuel', q);
+  }
+  if (body.smsPasserelle !== undefined) {
+    if (!['telephone', 'textbee'].includes(body.smsPasserelle)) return 'Passerelle SMS inconnue';
+    org.set('sms.passerelle', body.smsPasserelle);
+  }
+  return null;
+};
+
+/** Utilisation des SMS par société : mois en cours + téléphones (backoffice). */
+const usageSms = (ids) => require('../config/tenantContext').runAsSystem(async () => {
+  const SmsMessage = require('../models/SmsMessage');
+  const SmsAppareil = require('../models/SmsAppareil');
+  const debut = new Date(); debut.setDate(1); debut.setHours(0, 0, 0, 0);
+  const [messages, appareils] = await Promise.all([
+    SmsMessage.aggregate([
+      { $match: { organisation: { $in: ids }, createdAt: { $gte: debut } } },
+      { $group: { _id: { org: '$organisation', statut: '$statut' }, n: { $sum: 1 }, parties: { $sum: '$parties' } } },
+    ]),
+    SmsAppareil.find({ organisation: { $in: ids }, actif: true }).select('organisation boutique nom dernierSignal batterie').lean(),
+  ]);
+  const parOrg = {};
+  const de = (id) => (parOrg[String(id)] ||= { envoyes: 0, enAttente: 0, echecs: 0, parties: 0, telephones: 0, telephonesConnectes: 0 });
+  for (const m of messages) {
+    const u = de(m._id.org);
+    if (['envoye', 'delivre'].includes(m._id.statut)) { u.envoyes += m.n; u.parties += m.parties; }
+    else if (m._id.statut === 'echec') u.echecs += m.n;
+    else u.enAttente += m.n;
+  }
+  for (const a of appareils) {
+    const u = de(a.organisation);
+    u.telephones += 1;
+    if (SmsAppareil.estConnecte(a)) u.telephonesConnectes += 1;
+  }
+  return parOrg;
+});
+
 const appliquerAbonnement = (org, ab, userId) => {
   const actuel = org.abonnement || {};
   const offre = ab.offre !== undefined ? ab.offre : actuel.offre;
@@ -42,7 +89,7 @@ exports.getAll = async (req, res) => {
     const orgs = await Organisation.find().sort({ createdAt: -1 }).lean();
     const ids = orgs.map((o) => o._id);
 
-    const [boutiques, owners, usersCount] = await Promise.all([
+    const [boutiques, owners, usersCount, sms] = await Promise.all([
       Boutique.find({ organisation: { $in: ids } }).select('organisation nom code isActive').lean(),
       User.find({ organisation: { $in: ids }, isOwner: true })
         .select('organisation username firstName lastName email phone isActive')
@@ -51,6 +98,7 @@ exports.getAll = async (req, res) => {
         { $match: { organisation: { $in: ids } } },
         { $group: { _id: '$organisation', count: { $sum: 1 } } },
       ]),
+      usageSms(ids),
     ]);
 
     const data = orgs.map((o) => {
@@ -61,6 +109,7 @@ exports.getAll = async (req, res) => {
         boutiques: boutiques.filter((b) => String(b.organisation) === id),
         owners: owners.filter((u) => String(u.organisation) === id),
         usersCount: usersCount.find((u) => String(u._id) === id)?.count || 0,
+        smsUsage: sms[id] || { envoyes: 0, enAttente: 0, echecs: 0, parties: 0, telephones: 0, telephonesConnectes: 0 },
       };
     });
 
@@ -122,6 +171,9 @@ exports.create = async (req, res) => {
       // ✅ Formule : modules Atelier / Ventes / Achats (défaut : tous)
       modules: modulesDepuis(req.body?.modules),
     });
+    // ✅ Option SMS : inactive sauf si le super admin la coche à la création
+    const errSms = appliquerSms(org, req.body || {});
+    if (errSms) { org = null; return res.status(400).json({ success: false, message: errSms }); }
     if (!org.modules.atelier && !org.modules.commercial) {
       org = null;
       return res.status(400).json({ success: false, message: 'Activez au moins le module Atelier ou le module Ventes' });
@@ -181,8 +233,9 @@ exports.update = async (req, res) => {
     for (const f of fields) {
       if (req.body[f] !== undefined) org[f] = req.body[f];
     }
-    // ✅ SMS automatiques aux clients (désactivés à l'inscription en ligne)
-    if (typeof req.body.smsActif === 'boolean') org.set('sms.actif', req.body.smsActif);
+    // ✅ Option SMS (abonnement) : actif, offert / payant, quota mensuel
+    const errSms = appliquerSms(org, req.body);
+    if (errSms) return res.status(400).json({ success: false, message: errSms });
     // ✅ Abonnement : offre / date de fin / note, chaque changement est historisé
     const ab = req.body.abonnement;
     if (ab && typeof ab === 'object') {

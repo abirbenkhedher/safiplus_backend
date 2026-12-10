@@ -39,11 +39,11 @@ const buildTenantContext = async (user, req) => {
       };
     }
     const siblings = await Boutique.find({ organisation: shop.organisation }).select('_id').lean();
-    const shopOrg = await Organisation.findById(shop.organisation).select('modules').lean();
+    const shopOrg = await Organisation.findById(shop.organisation).select('modules sms.actif').lean();
     return {
       ok: true,
       ctx: {
-        modules: modulesOf(shopOrg),
+        modules: { ...modulesOf(shopOrg), sms: !!shopOrg?.sms?.actif }, // ✅ sms : option SMS (assistant)
         organisation: shop.organisation,
         boutiques: [shop._id],
         boutique: shop._id,
@@ -58,7 +58,7 @@ const buildTenantContext = async (user, req) => {
     return { ok: false, status: 403, message: 'Aucune organisation associée à ce compte.' };
   }
 
-  const org = await Organisation.findById(user.organisation).select('isActive modules abonnement.offre abonnement.dateFin validation.statut').lean();
+  const org = await Organisation.findById(user.organisation).select('isActive modules abonnement.offre abonnement.dateFin validation.statut sms.actif').lean();
   if (!org || !org.isActive) {
     return { ok: false, status: 403, message: 'Organisation désactivée. Contactez le support.' };
   }
@@ -104,7 +104,7 @@ const buildTenantContext = async (user, req) => {
   return {
     ok: true,
     ctx: {
-      modules: modulesOf(org),
+      modules: { ...modulesOf(org), sms: !!org.sms?.actif }, // ✅ sms : option SMS (assistant : fiches SMS)
       abonnement: etatAbonnement(org),
       organisation: new mongoose.Types.ObjectId(String(user.organisation)),
       boutiques: visible,

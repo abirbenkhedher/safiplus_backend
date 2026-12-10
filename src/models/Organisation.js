@@ -65,10 +65,19 @@ const organisationSchema = new mongoose.Schema({
     par: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     motif: { type: String, trim: true, default: '' },
   },
-  // ✅ SMS automatiques aux clients (passerelle de la plateforme).
-  //    Désactivés pour les essais en ligne : le super admin les active à l'abonnement.
+  // ✅ Option SMS (abonnement) : SMS aux clients envoyés par le téléphone de chaque boutique.
+  //    Inactive par défaut : le super admin l'active (sociétés existantes : conservée, cf. migrate:sms).
+  //    Société sans l'option : aucun SMS, et rien de SMS n'apparaît dans son interface.
   sms: {
-    actif: { type: Boolean, default: true },
+    actif: { type: Boolean, default: false },
+    // Repère interne du super admin (qui facturer) ; jamais montré à la société
+    facturation: { type: String, enum: ['payant', 'offert'], default: 'payant' },
+    // Nombre maximum de SMS par mois civil pour toute la société (0 = illimité)
+    quotaMensuel: { type: Number, default: 0, min: 0 },
+    // Par où partent les SMS (choix du super admin, jamais nommé à la société) :
+    //  telephone = téléphone Android de chaque boutique (appli Safiteck SMS) — nouvelles sociétés
+    //  textbee   = passerelle de la plateforme (sociétés existantes, cf. migrate:sms) — aucun repli entre les deux
+    passerelle: { type: String, enum: ['telephone', 'textbee'], default: 'telephone' },
   },
   isActive: { type: Boolean, default: true },
 }, { timestamps: true });
