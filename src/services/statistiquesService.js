@@ -1572,11 +1572,25 @@ exports.getBeneficeFamilles = async (from, to) => {
   const primesFamilles = primesSvc.fromM(primesSvc.sommeFamillesM(pr));
   const primesTotal = primesSvc.fromM(pr.totalM);
 
-  // ✅ Vente occasion : famille à part (ses catégories) ; une vente compte quand l'appareil
-  //    est remis au client : réception = clôture. Ses primes sont ses seules « commissions ».
-  const occ = await require("./statsOccasionService").beneficeParCategorie(from, to);
-  const ligneOcc = (x) => {
+  // ✅ Vente occasion : famille à part (ses catégories). Ses primes sont ses seules « commissions ».
+  //    Bénéfice net : appareils REMIS au client dans la période ;
+  //    net clôturé : ventes remises ET soldées (reste 0) dans la période.
+  const statsOcc = require("./statsOccasionService");
+  const [occ, occC] = await Promise.all([
+    statsOcc.beneficeParCategorie(from, to),
+    statsOcc.beneficeParCategorie(from, to, {}, { mode: "cloture" }),
+  ]);
+  const cloDe = new Map(occC.categories.map((c) => [c.cle, c]));
+  const VIDE = { nb: 0, ca: 0, marge: 0, depenses: 0, benefice: 0, primes: 0 };
+  // Catégories qui n'ont que des ventes clôturées (remises avant la période, soldées pendant)
+  for (const c of occC.categories) {
+    if (!occ.categories.some((x) => x.cle === c.cle)) {
+      occ.categories.push({ ...c, nb: 0, ca: 0, encaisse: 0, reste: 0, cout_appareils: 0, frais_apres_vente: 0, marge: 0, taux_marge: 0, benefice: -(c.depenses || 0) - (c.primes || 0), nb_sans_cout: 0, ca_sans_cout: 0 });
+    }
+  }
+  const ligneOcc = (x, cl = VIDE) => {
     const net = r3(x.benefice + (x.primes || 0)); // bénéfice net = avant primes
+    const netC = r3((cl.benefice || 0) + (cl.primes || 0));
     return finale({
       nb_reparations: x.nb, ca: x.ca, encaisse: x.encaisse, reste: x.reste, part_ca: null,
       cout_pieces: r3(x.cout_appareils + x.frais_apres_vente), commissions: 0,
@@ -1586,15 +1600,15 @@ exports.getBeneficeFamilles = async (from, to) => {
       benefice: net, taux_benefice: pct(net, x.ca),
       panier_moyen: x.nb > 0 ? r3(x.ca / x.nb) : 0, benefice_moyen: x.nb > 0 ? r3(net / x.nb) : 0,
       pieces_sans_cout: 0, nb_sans_cout: x.nb_sans_cout, ca_sans_cout: x.ca_sans_cout,
-      nb_cloturees: x.nb, ca_cloture: x.ca, marge_cloture: x.marge, depenses_cloture: x.depenses,
-      benefice_cloture: net, taux_benefice_cloture: pct(net, x.ca), commissions_cloture: 0,
+      nb_cloturees: cl.nb || 0, ca_cloture: cl.ca || 0, marge_cloture: cl.marge || 0, depenses_cloture: cl.depenses || 0,
+      benefice_cloture: netC, taux_benefice_cloture: pct(netC, cl.ca || 0), commissions_cloture: 0,
     }, null, x.primes || 0);
   };
-  const avecOccasion = occ.totaux.nb > 0 || occ.totaux.nb_sans_cout > 0 || occ.totaux.depenses !== 0 || occ.totaux.primes !== 0;
+  const avecOccasion = occ.totaux.nb > 0 || occ.totaux.nb_sans_cout > 0 || occ.totaux.depenses !== 0 || occ.totaux.primes !== 0 || occC.totaux.nb > 0;
   const familleOccasion = avecOccasion ? {
     cle: "VENTE_OCCASION", famille: "VENTE OCCASION", occasion: true,
-    ...ligneOcc(occ.totaux),
-    categories: occ.categories.map((c) => ({ cle: c.cle, categorie: c.categorie, ...ligneOcc(c) }))
+    ...ligneOcc(occ.totaux, occC.totaux),
+    categories: occ.categories.map((c) => ({ cle: c.cle, categorie: c.categorie, ...ligneOcc(c, cloDe.get(c.cle)) }))
       .sort((a, b) => b.benefice_final - a.benefice_final),
   } : null;
 

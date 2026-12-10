@@ -128,11 +128,43 @@ const ventesRemises = (periode, filtre = {}) => VenteOccasion.find({
 }).populate({ path: 'categorie', select: 'nom famille', populate: { path: 'famille', select: 'nom' } })
   .populate('client', 'nom phone').populate('marque', 'nom').populate('modele', 'nom').lean();
 
-/** Bénéfice occasion de la période : total + par catégorie (vente GSM / PC occasion…). */
-const beneficeParCategorie = async (from, to, filtre = {}) => {
+/**
+ * ✅ Date de CLÔTURE d'une vente occasion : vendue (appareil remis) ET soldée (reste 0).
+ * = la plus tardive des deux dates (remise, paiement qui solde). null si pas encore les deux.
+ */
+const dateCloture = (v) => {
+  if (v.statut !== 'vendu' || !v.dateVente) return null;
+  const prixM = toM(v.prix);
+  if (payeM(v) < prixM) return null; // reste à payer
+  let cumul = 0;
+  let solde = null;
+  for (const p of [...(v.paiements || [])].sort((a, b) => new Date(a.date) - new Date(b.date))) {
+    cumul += toM(p.montant);
+    if (cumul >= prixM) { solde = new Date(p.date); break; }
+  }
+  const remise = new Date(v.dateVente);
+  return !solde || solde < remise ? remise : solde;
+};
+
+/** Ventes CLÔTURÉES (vendues et soldées) dans la période. */
+const ventesCloturees = async (periode, filtre = {}) => {
+  const ventes = await VenteOccasion.find({
+    ...filtre, isDeleted: { $ne: true }, statut: 'vendu', dateVente: { $lte: periode[1] },
+    $or: [{ dateVente: { $gte: periode[0] } }, { 'paiements.date': { $gte: periode[0] } }],
+  }).populate({ path: 'categorie', select: 'nom famille', populate: { path: 'famille', select: 'nom' } })
+    .populate('client', 'nom phone').populate('marque', 'nom').populate('modele', 'nom').lean();
+  return ventes.filter((v) => { const d = dateCloture(v); return d && d >= periode[0] && d <= periode[1]; });
+};
+
+/**
+ * Bénéfice occasion de la période : total + par catégorie (vente GSM / PC occasion…).
+ * mode « net » (défaut) : appareils remis au client dans la période ;
+ * mode « cloture »     : ventes remises ET soldées (reste 0) dans la période.
+ */
+const beneficeParCategorie = async (from, to, filtre = {}, { mode = 'net' } = {}) => {
   const periode = bornes(from, to);
   const [ventes, dep, primes] = await Promise.all([
-    ventesRemises(periode, filtre), depensesOccasion(periode, filtre),
+    mode === 'cloture' ? ventesCloturees(periode, filtre) : ventesRemises(periode, filtre), depensesOccasion(periode, filtre),
     require('./primesBeneficeService').primesParSource(periode[0], periode[1], filtre),
   ]);
   const primesCats = primes.occasionCats || new Map();
@@ -340,4 +372,4 @@ const statistiques = async (from, to) => {
   };
 };
 
-module.exports = { statistiques, resume, beneficeParCategorie, beneficeResume };
+module.exports = { statistiques, resume, beneficeParCategorie, beneficeResume, dateCloture };

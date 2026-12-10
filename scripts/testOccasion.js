@@ -584,6 +584,18 @@ async function main() {
       && mil(cat(g4, catPc)?.benefice_final) === mil(cat(g3, catPc)?.benefice_final), { avant: g3.famille_occasion?.categories, apres: g4.famille_occasion?.categories });
     const aSuivant = await apP(`cible=selection&categories=${catPs},${catGsm}`);
     check('Prime sélection : même sélection (ordre indifférent) → « du » conseillé = lendemain', !!aSuivant.data?.du_conseille && aSuivant.data?.derniere_fin === au, aSuivant.data);
+
+    // ---------- ✅ Occasion : net clôturé = vendu ET soldé (reste 0) ----------
+    const h0 = cat(await bf(), catPs);
+    r = await api('POST', '/ventes-occasion', o({ body: { client: S.cli._id, categorie: catPs, objet: S.obj._id, marque: S.mar._id, etat: 'Bon état', prix: 200, acompte: 50, modePaiement: 'ESPECES', statut: 'vendu', prixAchat: 100, echeances: [{ date: jour(5), montant: 150 }] } }));
+    const vReste = r.body.data;
+    const h1 = cat(await bf(), catPs);
+    check('Vendu avec reste à payer : compté dans le net, PAS dans le net clôturé', r.status === 201
+      && h1.nb_reparations === h0.nb_reparations + 1 && h1.nb_cloturees === h0.nb_cloturees && mil(h1.ca_cloture) === mil(h0.ca_cloture), { h0, h1 });
+    r = await api('POST', `/ventes-occasion/${vReste?._id}/encaisser`, o({ body: { montant: 150, mode: 'ESPECES' } }));
+    const h2 = cat(await bf(), catPs);
+    check('Soldé : la vente entre dans le net clôturé (marge 100)', r.status === 200
+      && h2.nb_cloturees === h0.nb_cloturees + 1 && mil(h2.marge_cloture) === mil(h0.marge_cloture) + 100000, { h0, h2 });
   } finally {
     server.kill();
     await mongoose.disconnect();
