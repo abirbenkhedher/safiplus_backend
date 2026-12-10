@@ -551,6 +551,39 @@ async function main() {
     const gPs = await bf();
     const lPs = (gPs.famille_occasion?.categories || []).find((c) => c.cle === String(catPs));
     check('Bénéfice détaillé : PLAYSTATION = catégorie de la famille VENTE OCCASION (marge 100)', lPs && lPs.marge_directe === 100, gPs.famille_occasion?.categories);
+
+    // ---------- ✅ Prime sur bénéfice : plusieurs familles / catégories, base net / clôturé, par unité ----------
+    const apP = async (qs) => (await api('GET', `/remuneration/primes-benefice/apercu?du=${du}&au=${au}&${qs}`, o())).body;
+    let a1 = await apP('cible=occasion');
+    let aSel = await apP('cible=selection&familles=VENTE_OCCASION');
+    check('Prime sélection : famille VENTE OCCASION = source « Vente occasion »', aSel.success && mil(aSel.data?.benefice) === mil(a1.data?.benefice)
+      && aSel.data?.nb === a1.data?.nb, { sel: aSel.data, occ: a1.data });
+    const aG = await apP(`cible=occasion&categorie=${catGsm}`);
+    const aP = await apP(`cible=occasion&categorie=${catPs}`);
+    aSel = await apP(`cible=selection&categories=${catGsm},${catPs}`);
+    check('Prime sélection : GSM + PLAYSTATION = somme des deux catégories', mil(aSel.data?.benefice) === mil(aG.data?.benefice) + mil(aP.data?.benefice)
+      && aSel.data?.nb === aG.data.nb + aP.data.nb && aSel.data?.source?.nom?.includes('+'), aSel.data);
+    const aNet = await apP('cible=total&base=net');
+    const gNet = await bf();
+    check('Prime : base « bénéfice net » = bénéfice final (non clôturé) du total', aNet.data?.base === 'net'
+      && mil(aNet.data?.benefice) === mil((gNet.totaux_avec_occasion || gNet.totaux)?.benefice_final), aNet.data);
+    r = await api('GET', `/remuneration/primes-benefice/apercu?du=${du}&au=${au}&cible=selection`, o());
+    check('Prime sélection vide : refusée', r.status === 400, r.body);
+    const unitesSel = aSel.data.nb;
+    const g3 = await bf();
+    r = await api('POST', '/remuneration/primes-benefice', o({ body: { cible: 'selection', categories: [catGsm, catPs], du, au, mode: 'unite_partage', montant: 2, beneficiaires: [ownerId, repId] } }));
+    const ecU = r.body.data?.ecritures || [];
+    check('Prime par unité partagée : 2 DT × unités, partagé entre 2', r.status === 201 && ecU.length === 2
+      && mil(r.body.data?.total) === 2000 * unitesSel && ecU[0]?.sourceBenefice?.mode === 'unite_partage' && ecU[0]?.sourceBenefice?.unites === unitesSel
+      && (ecU[0]?.sourceBenefice?.repartition || []).length === 2, r.body);
+    const g4 = await bf();
+    const cat = (g, id) => (g.famille_occasion?.categories || []).find((c) => c.cle === String(id));
+    check('Prime sélection : déduite des catégories choisies seulement (total = prime)',
+      mil(g4.famille_occasion?.benefice_final) === mil(g3.famille_occasion?.benefice_final) - 2000 * unitesSel
+      && (mil(cat(g3, catGsm)?.benefice_final) - mil(cat(g4, catGsm)?.benefice_final)) + (mil(cat(g3, catPs)?.benefice_final) - mil(cat(g4, catPs)?.benefice_final)) === 2000 * unitesSel
+      && mil(cat(g4, catPc)?.benefice_final) === mil(cat(g3, catPc)?.benefice_final), { avant: g3.famille_occasion?.categories, apres: g4.famille_occasion?.categories });
+    const aSuivant = await apP(`cible=selection&categories=${catPs},${catGsm}`);
+    check('Prime sélection : même sélection (ordre indifférent) → « du » conseillé = lendemain', !!aSuivant.data?.du_conseille && aSuivant.data?.derniere_fin === au, aSuivant.data);
   } finally {
     server.kill();
     await mongoose.disconnect();

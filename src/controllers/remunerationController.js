@@ -423,25 +423,33 @@ exports.apercuPrimeBenefice = async (req, res) => {
 
 exports.createPrimesBenefice = async (req, res) => {
   const primes = require('../services/primesBeneficeService');
-  const { cible, famille, categorie, du, au, mode, taux, montant } = req.body;
+  const { cible, famille, categorie, familles, categories, base, du, au, mode, taux, montant } = req.body;
   const ids = [...new Set((req.body.beneficiaires || []).map(String))];
   if (!ids.length) throw new AppError('Choisissez au moins un bénéficiaire');
   for (const id of ids) await assertReparateur(req, id);
   if (!isJour(du) || !isJour(au)) throw new AppError('Période invalide');
-  const ap = await primes.apercu({ cible, famille, categorie, du, au });
+  const ap = await primes.apercu({ cible, famille, categorie, familles, categories, base, du, au });
   // Bénéfice nul ou négatif : pas de prime sur bénéfice
   if (!(ap.benefice > 0)) throw new AppError(`Pas de bénéfice sur cette période (${ap.benefice} DT) : prime impossible`, 409);
-  const montants = primes.repartir({ mode, taux, montant, benefice: ap.benefice, nb: ids.length });
+  const unites = ap.nb || 0; // réparations (clôturées / reçues) et appareils vendus de la source
+  const montants = primes.repartir({ mode, taux, montant, benefice: ap.benefice, nb: ids.length, unites });
 
   const now = new Date();
   const boutique = requireBoutiqueId();
   await assertPeriodeOuverte(boutique, now);
-  const libelle = primes.libelleDe({ mode, taux, nom: ap.source.nom, du, au, nb: ids.length });
+  const libelle = primes.libelleDe({ mode, taux, montant, unites, nom: ap.source.nom, du, au, nb: ids.length, base: ap.source.base });
   const groupe = new mongoose.Types.ObjectId().toString();
   const sourceBenefice = {
     cible: ap.source.cible, famille: ap.source.famille, categorie: ap.source.categorie || null, nom: ap.source.nom,
+    base: ap.source.base,
+    ...(ap.source.cible === 'selection' ? {
+      familles: ap.source.familles, categories: ap.source.categories, cleSelection: ap.source.cleSelection,
+      repartition: primes.repartitionDe(ap.elements),
+    } : {}),
     du: new Date(du), au: new Date(`${au}T23:59:59.999Z`), mode,
-    taux: mode === 'fixe' ? null : Number(taux), benefice: ap.benefice, groupe,
+    taux: ['pct_chacun', 'pct_partage'].includes(mode) ? Number(taux) : null,
+    ...(mode.startsWith('unite_') ? { montantUnite: Number(montant), unites } : {}),
+    benefice: ap.benefice, groupe,
   };
   const docs = await EcritureRemuneration.insertMany(ids.map((reparateur, i) => ({
     organisation: societe(), boutique, reparateur, type: 'prime', montant: primes.fromM(montants[i]), libelle,

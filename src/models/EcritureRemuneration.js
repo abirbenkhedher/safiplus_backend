@@ -23,14 +23,24 @@ const ecritureSchema = new mongoose.Schema({
   //    (famille, vente occasion ou total ; prime sans source = déduite du total)
   sourceBenefice: {
     type: new mongoose.Schema({
-      cible: { type: String, enum: ['famille', 'occasion', 'total'], required: true },
+      // selection : plusieurs familles / catégories (réparations et vente occasion)
+      cible: { type: String, enum: ['famille', 'occasion', 'total', 'selection'], required: true },
+      // ✅ Base : bénéfice net CLÔTURÉ (défaut, anciennes primes) ou bénéfice net (réparations reçues)
+      base: { type: String, enum: ['cloture', 'net'], default: 'cloture' },
+      familles: [{ type: String }],   // ids de familles + « VENTE_OCCASION »
+      categories: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Categorie' }],
+      cleSelection: { type: String, default: '' }, // même sélection = même suite de périodes
+      // Part de la prime imputée à chaque élément (au prorata de son bénéfice à la création)
+      repartition: { type: mongoose.Schema.Types.Mixed, default: null },
+      montantUnite: { type: Number, default: null }, // mode « par unité »
+      unites: { type: Number, default: null },
       famille: { type: mongoose.Schema.Types.ObjectId, ref: 'Famille', default: null },
       // ✅ cible occasion : catégorie (vente GSM / PC occasion) ; null = toute la vente occasion
       categorie: { type: mongoose.Schema.Types.ObjectId, ref: 'Categorie', default: null },
       nom: { type: String, default: '' },
       du: { type: Date, required: true },
       au: { type: Date, required: true },
-      mode: { type: String, enum: ['pct_chacun', 'pct_partage', 'fixe'], required: true },
+      mode: { type: String, enum: ['pct_chacun', 'pct_partage', 'fixe', 'unite_chacun', 'unite_partage'], required: true },
       taux: { type: Number, default: null },
       benefice: { type: Number, default: 0 },
       groupe: { type: String, default: '' },

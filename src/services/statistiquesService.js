@@ -1465,13 +1465,17 @@ exports.getBeneficeFamilles = async (from, to) => {
   const manquantes = new Set([...pr.familles.keys()]);
   for (const id of idsFam) manquantes.add(id);
   for (const c of catInfo.values()) manquantes.add(c.famille);
+  // Primes « sélection » sur une catégorie : sa famille et sa ligne restent visibles
+  const catsPrimes = [...(pr.categoriesRep || new Map()).values()]
+    .filter((x) => x.famille && x.famille !== "null").map((x) => ({ nom: x.nom, famille: x.famille }));
+  for (const c of catsPrimes) manquantes.add(c.famille);
   const absentes = [...manquantes].filter((cle) => cle !== SANS_FAMILLE && !familles.some((f) => f.cle === cle));
   if (absentes.length) {
     const FamilleModel = require("../models/Famille");
     const noms = new Map((await FamilleModel.find({ _id: { $in: absentes } }).select("nom").lean()).map((x) => [String(x._id), x.nom]));
     for (const cle of absentes) familles.push({ cle, famille: noms.get(cle) || "Famille supprimée", ...zeroLigne(), part_ca: 0, categories: [] });
   }
-  for (const c of catInfo.values()) {
+  for (const c of [...catInfo.values(), ...catsPrimes]) {
     const f = familles.find((x) => x.cle === c.famille);
     if (f && !f.categories.some((x) => x.categorie === c.nom)) f.categories.push({ categorie: c.nom, ...zeroLigne() });
   }
@@ -1547,13 +1551,21 @@ exports.getBeneficeFamilles = async (from, to) => {
       taux_benefice_final_cloture: pct(finC, row.ca_cloture),
     };
   };
+  // Primes « sélection » sur une catégorie précise : imputées à cette catégorie (et à sa famille)
+  const primesCat = new Map(); // `${cle}|${nom}` → M
+  for (const x of (pr.categoriesRep || new Map()).values()) {
+    const k = `${x.famille && x.famille !== "null" ? x.famille : SANS_FAMILLE}|${x.nom}`;
+    primesCat.set(k, (primesCat.get(k) || 0) + x.m);
+  }
   familles = familles.map((f) => {
-    const p = primesSvc.fromM(pr.familles.get(f.cle) || 0);
-    const pCats = repartir(f.categories, Math.round(p * 1000));
+    const pFamM = pr.familles.get(f.cle) || 0; // prime sur toute la famille : catégories au prorata
+    const pCats = repartir(f.categories, pFamM);
+    const directM = (c) => primesCat.get(`${f.cle}|${c.categorie}`) || 0;
+    const p = (pFamM + f.categories.reduce((t, c) => t + directM(c), 0)) / 1000;
     return {
       ...finale(f, comFam.get(f.cle), p),
       categories: f.categories
-        .map((c, i) => finale(c, comCat.get(`${f.cle}|${c.categorie}`), pCats[i] / 1000))
+        .map((c, i) => finale(c, comCat.get(`${f.cle}|${c.categorie}`), (pCats[i] + directM(c)) / 1000))
         .sort((a, b) => b.benefice_final - a.benefice_final),
     };
   }).sort((a, b) => b.benefice_final - a.benefice_final);

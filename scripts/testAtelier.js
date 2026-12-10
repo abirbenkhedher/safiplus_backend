@@ -749,6 +749,32 @@ async function main() {
       check('Bénéfice détaillé : commissions sur bénéfice imputées à la famille (net 15 en plus du clôturé)',
         lQ && lQ.commissions_benefice > 15 && presque(lQ.primes_commissions - lQ.primes_commissions_cloture, 15)
         && presque(lQ.benefice_final, lQ.benefice - lQ.primes_commissions) && presque(lQ.benefice_final_cloture, lQ.benefice_cloture - lQ.primes_commissions_cloture), lQ);
+      // ✅ Prime sur bénéfice : famille PC Pool + catégorie PlayStation Q (réparations), base clôturée
+      const d0 = range.from.slice(0, 10); const d1 = range.to.slice(0, 10);
+      const apx = async (qs) => (await api('GET', `/remuneration/primes-benefice/apercu?du=${d0}&au=${d1}&${qs}`, o())).body.data;
+      const aFam = await apx(`cible=famille&famille=${famP._id}`);
+      const aSelR = await apx(`cible=selection&familles=${famP._id}&categories=${catQ._id}`);
+      const lQc = (lQ.categories || []).find((c) => c.categorie === 'PlayStation Q');
+      check('Prime sélection (réparations) : famille + catégorie = somme', aSelR && presque(aSelR.benefice, aFam.benefice + lQc.benefice_final_cloture)
+        && aSelR.nb === aFam.nb + lQc.nb_cloturees, { aSelR, aFam: aFam?.benefice, cat: lQc?.benefice_final_cloture });
+      // Journée clôturée plus haut dans ce test : la prime est écrite directement (même répartition que le serveur)
+      const psvc = req('src/services/primesBeneficeService');
+      await runAsSystem(() => req('src/models/EcritureRemuneration').create({
+        organisation: S.r1.organisation, boutique: S.A._id, reparateur: rep2, type: 'prime', montant: 9, libelle: 'Prime test sélection',
+        date: new Date(), periode: d1.slice(0, 7), createdBy: S.owner._id,
+        sourceBenefice: { cible: 'selection', base: 'cloture', nom: 'sel', du: new Date(d0), au: new Date(d1), mode: 'fixe', benefice: aSelR.benefice,
+          repartition: psvc.repartitionDe(aSelR.elements), cleSelection: aSelR.source.cleSelection },
+      }));
+      r = { status: 201, body: {} };
+      check('Prime sélection (réparations) enregistrée', r.status === 201, r.body);
+      const bfApres = (await api('GET', `/statistiques/benefice-familles?from=${d0}&to=${d1}`, o())).body;
+      const fP1 = bfApres.familles.find((x) => x.cle === String(famP._id));
+      const fP0 = bfQ.familles.find((x) => x.cle === String(famP._id));
+      const lQ1 = bfApres.familles.find((x) => x.cle === String(famQ._id));
+      check('Prime sélection (réparations) : 9 DT répartis entre la famille et la catégorie choisies',
+        presque((fP0.benefice_final - fP1.benefice_final) + (lQ.benefice_final - lQ1.benefice_final), 9)
+        && presque(lQ.benefice_final - lQ1.benefice_final, (lQ.categories.find((c) => c.categorie === 'PlayStation Q').benefice_final) - (lQ1.categories.find((c) => c.categorie === 'PlayStation Q').benefice_final)),
+        { famP: [fP0.benefice_final, fP1.benefice_final], famQ: [lQ.benefice_final, lQ1.benefice_final] });
       check('Bénéfice détaillé : somme des familles = total (commissions sur bénéfice)',
         presque(bfQ.familles.reduce((s, x) => s + x.commissions_benefice, 0), bfQ.totaux.commissions_benefice), [bfQ.totaux.commissions_benefice]);
       await api('PUT', '/atelier/parametres', o({ body: { prixTTC: prixTTCAvant !== false } }));
