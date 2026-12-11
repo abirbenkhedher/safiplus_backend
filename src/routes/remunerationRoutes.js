@@ -40,6 +40,7 @@ router.post('/ecritures', requirePermission('commissions_valider'), idempotent, 
 router.get('/primes-benefice/apercu', requirePermission('commissions_valider'), c.apercuPrimeBenefice);
 router.post('/primes-benefice', requirePermission('commissions_valider'), idempotent, c.createPrimesBenefice);
 router.post('/ecritures/:id/annuler', requirePermission('operations_annuler'), idempotent, c.annulerEcriture);
+router.delete('/ecritures/:id', requirePermission('operations_annuler'), c.supprimerEcriture); // ✅ supprimer une prime
 
 router.get('/paiements', read, c.listPaiements);
 router.post('/paiements', requirePermission('paiements_reparateurs'), idempotent, c.createPaiement);

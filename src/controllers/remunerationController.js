@@ -567,3 +567,34 @@ exports.annulerCommission = async (req, res) => {
       + (etaitPayee ? ` — déjà payée : ${c.montant} DT à retenir sur le prochain paiement` : ''),
   });
 };
+
+/**
+ * ✅ Supprimer vraiment une PRIME (et sa contre-écriture si elle a été annulée) : la ligne
+ * disparaît des primes, de l'historique, des soldes et des statistiques. Tracé dans le journal.
+ * Refusé si son mois de référence est clôturé. Déjà payée → le montant devient à retenir.
+ */
+exports.supprimerEcriture = async (req, res) => {
+  const motif = String(req.body?.motif || req.query.motif || '').trim();
+  if (!motif) throw new AppError('Motif obligatoire');
+  if (!mongoose.isValidObjectId(req.params.id)) throw new AppError('Prime invalide');
+  const e = await EcritureRemuneration.findById(req.params.id);
+  if (!e) throw new AppError('Prime introuvable', 404);
+  if (e.type !== 'prime') throw new AppError('Seules les primes se suppriment (salaires et ajustements : contre-écriture)', 409);
+  if (e.annule) throw new AppError('Ligne d\'annulation : supprimez la prime d\'origine (les deux lignes partent ensemble)', 409);
+  const ref = require('../services/primesBeneficeService').dateImputation(e);
+  await assertMoisOuvert(e.boutique || requireBoutiqueId(), ref);
+  // Déjà payée ? (avant suppression)
+  const h = await require('../services/historiqueRemunerationService').historique({ from: ref, to: ref, reparateur: e.reparateur });
+  const etaitPayee = h.lignes.find((l) => l.id === String(e._id))?.statut === 'payee';
+  const contres = await EcritureRemuneration.find({ annule: e._id }).lean();
+  await EcritureRemuneration.deleteMany({ _id: { $in: [e._id, ...contres.map((c) => c._id)] } });
+  await logAction({
+    entityType: 'EcritureRemuneration', entityId: e._id, action: 'DELETE', userId: req.user._id, comment: motif, req,
+    oldValue: { reparateur: e.reparateur, montant: e.montant, libelle: e.libelle, periode: e.periode, contreEcritures: contres.length },
+  });
+  res.json({
+    success: true,
+    message: `Prime supprimée (${e.montant} DT${contres.length ? ' et son annulation' : ''})`
+      + (etaitPayee ? ` — déjà payée : ${e.montant} DT à retenir sur le prochain paiement` : ''),
+  });
+};

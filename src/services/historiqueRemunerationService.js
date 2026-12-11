@@ -116,7 +116,7 @@ const historique = async ({ from, to, reparateur = null, statut = null }) => {
       baseMontant: s?.benefice ?? null, montant: e.montant,
       dateValidation: e.statut === 'validee' ? (e.createdAt || e.date) : null, datePaiement: st === 'payee' ? paye : null, statut: st,
       motif: '', corrige: null,
-      actions: { modifier: false, supprimer: false, annuler: st === 'validee' || st === 'payee', ecriture: true },
+      actions: { modifier: false, supprimer: e.type === 'prime' && !contre, annuler: (st === 'validee' || st === 'payee') && !contre, ecriture: true },
     });
   }
   const users = await User.find({ _id: { $in: [...new Set(lignes.map((l) => l.reparateur))] } }).select('firstName lastName username').lean();

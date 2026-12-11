@@ -874,6 +874,17 @@ async function main() {
         const ePm = ((await api('GET', '/remuneration/ecritures?' + new URLSearchParams({ mois: pm, reparateur: rep2 }), o())).body.data || []).some((e) => e.libelle === 'Prime manuelle mois préc.');
         const eCur = ((await api('GET', '/remuneration/ecritures?' + new URLSearchParams({ mois: from.slice(0, 7), reparateur: rep2 }), o())).body.data || []).some((e) => e.libelle === 'Prime manuelle mois préc.');
         check('§1.1 Prime manuelle : rattachée au mois de référence choisi', r.status === 201 && r.body.data?.periode === pm && ePm && !eCur, r.body);
+        // ✅ Supprimer une prime (et son annulation)
+        const pS = r.body.data;
+        r = await api('POST', `/remuneration/ecritures/${pS?._id}/annuler`, o({ body: { motif: 'test' } }));
+        const contreS = r.body.data;
+        r = await api('DELETE', `/remuneration/ecritures/${contreS?._id}`, o({ body: { motif: 'x' } }));
+        check("Supprimer une ligne d'annulation seule : refusé", r.status === 409, r.body);
+        r = await api('DELETE', `/remuneration/ecritures/${pS?._id}`, o({ body: { motif: 'prime en double' } }));
+        const resteS = ((await api('GET', '/remuneration/ecritures?' + new URLSearchParams({ mois: pm, reparateur: rep2 }), o())).body.data || [])
+          .filter((e) => [String(pS?._id), String(contreS?._id)].includes(String(e._id)));
+        const traceS = await mongoose.connection.db.collection('histories').countDocuments({ entityType: 'EcritureRemuneration', entityId: new mongoose.Types.ObjectId(String(pS?._id)), action: 'DELETE' });
+        check('Supprimer une prime : la prime et son annulation disparaissent, trace au journal', r.status === 200 && resteS.length === 0 && traceS === 1, { r: r.body, resteS, traceS });
       }
       await api('PUT', '/atelier/parametres', o({ body: { prixTTC: prixTTCAvant !== false } }));
     }
