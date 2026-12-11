@@ -11,7 +11,10 @@ const ecritureSchema = new mongoose.Schema({
   reparateur: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
   type: { type: String, enum: ['salaire', 'prime', 'ajustement'], required: true },
   periode: { type: String, required: true },   // YYYY-MM
-  date: { type: Date, default: Date.now },
+  date: { type: Date, default: Date.now },        // date effective (calcul / saisie)
+  // ✅ Date de RÉFÉRENCE (mois concerné) : la prime est déduite du bénéfice de ce mois dans les
+  //    statistiques, même calculée plus tard. null (anciennes) : fin de période de la prime, sinon date.
+  dateReference: { type: Date, default: null, index: true },
   montant: { type: Number, required: true },   // brut (signé)
   libelle: { type: String, trim: true, default: '' },
   contrat: { type: mongoose.Schema.Types.ObjectId, ref: 'ContratReparateur', default: null },

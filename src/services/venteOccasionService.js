@@ -289,9 +289,24 @@ const retirerFrais = async (id, fraisId, userId) => {
   return avecDetails(id);
 };
 
-const update = async (id, body) => {
+const update = async (id, body, userId = null) => {
   const vente = await charger(id);
   if (vente.statut === 'annule') throw new AppError('Vente annulée : modification impossible', 409);
+  // ✅ Vente sans appareil du stock : on peut lui rattacher l'appareil depuis « Modifier »
+  //    (il sort du stock au coût exact, qui remplace le prix d'achat saisi à la main)
+  let appareil = null;
+  if (body.stock) {
+    if (vente.stock) throw new AppError('Un appareil du stock est déjà rattaché à cette vente', 409);
+    appareil = await Stock.findOne({ _id: oid(body.stock, 'Appareil'), usage: 'occasion' }).lean();
+    if (!appareil?.occasion) throw new AppError('Appareil occasion introuvable', 404);
+    body = {
+      ...body,
+      categorie: appareil.categorie, objet: appareil.objet, marque: appareil.marque, modele: appareil.modele,
+      numeroSerie: appareil.occasion.numeroSerie || body.numeroSerie || vente.numeroSerie,
+      etat: body.etat || appareil.occasion.etat,
+    };
+  }
+  delete body.stock;
   const data = champsAppareil({ ...vente.toObject(), ...body });
   if (!data.etat) throw new AppError("L'état de l'appareil est obligatoire");
   if (String(data.categorie) !== String(vente.categorie)) await verifierCategorie(data.categorie);
@@ -311,7 +326,17 @@ const update = async (id, body) => {
     appliquerEcheances(vente, toM(vente.prix) > payeM(vente) ? lireEcheances(body.echeances) : []);
   }
   verifierCouverture(vente);
-  await vente.save();
+  if (appareil) {
+    // Sortie du stock et vente enregistrées ensemble
+    await withTransaction(async (session) => {
+      const r = await occStock.sortirPourVente({ stockId: appareil._id, venteId: vente._id, userId, session });
+      vente.stock = appareil._id;
+      vente.cout = r.cout;
+      await vente.save(so(session));
+    });
+  } else {
+    await vente.save();
+  }
   return avecDetails(vente._id);
 };
 

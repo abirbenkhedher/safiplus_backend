@@ -62,7 +62,7 @@ exports.create = async (req, res) => {
 };
 
 exports.update = async (req, res) => {
-  const v = await sansConflit(() => svc.update(req.params.id, req.body));
+  const v = await sansConflit(() => svc.update(req.params.id, req.body, req.user._id));
   await log(req, v, 'UPDATE', `Vente occasion ${v.numero} modifiée`);
   res.json({ success: true, message: 'Vente modifiée', data: v });
 };

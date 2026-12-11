@@ -30,13 +30,28 @@ const filtreBoutique = (filtre = {}) => {
   return { boutique: { $in: ctx.boutiques || [] } };
 };
 
-/** Primes actives (validées, ni contre-écriture ni annulées) datées dans la période. */
+/**
+ * ✅ Filtre « imputé dans la période » d'une écriture de rémunération : sa date de RÉFÉRENCE
+ * (mois concerné), à défaut la fin de période de la prime sur bénéfice, à défaut sa date.
+ * Une prime de novembre donnée le 5 décembre est déduite du bénéfice de novembre.
+ */
+const filtreImputation = (d0, d1) => ({
+  $or: [
+    { dateReference: { $gte: d0, $lte: d1 } },
+    { dateReference: null, 'sourceBenefice.au': { $gte: d0, $lte: d1 } },
+    { dateReference: null, sourceBenefice: null, date: { $gte: d0, $lte: d1 } },
+  ],
+});
+/** Date d'imputation d'une écriture (même règle). */
+const dateImputation = (e) => e.dateReference || e.sourceBenefice?.au || e.date;
+
+/** Primes actives (validées, ni contre-écriture ni annulées) imputées dans la période. */
 const primesActives = async (periode, filtre = {}, extra = {}) => {
   const primes = await EcritureRemuneration.find({
     type: 'prime', statut: 'validee', annule: null,
-    date: { $gte: periode[0], $lte: periode[1] },
+    ...filtreImputation(periode[0], periode[1]),
     ...filtreBoutique(filtre), ...extra,
-  }).select('montant sourceBenefice date reparateur libelle').lean();
+  }).select('montant sourceBenefice date dateReference reparateur libelle').lean();
   if (!primes.length) return [];
   const contre = await EcritureRemuneration.find({ annule: { $in: primes.map((p) => p._id) } }).select('annule').lean();
   const annulees = new Set(contre.map((x) => String(x.annule)));
@@ -277,5 +292,5 @@ const libelleDe = ({ mode, taux, montant, unites, nom, du, au, nb, base }) => {
 };
 
 module.exports = {
-  bornes, primesParSource, sommeFamillesM, apercu, repartir, repartitionDe, libelleDe, lireSource, fromM, OCC,
+  bornes, filtreImputation, dateImputation, primesParSource, sommeFamillesM, apercu, repartir, repartitionDe, libelleDe, lireSource, fromM, OCC,
 };

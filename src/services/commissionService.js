@@ -8,7 +8,7 @@ const Categorie = require('../models/Categorie');
 const Depense = require('../models/Depense');
 const money = require('../utils/money');
 const logger = require('../config/logger');
-const { getParametres, isPeriodeCloturee } = require('./atelierService');
+const { getParametres, isMoisCloture } = require('./atelierService');
 const { coutReference } = require('./valorisationService');
 const { periodeKey } = require('../utils/appError');
 
@@ -350,13 +350,20 @@ const reconcilier = async (f, souhaits, scopeFilter, userId) => {
     const reversed = new Set(list.filter((e) => e.annule).map((e) => sid(e.annule)));
     const active = list.find((e) => !e.annule && e.statut !== 'annulee' && !reversed.has(sid(e._id)));
     const s = wanted.get(cleBase);
+    // ✅ Commission annulée à la main (validée) : sa source n'est plus recalculée
+    if (list.some((e) => e.exclue)) continue;
 
     try {
       if (s) {
         if (!active) {
           const ctx = await f.getCtx(s.boutique || (await Reparation.findById(s.reparation).select('boutique').lean())?.boutique);
-          let dateSource = s.dateSource;
-          if (await isPeriodeCloturee(ctx.boutique, dateSource)) dateSource = new Date(); // régularisation
+          // ✅ La commission appartient à son mois de RÉFÉRENCE (clôture de la réparation, mois du
+          //    bénéfice), même calculée plus tard. Mois de rémunération clôturé : rien n'est créé.
+          const dateSource = s.dateSource;
+          if (await isMoisCloture(ctx.boutique, dateSource)) {
+            f.alertes.push({ type: 'MOIS_CLOTURE', cleBase, reparateur: s.reparateur, message: `Mois ${periodeKey(dateSource)} clôturé : rouvrez-le pour calculer cette commission` });
+            continue;
+          }
           const { montant, baseMontant } = await montantSouhait({ ...s, dateSource });
           const n = list.filter((e) => !e.annule).length + 1;
           await Commission.create({
@@ -368,7 +375,7 @@ const reconcilier = async (f, souhaits, scopeFilter, userId) => {
             details: s.details || null, statut: 'calculee', createdBy: userId || null,
           });
           stats.crees++;
-        } else if (active.statut === 'calculee') {
+        } else if (active.statut === 'calculee' && !active.corrige) { // corrigée à la main : gardée
           const { montant, baseMontant } = await montantSouhait({ ...s, dateSource: active.dateSource }, active.createdAt);
           const detailsChanges = s.details && JSON.stringify(s.details) !== JSON.stringify(active.details || null);
           if (montant !== active.montant || sid(active.regle) !== sid(s.rule._id) || active.quantite !== s.quantite || detailsChanges) {
@@ -388,12 +395,17 @@ const reconcilier = async (f, souhaits, scopeFilter, userId) => {
           await active.save();
           stats.annulees++;
         } else {
+          // ✅ Contre-écriture dans le MOIS DE RÉFÉRENCE de la commission (statistiques de ce mois)
+          if (await isMoisCloture(active.boutique, active.dateSource)) {
+            f.alertes.push({ type: 'MOIS_CLOTURE', cleBase, reparateur: active.reparateur, message: `Mois ${active.periode} clôturé : rouvrez-le pour annuler cette commission` });
+            continue;
+          }
           const now = new Date();
           await Commission.create({
             boutique: active.boutique, reparateur: active.reparateur, sourceType: active.sourceType,
             reparation: active.reparation, sourceLigneId: active.sourceLigneId,
             article: active.article, panne: active.panne, cleBase, cleSource: `${active.cleSource}:annul`,
-            dateSource: now, periode: periodeKey(now), quantite: -active.quantite,
+            dateSource: active.dateSource, periode: active.periode, quantite: -active.quantite,
             partPourcentage: active.partPourcentage, regle: active.regle, regleSnapshot: active.regleSnapshot,
             baseMontant: -active.baseMontant, montant: -active.montant, statut: 'validee',
             annule: active._id, motif: 'Contre-écriture : source annulée après validation',

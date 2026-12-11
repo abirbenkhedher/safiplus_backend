@@ -513,6 +513,18 @@ async function main() {
     check('Clôture mensuelle (salaires générés)', r.status === 200 && r.body.data.salaires === 1, r.body);
     r = await api('POST', '/remuneration/clotures/mois', { token: T, boutique: B, body: { periode: from.slice(0, 7) } });
     check('Clôture mensuelle de B : salaire de rep2 (rattaché à A) non généré une 2e fois', r.status === 200 && r.body.data.salaires === 0, r.body);
+    // ✅ Mois clôturé : ses commissions ne changent plus (pas de re-datage sur le mois en cours)
+    {
+      const cm = (await api('GET', '/remuneration/commissions?' + new URLSearchParams(range), o())).body.data.find((x) => x.statut === 'validee' && !x.annule);
+      r = await api('POST', `/remuneration/commissions/${cm?._id}/annuler`, o({ body: { motif: 'test mois clos' } }));
+      check('Mois clôturé : annulation d\'une commission refusée (rouvrir)', r.status === 409 && r.body.code === 'MOIS_CLOTURE', r.body);
+    }
+    // Suite du test : on rouvre le mois (A et B) pour continuer à calculer
+    for (const [tok, bq] of [[null, A], [T, B]]) {
+      const opts = tok ? { token: tok, boutique: bq } : o();
+      const lc = (await api('GET', '/remuneration/clotures', opts)).body.data.filter((x) => x.type === 'mensuelle' && x.statut === 'cloturee');
+      for (const x of lc) await api('POST', `/remuneration/clotures/${x._id}/rouvrir`, { ...opts, body: { motif: 'suite des tests' } });
+    }
     r = await api('GET', '/remuneration/summary?' + new URLSearchParams({ from, to: d(new Date(today.getFullYear(), today.getMonth() + 1, 0, 12)) }), o());
     const s2 = r.body.data.find((x) => x.reparateur === String(S.rep2._id));
     check('Solde rep2 = 1450 − 200 − 500 = 750', s2?.cumul.soldeDu === 750 && s2.periode.salaires === 1450, s2);
@@ -653,7 +665,7 @@ async function main() {
       if (r.body.data?._id) await api('DELETE', `/remuneration/regles/${r.body.data._id}`, o());
       const comBN = async () => {
         await api('POST', '/remuneration/commissions/calculate', o({ body: range }));
-        const l = (await api('GET', '/remuneration/commissions?' + new URLSearchParams({ ...range, reparateur: repBN }), o())).body.data || [];
+        const l = (await api('GET', '/remuneration/commissions?' + new URLSearchParams({ mois: from.slice(0, 7), reparateur: repBN }), o())).body.data || [];
         return l.filter((c) => c.sourceType === 'BENEFICE_NET' && c.statut !== 'annulee');
       };
       let bn = await comBN();
@@ -687,7 +699,7 @@ async function main() {
       const regleP = r.body.data?._id;
       const comPool = async () => {
         await api('POST', '/remuneration/commissions/calculate', o({ body: range }));
-        const l = (await api('GET', '/remuneration/commissions?' + new URLSearchParams(range), o())).body.data || [];
+        const l = (await api('GET', '/remuneration/commissions?' + new URLSearchParams({ mois: from.slice(0, 7) }), o())).body.data || [];
         const mine = l.filter((c) => c.sourceType === 'BENEFICE_NET' && c.statut !== 'annulee' && c.details?.famille === String(famP._id));
         const de = (u) => mine.filter((c) => String(c.reparateur?._id || c.reparateur) === String(u));
         return { all: mine, a: de(repBN), b: de(rep2) };
@@ -725,7 +737,7 @@ async function main() {
       await mkRepQ(rep2, 50); // reçue ce mois, NON clôturée
       const listeCom = async () => {
         await api('POST', '/remuneration/commissions/calculate', o({ body: range }));
-        return ((await api('GET', '/remuneration/commissions?' + new URLSearchParams({ ...range, reparateur: rep2 }), o())).body.data || [])
+        return ((await api('GET', '/remuneration/commissions?' + new URLSearchParams({ mois: from.slice(0, 7), reparateur: rep2 }), o())).body.data || [])
           .filter((c) => c.statut !== 'annulee');
       };
       r = await api('POST', '/remuneration/regles', o({ body: { nom: 'PC + Console 10 % net clôturé', reparateur: rep2, familles: [famP._id, famQ._id], typeCalcul: 'pourcentage', base: 'benefice_net', taux: 10, validFrom: from } }));
@@ -744,13 +756,15 @@ async function main() {
         && deRegle(reglePeriode)[0].details?.base === 'benefice_net_periode', deRegle(reglePeriode));
       const forfait = lc.filter((c) => c.sourceType === 'INTERVENTION' && String(c.reparation?._id || c.reparation) === String(repQ._id));
       check('Forfait 7 DT sur la réparation PlayStation (intervention éligible)', forfait.length === 1 && forfait[0].montant === 7, forfait);
-      const bfQ = (await api('GET', `/statistiques/benefice-familles?from=${range.from.slice(0, 10)}&to=${range.to.slice(0, 10)}`, o())).body;
+      // Mois complet : les commissions mensuelles sur bénéfice sont datées du dernier jour du mois
+      const finMoisJ = d(new Date(today.getFullYear(), today.getMonth() + 1, 0, 12));
+      const bfQ = (await api('GET', `/statistiques/benefice-familles?from=${range.from.slice(0, 10)}&to=${finMoisJ}`, o())).body;
       const lQ = (bfQ.familles || []).find((x) => x.cle === String(famQ._id));
       check('Bénéfice détaillé : commissions sur bénéfice imputées à la famille (net 15 en plus du clôturé)',
         lQ && lQ.commissions_benefice > 15 && presque(lQ.primes_commissions - lQ.primes_commissions_cloture, 15)
         && presque(lQ.benefice_final, lQ.benefice - lQ.primes_commissions) && presque(lQ.benefice_final_cloture, lQ.benefice_cloture - lQ.primes_commissions_cloture), lQ);
       // ✅ Prime sur bénéfice : famille PC Pool + catégorie PlayStation Q (réparations), base clôturée
-      const d0 = range.from.slice(0, 10); const d1 = range.to.slice(0, 10);
+      const d0 = range.from.slice(0, 10); const d1 = finMoisJ;
       const apx = async (qs) => (await api('GET', `/remuneration/primes-benefice/apercu?du=${d0}&au=${d1}&${qs}`, o())).body.data;
       const aFam = await apx(`cible=famille&famille=${famP._id}`);
       const aSelR = await apx(`cible=selection&familles=${famP._id}&categories=${catQ._id}`);
@@ -777,6 +791,90 @@ async function main() {
         { famP: [fP0.benefice_final, fP1.benefice_final], famQ: [lQ.benefice_final, lQ1.benefice_final] });
       check('Bénéfice détaillé : somme des familles = total (commissions sur bénéfice)',
         presque(bfQ.familles.reduce((s, x) => s + x.commissions_benefice, 0), bfQ.totaux.commissions_benefice), [bfQ.totaux.commissions_benefice]);
+      // ==== ✅ Complément §1 : mois de référence, historique, corrections ====
+      {
+        const pmD = new Date(today.getFullYear(), today.getMonth() - 1, 15, 12); // le 15 du mois précédent
+        const pm = `${pmD.getFullYear()}-${String(pmD.getMonth() + 1).padStart(2, '0')}`;
+        const pmDu = `${pm}-01`;
+        const pmAu = d(new Date(pmD.getFullYear(), pmD.getMonth() + 1, 0, 12));
+        r = await api('POST', '/remuneration/regles', o({ body: { nom: 'Forfait PS mois préc.', reparateur: rep2, categories: [catQ._id], typeCalcul: 'forfait_intervention', base: 'prix_vente', montantFixe: 11, validFrom: pmDu, validTo: pmAu, priorite: 5 } }));
+        check('§1 Règle valable le mois précédent créée', r.status === 201, r.body);
+        const repPm = await mkRepQ(rep2, 100);
+        await setCloture(repPm._id, pmD);
+        // Calcul fait AUJOURD'HUI pour le mois précédent
+        r = await api('POST', '/remuneration/commissions/calculate', o({ body: { mois: pm } }));
+        check('§1.1 Calcul sur le mois de référence choisi', r.status === 200, r.body);
+        const comPm = async () => ((await api('GET', '/remuneration/commissions?' + new URLSearchParams({ mois: pm, reparateur: rep2 }), o())).body.data || [])
+          .filter((c) => String(c.reparation?._id || c.reparation) === String(repPm._id));
+        let lp = await comPm();
+        const c1 = lp.find((c) => !c.annule);
+        check('§1.1 Commission rattachée au mois de référence (pas au mois du calcul)', lp.length === 1 && c1.montant === 11 && c1.periode === pm
+          && new Date(c1.dateSource).getMonth() === pmD.getMonth(), lp);
+        const histo = async () => ((await api('GET', '/remuneration/historique?' + new URLSearchParams({ mois: pm, reparateur: rep2 }), o())).body.data || []).filter((l) => l.id === String(c1._id) || l.libelle === `Réparation ${repPm.numero}`);
+        let h = (await histo()).find((l) => l.id === String(c1._id));
+        check('§1.3 Historique : mois de référence, date du calcul, base, montant, statut calculée', h && h.moisReference === pm && h.statut === 'calculee'
+          && d(new Date(h.dateCalcul)) === d(today) && h.valeur === '11 DT' && h.montant === 11 && h.actions.modifier && h.actions.supprimer, h);
+        const bfPm = async () => ((await api('GET', `/statistiques/benefice-familles?from=${pmDu}&to=${pmAu}`, o())).body.familles || []).find((x) => x.cle === String(famQ._id));
+        let fPm = await bfPm();
+        check('§1.2 Statistiques du mois de référence : commission déduite (final clôturé = net clôturé − 11)', fPm && presque(fPm.commissions_cloture, 11)
+          && presque(fPm.benefice_final_cloture, fPm.benefice_cloture - fPm.primes_commissions_cloture), fPm);
+        // 1.4 Modifier un calcul erroné (non validé)
+        r = await api('PUT', `/remuneration/commissions/${c1._id}`, o({ body: { montant: 12, motif: 'erreur de saisie' } }));
+        check('§1.4 Modifier une commission calculée (motif)', r.status === 200 && r.body.data?.montant === 12 && r.body.data?.corrige?.ancienMontant === 11, r.body);
+        await api('POST', '/remuneration/commissions/calculate', o({ body: { mois: pm } }));
+        lp = await comPm();
+        check('§1.4 Recalcul : la correction est gardée, pas de doublon', lp.length === 1 && lp[0].montant === 12, lp);
+        // Validation puis paiement (décembre = trésorerie)
+        r = await api('POST', '/remuneration/commissions/valider', o({ body: { mois: pm, reparateur: rep2 } }));
+        h = (await histo()).find((l) => l.id === String(c1._id));
+        check('§1.3 Validée : date de validation', h?.statut === 'validee' && !!h.dateValidation && !h.datePaiement && !h.actions.modifier && h.actions.annuler, h);
+        r = await api('PUT', `/remuneration/commissions/${c1._id}`, o({ body: { montant: 1, motif: 'x' } }));
+        check('§1.4 Commission validée : modification refusée (annuler)', r.status === 409, r.body);
+        r = await api('POST', '/remuneration/paiements', o({ body: { reparateur: rep2, type: 'paiement', montant: 12, modePaiement: 'ESPECES' } }));
+        h = (await histo()).find((l) => l.id === String(c1._id));
+        check('§1.3 Payée : date de paiement = jour du paiement (mois de référence inchangé)', r.status === 201 && h?.statut === 'payee'
+          && d(new Date(h.datePaiement)) === d(today) && h.moisReference === pm, h);
+        fPm = await bfPm();
+        check('§1.2 Paiement : le bénéfice du mois de référence ne change pas', presque(fPm.commissions_cloture, 12), fPm);
+        // Annuler une commission validée et payée → régularisation
+        r = await api('POST', `/remuneration/commissions/${c1._id}/annuler`, o({ body: { motif: 'commission non due' } }));
+        check('§1.4 Annuler une commission payée : contre-écriture + « à retenir »', r.status === 200 && /à retenir/.test(r.body.message || '')
+          && r.body.data?.montant === -12 && r.body.data?.periode === pm, r.body);
+        const hs = await histo();
+        check('§1.3 Historique : commission annulée + ligne d\'annulation dans le mois de référence',
+          hs.find((l) => l.id === String(c1._id))?.statut === 'annulee' && hs.some((l) => l.statut === 'annulation' && l.montant === -12 && l.moisReference === pm), hs);
+        fPm = await bfPm();
+        check('§1.4 Statistiques du mois de référence actualisées (commission annulée = 0)', presque(fPm.commissions_cloture, 0), fPm);
+        r = await api('GET', '/remuneration/summary?' + new URLSearchParams({ from: '2000-01-01', to: finMoisJ, reparateur: rep2 }), o());
+        const sR = (r.body.data || []).find((x) => x.reparateur === String(rep2));
+        check('§1.4 Régularisation : solde du collaborateur diminué de 12 (à retenir)', sR && presque(sR.cumul.soldeDu, (sR.cumul.gainsBruts) - (sR.cumul.avances + sR.cumul.paiements)) && sR.cumul.paiements >= 12, sR);
+        await api('POST', '/remuneration/commissions/calculate', o({ body: { mois: pm } }));
+        lp = await comPm();
+        check('§1.4 Pas de double calcul : commission annulée jamais recalculée', lp.length === 2 && lp.filter((c) => !c.annule).length === 1, lp.map((c) => [c.montant, c.statut, !!c.annule]));
+        // Supprimer un calcul erroné non validé
+        const repPm2 = await mkRepQ(rep2, 60);
+        await setCloture(repPm2._id, pmD);
+        await api('POST', '/remuneration/commissions/calculate', o({ body: { mois: pm } }));
+        const c2 = ((await api('GET', '/remuneration/commissions?' + new URLSearchParams({ mois: pm, reparateur: rep2 }), o())).body.data || [])
+          .find((c) => String(c.reparation?._id || c.reparation) === String(repPm2._id));
+        r = await api('DELETE', `/remuneration/commissions/${c2?._id}`, o({ body: { motif: 'calcul erroné' } }));
+        const reste = ((await api('GET', '/remuneration/commissions?' + new URLSearchParams({ mois: pm, reparateur: rep2 }), o())).body.data || []).filter((c) => String(c._id) === String(c2?._id));
+        const trace = await mongoose.connection.db.collection('histories').countDocuments({ entityType: 'Commission', entityId: new mongoose.Types.ObjectId(String(c2?._id)), action: 'DELETE' });
+        check('§1.4 Supprimer une commission calculée : retirée + tracée au journal', r.status === 200 && reste.length === 0 && trace === 1, { r: r.body, trace });
+        // Prime sur bénéfice du mois précédent, donnée aujourd'hui → déduite du mois précédent
+        const fAvant = await bfPm();
+        const curAvant = ((await api('GET', `/statistiques/benefice-familles?from=${range.from.slice(0, 10)}&to=${finMoisJ}`, o())).body.familles || []).find((x) => x.cle === String(famQ._id));
+        r = await api('POST', '/remuneration/primes-benefice', o({ body: { cible: 'famille', famille: famQ._id, du: pmDu, au: pmAu, mode: 'fixe', montant: 5, beneficiaires: [rep2] } }));
+        const fApres = await bfPm();
+        const curApres = ((await api('GET', `/statistiques/benefice-familles?from=${range.from.slice(0, 10)}&to=${finMoisJ}`, o())).body.familles || []).find((x) => x.cle === String(famQ._id));
+        check('§1.1 Prime du mois précédent (donnée aujourd\'hui) : déduite du mois précédent, pas du mois en cours',
+          r.status === 201 && presque(fApres.primes - fAvant.primes, 5) && presque(curApres.primes, curAvant.primes), { r: r.body, avant: fAvant.primes, apres: fApres.primes, cur: [curAvant.primes, curApres.primes] });
+        // Prime manuelle avec mois de référence
+        r = await api('POST', '/remuneration/ecritures', o({ body: { reparateur: rep2, type: 'prime', montant: 3, libelle: 'Prime manuelle mois préc.', moisReference: pm } }));
+        const ePm = ((await api('GET', '/remuneration/ecritures?' + new URLSearchParams({ mois: pm, reparateur: rep2 }), o())).body.data || []).some((e) => e.libelle === 'Prime manuelle mois préc.');
+        const eCur = ((await api('GET', '/remuneration/ecritures?' + new URLSearchParams({ mois: from.slice(0, 7), reparateur: rep2 }), o())).body.data || []).some((e) => e.libelle === 'Prime manuelle mois préc.');
+        check('§1.1 Prime manuelle : rattachée au mois de référence choisi', r.status === 201 && r.body.data?.periode === pm && ePm && !eCur, r.body);
+      }
       await api('PUT', '/atelier/parametres', o({ body: { prixTTC: prixTTCAvant !== false } }));
     }
 

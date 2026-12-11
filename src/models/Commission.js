@@ -52,6 +52,18 @@ const commissionSchema = new mongoose.Schema({
   // Contre-écriture : référence vers la commission annulée
   annule: { type: mongoose.Schema.Types.ObjectId, ref: 'Commission', default: null },
   motif: { type: String, default: '' },
+  // ✅ Correction manuelle d'un calcul (avant validation) : un recalcul ne l'écrase plus
+  corrige: {
+    type: new mongoose.Schema({
+      ancienMontant: Number, motif: String, le: Date,
+      par: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    }, { _id: false }),
+    default: null,
+  },
+  // ✅ Commission validée annulée à la main : sa source n'est plus recalculée (pas de double calcul)
+  exclue: { type: Boolean, default: false },
+  annuleeLe: { type: Date, default: null },
+  annuleePar: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   valideeLe: { type: Date, default: null },
   valideePar: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },

@@ -443,6 +443,20 @@ async function main() {
     check('Stock détaillé : vente d’un appareil du stock acceptée (coût 200)', r.status === 201 && r.body.data?.cout?.total === 200, r.body);
     await db.collection('parametresateliers').updateOne({ boutique: S.A._id }, { $set: { modeStock: 'simplifie' } });
 
+    // ✅ Modifier : rattacher un appareil du stock à une vente qui n'en a pas
+    r = await api('POST', '/ventes-occasion', o({ body: { client: S.cli._id, categorie: catGsm, objet: S.obj._id, marque: S.mar._id, etat: 'Bon état', prix: 400, acompte: 400, modePaiement: 'ESPECES', statut: 'vendu', prixAchat: 120 } }));
+    const vSans = r.body.data;
+    check('Vente sans appareil du stock (prix d\'achat saisi 120)', r.status === 201 && !vSans?.stock && vSans?.cout?.source === 'MANUEL', r.body);
+    r = await api('POST', '/stock/occasion', o({ body: { categorie: catGsm, objet: S.obj._id, marque: S.mar._id, etat: 'Très bon état', numeroSerie: 'IMEI-RATTACHE-1', prixAchat: 250, modePaiement: 'VIREMENT' } }));
+    const appR = r.body.data;
+    r = await api('PUT', `/ventes-occasion/${vSans?._id}`, o({ body: { stock: appR?._id, prix: 400 } }));
+    const skR = await stockDe(appR?._id);
+    check('Modifier : appareil du stock rattaché (sort du stock, coût exact 250 remplace 120, IMEI repris)', r.status === 200
+      && String(r.body.data?.stock?._id || r.body.data?.stock) === String(appR?._id) && r.body.data?.cout?.source === 'STOCK' && r.body.data?.cout?.total === 250
+      && r.body.data?.marge === 150 && r.body.data?.numeroSerie === 'IMEI-RATTACHE-1' && skR?.quantite === 0 && String(skR?.occasion?.vente) === String(vSans?._id), { vente: r.body.data && { stock: r.body.data.stock, cout: r.body.data.cout, marge: r.body.data.marge }, stock: skR && { q: skR.quantite, v: skR.occasion?.vente } });
+    r = await api('PUT', `/ventes-occasion/${vSans?._id}`, o({ body: { stock: appDet?._id } }));
+    check('Modifier : un 2e appareil refusé (déjà rattaché)', r.status === 409, r.body);
+
     // Stock désactivé : pas de stock d'appareils (prix d'achat sur la vente)
     await db.collection('parametresateliers').updateOne({ boutique: S.A._id }, { $set: { modeStock: 'desactive' } }, { upsert: true });
     r = await api('POST', '/stock/occasion', o({ body: { categorie: catGsm, objet: S.obj._id, marque: S.mar._id, etat: 'Bon état', prixAchat: 100 } }));

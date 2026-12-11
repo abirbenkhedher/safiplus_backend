@@ -82,7 +82,7 @@ const SYNONYMES = [
   [/^(raj+a3|rja3|رجع|retour|rembours|annul|ramen|rapport|rend|cass|defect|abime|echang|beddel|بدل)/, 'retour remboursement'],
   [/^(stok|ستوك|stock|quantit|inventair)/, 'stock quantite'],
   [/^(fournis|achat|cheri|شري)/, 'achat fournisseur'],
-  [/^(statist|chiffr|benef|marge|rib7|ربح)/, 'statistiques benefice'],
+  [/^(statist|chiffr|benef|marge|rib7|ربح)/, 'statistiques benefice detaille final'],
   [/^(clotur|ferm|soir)/, 'cloture caisse fin journee'],
   [/^(devis|9raya)/, 'devis facture'],
   [/^(sms|msg|mesaj|ميساج|رسالة|texto)/, 'sms'],
@@ -98,6 +98,8 @@ const SYNONYMES = [
   [/^(boutiq|magas|7anout|حانوت|succurs)/, 'boutiques autres'],
   [/^(colonn|cacher|masqu|affich|tableau|5ana|khana|خانة|عمود)/, 'colonnes tableau afficher'],
   [/^(prim|bonus|cadeau|recompens|motiv|مكافأة|منحة)/, 'prime benefice remuneration'],
+  [/^(contre|ecritur|negati|annul|effac|supprim|n7i|na7i|نحي|الغاء)/, 'contre ecriture annuler'],
+  [/^(salair|commiss|paye|khlas|5las|خلاص|راتب|avance|solde)/, 'remuneration soldes commissions'],
 ];
 const PAGE_MOTS = {
   '/comptoir': 'vendre comptoir', '/ventes': 'facture devis', '/reglements': 'encaisser doit', '/stock': 'produit stock',
@@ -108,8 +110,8 @@ const PAGE_MOTS = {
 };
 const mots = (texte) => normaliser(texte).split(/[^a-z0-9؀-ۿ]+/).filter((m) => m.length >= 3 && !VIDES.has(m));
 const enrichir = (texte) => mots(texte).flatMap((m) => {
-  const s = SYNONYMES.find(([re]) => re.test(m));
-  return s ? [m, ...s[1].split(' ')] : [m];
+  const s = SYNONYMES.filter(([re]) => re.test(m)).map(([, v]) => v).join(' ');
+  return s ? [m, ...s.split(' ')] : [m];
 });
 const racine = (m) => m.slice(0, 5);
 const INDEX = FICHES.map((f) => ({
@@ -117,6 +119,22 @@ const INDEX = FICHES.map((f) => ({
   titre: new Set(mots(f.titre).map(racine)),
   texte: new Set(mots(f.texte).map(racine)),
 }));
+
+/**
+ * Fiche des erreurs réduite aux messages proches de l'erreur reçue (la liste complète
+ * est longue : on reste sous la limite de jetons du fournisseur gratuit).
+ * Aucun message proche → fiche complète.
+ */
+const ficheErreurs = (texte) => {
+  const f = FICHES.find((x) => x.erreurs);
+  const cles = new Set(mots(texte).map(racine));
+  const lignes = f.texte.split('\n').filter((l) => l.startsWith('- '))
+    .map((l) => ({ l, s: mots(l.split(' : ')[0]).map(racine).filter((m) => cles.has(m)).length }))
+    .filter((x) => x.s > 0)
+    .sort((a, b) => b.s - a.s)
+    .slice(0, 8);
+  return lignes.length ? { ...f, texte: `\n${lignes.map((x) => x.l).join('\n')}` } : f;
+};
 
 /** Fiches les plus utiles pour la question (et la question précédente, pour les relances). */
 const choisirFiches = ({ question, precedente = '', page = '', modules, nb = 4, erreur = false }) => {
@@ -131,7 +149,7 @@ const choisirFiches = ({ question, precedente = '', page = '', modules, nb = 4, 
     .filter((x) => x.s > 0)
     .sort((a, b) => b.s - a.s);
   const choisies = classees.slice(0, erreur ? nb - 1 : nb).map((x) => x.f);
-  if (erreur) choisies.unshift(FICHES.find((f) => f.erreurs));
+  if (erreur) choisies.unshift(ficheErreurs(question));
   // Rien de précis : la fiche « Se repérer » aide toujours
   if (!choisies.length) choisies.push(FICHES[0]);
   return choisies;

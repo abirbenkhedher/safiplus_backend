@@ -67,4 +67,20 @@ const assertPeriodeOuverte = async (boutiqueId, date = new Date(), session = nul
   }
 };
 
-module.exports = { DEFAULTS, getParametres, requireBoutiqueId, isPeriodeCloturee, assertPeriodeOuverte };
+/**
+ * ✅ Mois de rémunération clôturé (clôture MENSUELLE seulement) : les commissions et primes de ce
+ * mois ne changent plus. Les clôtures journalières de caisse ne comptent pas ici (trésorerie).
+ */
+const isMoisCloture = async (boutiqueId, date) => !!(await Cloture.exists({
+  boutique: boutiqueId, statut: 'cloturee', type: 'mensuelle', periode: periodeKey(date),
+}));
+const assertMoisOuvert = async (boutiqueId, date) => {
+  if (await isMoisCloture(boutiqueId, date)) {
+    throw new AppError(
+      `Le mois ${periodeKey(date)} est clôturé : rouvrez-le pour le corriger (menu « Caisse » → onglet Clôtures → Rouvrir).`,
+      409, 'MOIS_CLOTURE'
+    );
+  }
+};
+
+module.exports = { DEFAULTS, getParametres, requireBoutiqueId, isPeriodeCloturee, assertPeriodeOuverte, isMoisCloture, assertMoisOuvert };

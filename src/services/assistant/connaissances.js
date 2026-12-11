@@ -199,7 +199,7 @@ Menu « Caisse » :
   { titre: 'Enregistrer une dépense', texte: `
 Menu « Dépenses » (section Argent, ou « Plus » en Commerce) → « Nouvelle dépense » (loyer, électricité, transport…). Payée en espèces, elle sort de la caisse. La page montre le total, la TVA nette (collectée − déductible) et propose « Exporter en Excel » pour le comptable.` },
   { titre: 'Voir les chiffres / bénéfice', texte: `
-Menu « Statistiques » : onglets Atelier, Ventes, et Vue globale (si « Toutes les boutiques » est choisi). Choisir la période (7, 30, 90 jours, année). Atelier : chiffre d'affaires, réparations, familles, appareils, réparateurs, « Bénéfice détaillé » (CA − pièces − commissions − dépenses), rapports. Ventes : meilleures ventes, clients qui doivent le plus, marge.` },
+Menu « Statistiques » : onglets Atelier, Ventes, et Vue globale (si « Toutes les boutiques » est choisi). Choisir la période (7, 30, 90 jours, année). Atelier : chiffre d'affaires, réparations, familles, appareils, réparateurs, « Bénéfice détaillé » (net, clôturé, final après primes et commissions), rapports. Ventes : meilleures ventes, clients qui doivent le plus, marge.` },
 
   // ---------------- Atelier ----------------
   { module: 'atelier', titre: 'Créer une réparation', texte: `
@@ -247,15 +247,47 @@ Avec le module Ventes : Ventes → « Facturer des réparations » → choisir l
 - Pannes (Configuration → Pannes) : « Nouvelle panne » ; elles sont proposées dans chaque réparation.
 - Catalogue (Configuration → Catalogue) : onglets dans l'ordre 1. Familles → 2. Catégories → 3. Objets → 4. Marques → 5. Modèles.` },
   { module: 'atelier', titre: 'Rémunération des réparateurs', texte: `
-Menu « Rémunérations » (section Argent), onglets : Soldes (ce que chacun doit recevoir), Commissions (à valider), Règles (taux par famille ou catégorie), Contrats (salaire fixe, commission ou les deux), Primes, Avances & paiements. Un employé voit la sienne dans « Ma rémunération » et ses chiffres dans « Mon tableau de bord ».`, videos: ['remuneration-contrats', 'remuneration-regles', 'remuneration-benefice'] },
-  { module: 'atelier', titre: 'Prime sur bénéfice clôturé (prime sur le bénéfice net)', texte: `
-À quoi ça sert : donner à n'importe quelle date une prime calculée sur le bénéfice NET réellement gagné, sans attendre la fin du mois.
+Menu « Rémunérations » (section Argent), onglets :
+- « Soldes » : pour chaque réparateur, Salaires, Commissions validées, À valider, Primes / ajust., Gains bruts, Avances, Paiements et « Solde dû (cumul) » = ce qu'il reste à lui payer.
+- « Commissions » : « Calculer la période » calcule les commissions selon les règles, puis « Valider la période » les rend dues.
+- « Règles » : « Nouvelle règle » (pourcentage, montant fixe par unité, forfait par intervention ou barème ; sur une ou plusieurs familles / catégories, un type d'article ou une panne ; base prix du dossier, main-d'œuvre, marge, bénéfice net…).
+- « Contrats » : « Nouveau contrat » = salaire fixe, commission ou les deux (mixte) ; « Terminer le contrat » avec une date de fin.
+- « Primes / ajustements » : « Prime sur bénéfice » (calculée sur le bénéfice) ou « Prime / ajustement » (montant saisi à la main, avec une date et un libellé obligatoire ; un ajustement peut être négatif).
+- « Avances & paiements » : « Avance / paiement » = argent remis au réparateur (espèces, chèque, virement, carte).
+Un employé voit la sienne dans « Ma rémunération » et ses chiffres dans « Mon tableau de bord ».`, videos: ['remuneration-contrats', 'remuneration-regles', 'remuneration-benefice'] },
+  { module: 'atelier', titre: 'Annuler une prime, un ajustement ou un salaire (contre-écriture)', texte: `
+Une prime, un ajustement ou un salaire ne se supprime jamais (pour garder un historique propre). Pour l'annuler : Rémunérations → onglet « Primes / ajustements » → bouton rouge « Contre-écriture » (⊘) sur la ligne → écrire le motif (ex. « Date incorrecte », « Erreur de montant ») → valider.
+Cela crée une 2e ligne du même montant en NÉGATIF (libellé « Contre-écriture : motif », badge gris « Contre-écriture »), datée d'aujourd'hui. Les deux lignes s'annulent : le total du réparateur revient à 0 pour cette prime, et le bénéfice des statistiques est rétabli.
+Exemple : prime +195 DT le 10/12, contre-écriture −195 DT le 11/12 → total 0. Si on refait la bonne prime (+195), le total devient 195 : c'est normal de voir 3 lignes.
+À savoir :
+- Chaque ligne ne s'annule qu'UNE fois. La ligne d'origine reste affichée après l'annulation : ne pas recliquer dessus, sinon le message « Écriture déjà annulée » apparaît (rien n'est cassé).
+- Pour savoir ce qui reste vraiment : additionner les montants des lignes du réparateur, ou regarder l'onglet « Soldes » (colonne Primes / ajust.).
+- Si la prime d'origine était d'un autre mois, la contre-écriture tombe dans le mois d'aujourd'hui : un mois montre +, l'autre −, le total est juste.
+- Pour corriger une prime : contre-écriture, puis nouvelle prime correcte. Une prime sur bénéfice est toujours datée du jour où on la donne.` },
+  { module: 'atelier', titre: 'Prime sur bénéfice (bénéfice clôturé ou net, une ou plusieurs familles)', texte: `
+À quoi ça sert : donner à n'importe quelle date une prime calculée sur le bénéfice réellement gagné, sans attendre la fin du mois.
 Où : Rémunérations → onglet « Primes / ajustements » → bouton vert « Prime sur bénéfice » (permission « valider les commissions »).
-Étapes : 1) « Bénéfice de » : une famille (Informatique, GSM…), « Vente occasion » ou « Bénéfice total (atelier + occasion) ». 2) Période Du / Au : par défaut le 1er du mois, ou le lendemain de la dernière prime sur cette source. 3) Le bénéfice net s'affiche tout de suite avec son détail (CA, marge, dépenses, primes déjà données). 4) Cocher les bénéficiaires (un, plusieurs ou « Tous »). 5) Calcul : « % pour chacun », « % partagé » (le % est divisé entre eux) ou « Montant fixe chacun ». 6) Le montant de chacun, le total et le bénéfice restant s'affichent ; bouton « Donner la prime ».
-Bénéfice clôturé = réparations sorties réparées ET payées dans la période (− pièces, commissions, dépenses) ; pour l'occasion = appareils vendus (remis au client).
-Exemple : bénéfice Vente occasion 1 000 DT → 10 % pour Ali = 100 DT, il reste 900 DT. Autre exemple : 100 DT pour chacun des 4 employés sur le bénéfice total = 400 DT.
-Règles : bénéfice nul ou négatif → prime impossible (en rouge). Primes plus grandes que le bénéfice → avertissement, mais possible. Une prime par personne, datée d'aujourd'hui et validée tout de suite.
-Statistiques : les primes sont retirées du bénéfice de leur source (colonne « Primes » dans Bénéfice détaillé ; prime sur le total ou prime ordinaire → ligne « Primes sur bénéfice total »). Les salaires ne sont pas retirés. Annuler une prime (bouton rouge « Contre-écriture ») rétablit le bénéfice.`, videos: ['primes-benefice-cloture'] },
+Étapes :
+1) « Bénéfice de » : une famille (Informatique, GSM…), « Vente occasion (toute) » ou une catégorie occasion (ex. VENTE PC OCCASION), « Bénéfice total (atelier + occasion) », ou « Plusieurs familles / catégories… » (cocher les familles et catégories voulues).
+2) Période « Du » / « Au » : par défaut le 1er du mois, ou le lendemain de la dernière prime sur la même source.
+3) « Calculé sur : » « Bénéfice net clôturé » (réparations sorties réparées ET payées dans la période, appareils d'occasion vendus) ou « Bénéfice net » (réparations reçues dans la période).
+4) Le bénéfice final s'affiche tout de suite (après pièces, charges, commissions et primes déjà données), avec le nombre de réparations / appareils vendus.
+5) Cocher les bénéficiaires (un, plusieurs ou « Tous »).
+6) « Calcul » : « % pour chacun », « % partagé » (le % est divisé entre eux), « Montant fixe chacun », « Par unité, pour chacun » ou « Par unité, partagé » (montant × nombre de réparations / appareils vendus).
+7) « Total des primes » et « Bénéfice restant » s'affichent ; bouton « Donner la prime ».
+Exemple : bénéfice VENTE PC OCCASION 780 DT, 25 % pour chacun, Rayen et Atef → 195 DT chacun, total 390 DT, il reste 390 DT.
+Règles : bénéfice nul ou négatif → prime impossible (« Pas de bénéfice sur cette période : prime impossible »). Primes plus grandes que le bénéfice → avertissement, mais possible. Une ligne de prime par personne, datée d'aujourd'hui et validée tout de suite. Une erreur → bouton rouge « Contre-écriture » puis refaire la prime.
+Statistiques : les primes sont retirées du bénéfice de leur source (colonne « Primes et commissions » de Bénéfice détaillé ; prime sur le total ou prime ordinaire → ligne « Primes sur bénéfice total »). Les salaires ne sont pas retirés. Une prime annulée par contre-écriture n'est plus retirée.`, videos: ['primes-benefice-cloture'] },
+  { module: 'atelier', titre: 'Bénéfice détaillé : net, clôturé, final', texte: `
+Statistiques → onglet « Bénéfice détaillé » : une ligne par famille / catégorie, plus « VENTE OCCASION » (GSM et PC séparés) et « Primes sur bénéfice total ».
+- « Marge directe » = CA HT − « Coût pièces ».
+- « Bénéfice net » = marge directe − « Charges hors commissions » (dépenses).
+- « Net clôturé » = même calcul mais seulement sur les réparations clôturées (sorties réparées ET payées) dans la période.
+- « Primes et commissions » = commissions des réparateurs + primes sur bénéfice de la période.
+- « Bénéfice final » = bénéfice net − primes et commissions ; « Final clôturé » = la même chose sur le clôturé. C'est sur ce montant que se calcule une nouvelle prime sur bénéfice.
+Les colonnes « Taux » donnent le % du CA. Le bouton « Colonnes » permet de cacher les colonnes inutiles.` },
+  { titre: 'Filtres gardés quand on change de page', texte: `
+Sur les listes (Réparations, Vente occasion, Stock, Dépenses, Statistiques…), les filtres et la période choisis restent en place quand on va sur une autre page puis qu'on revient. Ils s'effacent avec le bouton « Effacer les filtres » / « Effacer les dates », en rechargeant la page, ou à la déconnexion.` },
 
   // ---------------- Achats ----------------
   { module: 'achats', titre: 'Achats et fournisseurs', texte: `
@@ -289,7 +321,30 @@ Menu « Achats » : onglet « Commandes & factures d'achat » (« Nouvelle factu
 - « Cette qualité n'appartient pas à ce type d'article » : choisir une qualité du bon type (ou la créer pour ce type).
 - « Changer la qualité d'un article est réservé à l'administrateur » : demander à l'administrateur (ou le droit « Modifier tous les champs d'un produit »).
 - « Qualité utilisée par … article(s) » : retirer d'abord cette qualité des articles concernés, puis la supprimer.
-- « … existe déjà avec cette qualité » : la même pièce avec la même qualité existe déjà ; modifier sa quantité au lieu de la recréer.` },
+- « … existe déjà avec cette qualité » : la même pièce avec la même qualité existe déjà ; modifier sa quantité au lieu de la recréer.
+- « Écriture déjà annulée » (Rémunérations) : cette prime / cet ajustement a DÉJÀ une contre-écriture ; la ligne d'origine reste affichée mais ne compte plus. Ne rien refaire : le total du réparateur est déjà juste (voir l'onglet « Soldes »).
+- « Écriture introuvable ou non annulable » : on a cliqué sur une ligne qui est elle-même une contre-écriture, ou sur une ligne déjà annulée ; une contre-écriture ne s'annule pas. Pour remettre une prime : créer une nouvelle prime.
+- « Libellé obligatoire » (Prime / ajustement) : écrire dans « Libellé » la raison de la prime (ex. « Prime vente PC occasion novembre »), puis enregistrer.
+- « Motif obligatoire » : écrire la raison de l'annulation (ex. « Date incorrecte », « Erreur de montant ») avant de valider.
+- « Montant invalide » : saisir un montant supérieur à 0 (une prime ne peut pas être négative ; pour retirer de l'argent, utiliser un « ajustement » négatif ou une contre-écriture).
+- « Pas de bénéfice sur cette période : prime impossible » : le bénéfice final de la source choisie est nul ou négatif sur ces dates ; changer la période (Du / Au), la source, ou « Calculé sur » (net / clôturé).
+- « Aucune unité (réparation ou appareil vendu) sur cette période » : mode « Par unité » mais aucune réparation clôturée / aucun appareil vendu dans la période ; changer les dates ou le mode de calcul.
+- « Choisissez au moins un bénéficiaire » : cocher au moins un employé (ou « Tous »).
+- « Choisissez au moins une famille ou une catégorie » : avec « Plusieurs familles / catégories… », cocher au moins un élément.
+- « Pourcentage invalide (entre 0 et 100) » : saisir un pourcentage entre 0 et 100.
+- « La date « du » doit précéder la date « au » » : corriger les dates de la période.
+- « La période du … est clôturée » : la journée est clôturée ; pour enregistrer à cette date, la rouvrir (Caisse → onglet Clôtures → Rouvrir, permission « Rouvrir une clôture »), ou choisir une date ouverte.
+- « Un contrat commence déjà à cette date ou après » : choisir une date de début plus tardive que le dernier contrat du réparateur (ou terminer d'abord l'ancien contrat).
+- « Montant du salaire requis pour ce mode » : contrat « Salaire fixe » ou « Mixte » → saisir le montant du salaire.
+- « Règle désactivée : créez une nouvelle règle » : une règle désactivée ne se modifie plus ; créer une « Nouvelle règle ».
+- « Paiement introuvable ou déjà annulé » : ce paiement / cette avance a déjà été annulé ; rafraîchir la page.
+- « Le montant dépasse le reste à payer » (Vente occasion) : encaisser au maximum le reste à payer affiché.
+- « Les tranches restantes … doivent être égales au reste à payer » : corriger les montants des tranches pour que leur total = reste à payer.
+- « Reste à payer … : ajoutez au moins une tranche avec sa date d'échéance » : vente « Réservé » non soldée → ajouter une tranche et sa date.
+- « Une tranche déjà (partiellement) payée ne peut pas être supprimée » : on peut seulement modifier les tranches non payées.
+- « Cette vente a des paiements : annulez-la au lieu de la supprimer » : utiliser « Annuler » (motif + montant rendu).
+- « Vente déjà annulée » / « Vente annulée : modification impossible » : la vente est annulée, elle reste seulement en consultation.
+- « Le prix de vente est obligatoire » : saisir le prix de vente de l'appareil d'occasion.` },
 
   // ---------------- Administration ----------------
   { titre: 'Ajouter un employé et ses droits', texte: `

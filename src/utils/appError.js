@@ -36,6 +36,8 @@ const moisBounds = (periode) => {
 
 /** Bornes depuis query ?from&to (YYYY-MM-DD), défaut = mois courant. */
 const rangeFromQuery = (q = {}) => {
+  // ✅ ?mois=YYYY-MM : mois de référence choisi (calcul des commissions, historique)
+  if (isPeriode(q.mois)) return moisBounds(q.mois);
   const [defFrom, defTo] = moisBounds(periodeKey());
   const from = q.from ? jourBounds(q.from)[0] : defFrom;
   const to = q.to ? jourBounds(q.to)[1] : defTo;

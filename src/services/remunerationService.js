@@ -46,7 +46,8 @@ const soldes = async ({ from, to, reparateurs = null }) => {
   const [comP, comG, ecrP, ecrG, payP, payG] = await Promise.all([
     comSociete({ ...repF, ...inP('dateSource'), statut: { $in: ['calculee', 'validee'] } }, { r: '$reparateur', s: '$statut', b: '$boutique' }),
     comSociete({ ...repF, statut: 'validee' }, { r: '$reparateur' }),
-    sumBy(EcritureRemuneration, { ...repF, ...inP('date'), statut: 'validee' }, { r: '$reparateur', t: '$type' }),
+    // ✅ Écritures (primes…) : mois de RÉFÉRENCE ; paiements : date réelle (trésorerie)
+    sumBy(EcritureRemuneration, { ...repF, ...require('./primesBeneficeService').filtreImputation(from, to), statut: 'validee' }, { r: '$reparateur', t: '$type' }),
     sumBy(EcritureRemuneration, { ...repF, statut: 'validee' }, { r: '$reparateur' }),
     sumBy(PaiementReparateur, { ...repF, ...inP('date'), statut: 'validee' }, { r: '$reparateur', t: '$type' }),
     sumBy(PaiementReparateur, { ...repF, statut: 'validee' }, { r: '$reparateur', t: '$type' }),

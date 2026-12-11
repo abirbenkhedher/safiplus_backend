@@ -10,7 +10,7 @@ const Boutique = require('../models/Boutique');
 const { getTenant, runAsSystem } = require('../config/tenantContext');
 const commissionService = require('../services/commissionService');
 const remuneration = require('../services/remunerationService');
-const { requireBoutiqueId, assertPeriodeOuverte } = require('../services/atelierService');
+const { requireBoutiqueId, assertPeriodeOuverte, assertMoisOuvert } = require('../services/atelierService');
 const { logAction } = require('../services/historyService');
 const { AppError, rangeFromQuery, periodeKey, isPeriode, isJour, jourBounds } = require('../utils/appError');
 const money = require('../utils/money');
@@ -266,7 +266,8 @@ exports.valider = async (req, res) => {
 // ------------------------------------------------------------
 exports.listEcritures = async (req, res) => {
   const [from, to] = rangeFromQuery(req.query);
-  const q = { date: { $gte: from, $lte: to } };
+  // ✅ Écritures du MOIS DE RÉFÉRENCE (une prime de novembre saisie en décembre est en novembre)
+  const q = { ...require('../services/primesBeneficeService').filtreImputation(from, to) };
   const rep = scopeReparateur(req, req.query.reparateur);
   if (rep) q.reparateur = rep;
   const data = await EcritureRemuneration.find(q).populate('reparateur', userPop).populate('boutique', 'nom code').sort({ date: -1 }).lean();
@@ -283,7 +284,17 @@ exports.createEcriture = async (req, res) => {
   const date = req.body.date ? new Date(req.body.date) : new Date();
   const boutique = requireBoutiqueId();
   await assertPeriodeOuverte(boutique, date);
-  const e = await EcritureRemuneration.create({ boutique, reparateur, type, montant: m, libelle, date, periode: periodeKey(date), createdBy: req.user._id });
+  // ✅ Mois de référence (YYYY-MM) : la prime compte dans ce mois (statistiques, soldes), même saisie plus tard
+  let dateReference = null;
+  let periode = periodeKey(date);
+  if (req.body.moisReference !== undefined && req.body.moisReference !== '' && req.body.moisReference !== null) {
+    if (!isPeriode(req.body.moisReference)) throw new AppError('Mois de référence invalide (AAAA-MM)');
+    periode = req.body.moisReference;
+    const [y, mo] = periode.split('-').map(Number);
+    dateReference = new Date(Date.UTC(y, mo, 0, 12)); // dernier jour du mois, à midi
+    await assertMoisOuvert(boutique, dateReference);
+  }
+  const e = await EcritureRemuneration.create({ boutique, reparateur, type, montant: m, libelle, date, dateReference, periode, createdBy: req.user._id });
   await logAction({ entityType: 'EcritureRemuneration', entityId: e._id, action: 'ADJUST', userId: req.user._id, newValue: { type, montant: m, libelle }, req });
   res.status(201).json({ success: true, data: e });
 };
@@ -296,12 +307,15 @@ exports.annulerEcriture = async (req, res) => {
   const now = new Date();
   const boutique = requireBoutiqueId();
   await assertPeriodeOuverte(boutique, now);
+  // ✅ La contre-écriture est imputée au MOIS DE RÉFÉRENCE de l'écriture annulée (statistiques de ce mois)
+  const ref = require('../services/primesBeneficeService').dateImputation(e);
+  await assertMoisOuvert(e.boutique || boutique, ref);
   let contre;
   try {
     // L'écriture d'origine reste intacte ; la contre-écriture (clé unique) la neutralise
     contre = await EcritureRemuneration.create({
       boutique: e.boutique, reparateur: e.reparateur, type: e.type === 'salaire' ? 'ajustement' : e.type,
-      periode: periodeKey(now), date: now, montant: -e.montant, libelle: `Contre-écriture : ${motif}`,
+      periode: e.periode || periodeKey(ref), date: now, dateReference: ref, montant: -e.montant, libelle: `Contre-écriture : ${motif}`,
       annule: e._id, cle: `annul:${sid(e._id)}`, statut: 'validee', createdBy: req.user._id,
     });
   } catch (err) {
@@ -437,6 +451,9 @@ exports.createPrimesBenefice = async (req, res) => {
   const now = new Date();
   const boutique = requireBoutiqueId();
   await assertPeriodeOuverte(boutique, now);
+  // ✅ Référence = fin de la période choisie : la prime est déduite du bénéfice de CE mois
+  const dateReference = new Date(`${au}T12:00:00.000Z`); // midi : même jour quel que soit le fuseau
+  await assertMoisOuvert(boutique, dateReference);
   const libelle = primes.libelleDe({ mode, taux, montant, unites, nom: ap.source.nom, du, au, nb: ids.length, base: ap.source.base });
   const groupe = new mongoose.Types.ObjectId().toString();
   const sourceBenefice = {
@@ -453,7 +470,7 @@ exports.createPrimesBenefice = async (req, res) => {
   };
   const docs = await EcritureRemuneration.insertMany(ids.map((reparateur, i) => ({
     organisation: societe(), boutique, reparateur, type: 'prime', montant: primes.fromM(montants[i]), libelle,
-    date: now, periode: periodeKey(now), sourceBenefice, createdBy: req.user._id,
+    date: now, dateReference, periode: au.slice(0, 7), sourceBenefice, createdBy: req.user._id,
   })));
   const total = primes.fromM(montants.reduce((t, m) => t + m, 0));
   await logAction({
@@ -461,4 +478,92 @@ exports.createPrimesBenefice = async (req, res) => {
     newValue: { primeBenefice: sourceBenefice, beneficiaires: ids.length, total }, req,
   });
   res.status(201).json({ success: true, data: { ecritures: docs, total, benefice: ap.benefice, reste: money.round3(ap.benefice - total) } });
+};
+
+// ------------------------------------------------------------
+// ✅ Historique des primes et commissions + corrections (complément cahier des charges §1.3 / §1.4)
+// ------------------------------------------------------------
+exports.historique = async (req, res) => {
+  // Mois (AAAA-MM), année (AAAA) ou période du / au
+  let from; let to;
+  if (/^\d{4}$/.test(String(req.query.annee || '')) && !req.query.mois) {
+    from = new Date(Number(req.query.annee), 0, 1); to = new Date(Number(req.query.annee), 11, 31, 23, 59, 59, 999);
+  } else [from, to] = rangeFromQuery(req.query);
+  const rep = scopeReparateur(req, req.query.reparateur);
+  const data = await require('../services/historiqueRemunerationService').historique({ from, to, reparateur: rep, statut: req.query.statut || null });
+  res.json({ success: true, data: data.lignes, totaux: data.totaux });
+};
+
+/** Commission de la société (toutes boutiques), avec contrôle du mois de référence. */
+const commissionModifiable = async (id) => {
+  if (!mongoose.isValidObjectId(id)) throw new AppError('Commission invalide');
+  const org = societe();
+  const c = await runAsSystem(() => Commission.findOne({ _id: id, ...(org ? { organisation: org } : {}) }));
+  if (!c) throw new AppError('Commission introuvable', 404);
+  await assertMoisOuvert(c.boutique, c.dateSource);
+  return c;
+};
+
+/** Modifier un calcul erroné (non validé) : montant corrigé, motif obligatoire ; un recalcul ne l'écrase plus. */
+exports.modifierCommission = async (req, res) => {
+  const motif = String(req.body.motif || '').trim();
+  if (!motif) throw new AppError('Motif obligatoire');
+  const montant = money.round3(req.body.montant);
+  if (!(montant >= 0)) throw new AppError('Montant invalide');
+  const c = await commissionModifiable(req.params.id);
+  if (c.statut !== 'calculee' || c.annule) throw new AppError('Seule une commission calculée (non validée) se modifie ; une commission validée s\'annule', 409);
+  const ancien = c.montant;
+  c.set({ montant, corrige: { ancienMontant: c.corrige?.ancienMontant ?? ancien, motif, le: new Date(), par: req.user._id } });
+  await runAsSystem(() => c.save());
+  await logAction({ entityType: 'Commission', entityId: c._id, action: 'UPDATE', userId: req.user._id, oldValue: { montant: ancien }, newValue: { montant }, comment: motif, req });
+  res.json({ success: true, message: `Commission corrigée : ${ancien} → ${montant} DT`, data: c });
+};
+
+/** Supprimer un calcul erroné non validé (donc non payé) : retiré de l'historique, tracé dans le journal. */
+exports.supprimerCommission = async (req, res) => {
+  const motif = String(req.body?.motif || req.query.motif || '').trim();
+  if (!motif) throw new AppError('Motif obligatoire');
+  const c = await commissionModifiable(req.params.id);
+  if (c.statut !== 'calculee' || c.annule) throw new AppError('Seule une commission calculée (non validée, non payée) se supprime ; une commission validée s\'annule', 409);
+  const avant = c.toObject();
+  await runAsSystem(() => Commission.deleteOne({ _id: c._id }));
+  await logAction({
+    entityType: 'Commission', entityId: c._id, action: 'DELETE', userId: req.user._id, comment: motif, req,
+    oldValue: { reparateur: avant.reparateur, periode: avant.periode, montant: avant.montant, cleSource: avant.cleSource },
+  });
+  res.json({ success: true, message: 'Commission supprimée (elle sera recalculée au prochain « Calculer » si sa source est toujours valable)' });
+};
+
+/** Annuler une commission validée : contre-écriture dans son mois de référence ; plus jamais recalculée. */
+exports.annulerCommission = async (req, res) => {
+  const motif = String(req.body.motif || '').trim();
+  if (!motif) throw new AppError('Motif obligatoire');
+  const c = await commissionModifiable(req.params.id);
+  if (c.statut !== 'validee' || c.annule || c.exclue) throw new AppError('Seule une commission validée (non encore annulée) s\'annule', 409);
+  // Déjà payée ? → régularisation : le collaborateur doit ce montant (solde négatif, à retenir)
+  const h = await require('../services/historiqueRemunerationService').historique({ from: c.dateSource, to: c.dateSource, reparateur: c.reparateur });
+  const etaitPayee = h.lignes.find((l) => l.id === String(c._id))?.statut === 'payee';
+  const now = new Date();
+  let contre;
+  try {
+    contre = await runAsSystem(() => Commission.create({
+      organisation: c.organisation, boutique: c.boutique, reparateur: c.reparateur, sourceType: c.sourceType,
+      reparation: c.reparation, sourceLigneId: c.sourceLigneId, article: c.article, panne: c.panne,
+      cleBase: c.cleBase, cleSource: `${c.cleSource}:annul`, dateSource: c.dateSource, periode: c.periode,
+      quantite: -c.quantite, partPourcentage: c.partPourcentage, regle: c.regle, regleSnapshot: c.regleSnapshot,
+      baseMontant: -c.baseMontant, montant: -c.montant, statut: 'validee', annule: c._id,
+      motif: `Annulation : ${motif}`, valideeLe: now, valideePar: req.user._id, createdBy: req.user._id,
+    }));
+  } catch (err) {
+    if (err.code === 11000) throw new AppError('Commission déjà annulée', 409);
+    throw err;
+  }
+  c.set({ exclue: true, annuleeLe: now, annuleePar: req.user._id, motif });
+  await runAsSystem(() => c.save());
+  await logAction({ entityType: 'Commission', entityId: c._id, action: 'CANCEL', userId: req.user._id, comment: motif, newValue: { contreEcriture: contre._id, montant: -c.montant }, req });
+  res.json({
+    success: true, data: contre,
+    message: `Commission annulée (${c.montant} DT, mois ${c.periode})`
+      + (etaitPayee ? ` — déjà payée : ${c.montant} DT à retenir sur le prochain paiement` : ''),
+  });
 };

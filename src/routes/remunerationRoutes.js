@@ -29,6 +29,11 @@ router.post('/contrats/:id/terminer', regles, c.terminerContrat);
 router.get('/commissions', read, c.listCommissions);
 router.post('/commissions/calculate', requireAnyPermission(['commissions_valider', 'remuneration_regles']), idempotent, c.calculer);
 router.post('/commissions/valider', requirePermission('commissions_valider'), idempotent, c.valider);
+// ✅ Historique et corrections (complément cahier des charges §1.3 / §1.4)
+router.get('/historique', read, c.historique);
+router.put('/commissions/:id', requirePermission('commissions_valider'), c.modifierCommission);
+router.delete('/commissions/:id', requirePermission('commissions_valider'), c.supprimerCommission);
+router.post('/commissions/:id/annuler', requirePermission('operations_annuler'), idempotent, c.annulerCommission);
 
 router.get('/ecritures', read, c.listEcritures);
 router.post('/ecritures', requirePermission('commissions_valider'), idempotent, c.createEcriture);
