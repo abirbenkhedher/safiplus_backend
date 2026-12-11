@@ -249,35 +249,47 @@ Avec le module Ventes : Ventes → « Facturer des réparations » → choisir l
   { module: 'atelier', titre: 'Rémunération des réparateurs', texte: `
 Menu « Rémunérations » (section Argent), onglets :
 - « Soldes » : pour chaque réparateur, Salaires, Commissions validées, À valider, Primes / ajust., Gains bruts, Avances, Paiements et « Solde dû (cumul) » = ce qu'il reste à lui payer.
-- « Commissions » : « Calculer la période » calcule les commissions selon les règles, puis « Valider la période » les rend dues.
+- « Commissions » : choisir le « Mois de référence » (ex. novembre 2026), puis « Calculer novembre 2026 » calcule les commissions de ce mois selon les règles et « Valider novembre 2026 » les rend dues. On peut calculer un mois passé n'importe quand : les commissions comptent dans CE mois.
 - « Règles » : « Nouvelle règle » (pourcentage, montant fixe par unité, forfait par intervention ou barème ; sur une ou plusieurs familles / catégories, un type d'article ou une panne ; base prix du dossier, main-d'œuvre, marge, bénéfice net…).
 - « Contrats » : « Nouveau contrat » = salaire fixe, commission ou les deux (mixte) ; « Terminer le contrat » avec une date de fin.
-- « Primes / ajustements » : « Prime sur bénéfice » (calculée sur le bénéfice) ou « Prime / ajustement » (montant saisi à la main, avec une date et un libellé obligatoire ; un ajustement peut être négatif).
-- « Avances & paiements » : « Avance / paiement » = argent remis au réparateur (espèces, chèque, virement, carte).
+- « Primes / ajustements » : « Prime sur bénéfice » (calculée sur le bénéfice) ou « Prime / ajustement » (montant saisi à la main, avec un libellé obligatoire et un « Mois de référence » = le mois dont le bénéfice est réduit ; un ajustement peut être négatif).
+- « Avances & paiements » : « Avance / paiement » = argent remis au réparateur (espèces, chèque, virement, carte). Le paiement est daté du jour où on paie ; il ne change pas le bénéfice des statistiques (la prime / commission est déjà déduite de son mois) et n'est pas enregistré dans la caisse.
+- « Historique » : toutes les commissions et primes, filtrées par année, mois de référence, collaborateur et statut (Calculée, Validée, Payée, Annulée).
 Un employé voit la sienne dans « Ma rémunération » et ses chiffres dans « Mon tableau de bord ».`, videos: ['remuneration-contrats', 'remuneration-regles', 'remuneration-benefice'] },
   { module: 'atelier', titre: 'Annuler une prime, un ajustement ou un salaire (contre-écriture)', texte: `
 Une prime, un ajustement ou un salaire ne se supprime jamais (pour garder un historique propre). Pour l'annuler : Rémunérations → onglet « Primes / ajustements » → bouton rouge « Contre-écriture » (⊘) sur la ligne → écrire le motif (ex. « Date incorrecte », « Erreur de montant ») → valider.
-Cela crée une 2e ligne du même montant en NÉGATIF (libellé « Contre-écriture : motif », badge gris « Contre-écriture »), datée d'aujourd'hui. Les deux lignes s'annulent : le total du réparateur revient à 0 pour cette prime, et le bénéfice des statistiques est rétabli.
+Cela crée une 2e ligne du même montant en NÉGATIF (libellé « Contre-écriture : motif », badge gris « Contre-écriture »), saisie aujourd'hui mais rattachée au MÊME mois de référence que la prime. Les deux lignes s'annulent : le total du réparateur revient à 0 pour cette prime, et le bénéfice de ce mois est rétabli dans les statistiques.
 Exemple : prime +195 DT le 10/12, contre-écriture −195 DT le 11/12 → total 0. Si on refait la bonne prime (+195), le total devient 195 : c'est normal de voir 3 lignes.
 À savoir :
 - Chaque ligne ne s'annule qu'UNE fois. La ligne d'origine reste affichée après l'annulation : ne pas recliquer dessus, sinon le message « Écriture déjà annulée » apparaît (rien n'est cassé).
 - Pour savoir ce qui reste vraiment : additionner les montants des lignes du réparateur, ou regarder l'onglet « Soldes » (colonne Primes / ajust.).
-- Si la prime d'origine était d'un autre mois, la contre-écriture tombe dans le mois d'aujourd'hui : un mois montre +, l'autre −, le total est juste.
-- Pour corriger une prime : contre-écriture, puis nouvelle prime correcte. Une prime sur bénéfice est toujours datée du jour où on la donne.` },
+- La contre-écriture tombe dans le mois de référence de la prime (ex. prime de novembre annulée en décembre → corrigée dans novembre). Si ce mois est clôturé, il faut d'abord le rouvrir (Caisse → Clôtures → Rouvrir).
+- Si la prime était déjà payée, le réparateur doit ce montant : son « Solde dû » baisse (à retenir sur le prochain paiement).
+- Pour corriger une prime : contre-écriture, puis nouvelle prime correcte. On peut aussi annuler depuis l'onglet « Historique ».` },
   { module: 'atelier', titre: 'Prime sur bénéfice (bénéfice clôturé ou net, une ou plusieurs familles)', texte: `
 À quoi ça sert : donner à n'importe quelle date une prime calculée sur le bénéfice réellement gagné, sans attendre la fin du mois.
 Où : Rémunérations → onglet « Primes / ajustements » → bouton vert « Prime sur bénéfice » (permission « valider les commissions »).
 Étapes :
 1) « Bénéfice de » : une famille (Informatique, GSM…), « Vente occasion (toute) » ou une catégorie occasion (ex. VENTE PC OCCASION), « Bénéfice total (atelier + occasion) », ou « Plusieurs familles / catégories… » (cocher les familles et catégories voulues).
-2) Période « Du » / « Au » : par défaut le 1er du mois, ou le lendemain de la dernière prime sur la même source.
+2) Période « Du » / « Au » : par défaut le 1er du mois, ou le lendemain de la dernière prime sur la même source. La prime est déduite du bénéfice du mois de la date « Au » (la fenêtre l'écrit : « La prime sera déduite du bénéfice de novembre 2026 »), même si on la donne plus tard.
 3) « Calculé sur : » « Bénéfice net clôturé » (réparations sorties réparées ET payées dans la période, appareils d'occasion vendus) ou « Bénéfice net » (réparations reçues dans la période).
 4) Le bénéfice final s'affiche tout de suite (après pièces, charges, commissions et primes déjà données), avec le nombre de réparations / appareils vendus.
 5) Cocher les bénéficiaires (un, plusieurs ou « Tous »).
 6) « Calcul » : « % pour chacun », « % partagé » (le % est divisé entre eux), « Montant fixe chacun », « Par unité, pour chacun » ou « Par unité, partagé » (montant × nombre de réparations / appareils vendus).
 7) « Total des primes » et « Bénéfice restant » s'affichent ; bouton « Donner la prime ».
 Exemple : bénéfice VENTE PC OCCASION 780 DT, 25 % pour chacun, Rayen et Atef → 195 DT chacun, total 390 DT, il reste 390 DT.
-Règles : bénéfice nul ou négatif → prime impossible (« Pas de bénéfice sur cette période : prime impossible »). Primes plus grandes que le bénéfice → avertissement, mais possible. Une ligne de prime par personne, datée d'aujourd'hui et validée tout de suite. Une erreur → bouton rouge « Contre-écriture » puis refaire la prime.
+Règles : bénéfice nul ou négatif → prime impossible (« Pas de bénéfice sur cette période : prime impossible »). Primes plus grandes que le bénéfice → avertissement, mais possible. Une ligne de prime par personne, saisie aujourd'hui, rattachée au mois de la date « Au » et validée tout de suite. Une erreur → bouton rouge « Contre-écriture » puis refaire la prime.
 Statistiques : les primes sont retirées du bénéfice de leur source (colonne « Primes et commissions » de Bénéfice détaillé ; prime sur le total ou prime ordinaire → ligne « Primes sur bénéfice total »). Les salaires ne sont pas retirés. Une prime annulée par contre-écriture n'est plus retirée.`, videos: ['primes-benefice-cloture'] },
+  { module: 'atelier', titre: 'Commissions et primes : mois de référence, historique, corrections', texte: `
+Mois de référence : une commission ou une prime appartient au mois qu'elle concerne, pas au jour du calcul.
+Exemple : le 5 décembre, on calcule les commissions de NOVEMBRE (Rémunérations → « Commissions » → Mois de référence = novembre 2026 → « Calculer novembre 2026 »). Bénéfice net clôturé de novembre 4 000 DT, commission 25 % = 1 000 DT. Dans les statistiques de NOVEMBRE : bénéfice net clôturé 4 000, primes et commissions 1 000, bénéfice final clôturé 3 000. Décembre ne change pas. Le paiement fait en décembre est seulement un mouvement d'argent (Avances & paiements).
+Une prime sur bénéfice compte dans le mois de sa date « Au » ; une prime manuelle dans son « Mois de référence ».
+Historique (Rémunérations → onglet « Historique ») : collaborateur, mois de référence, date du calcul, base de calcul, taux ou montant fixe, montant, date de validation, date de paiement, statut (Calculée, Validée, Payée, Annulée ; « Annulation » = la ligne négative). Filtres : année, mois, collaborateur, statut. « Payée » : les paiements du collaborateur couvrent ce qu'on lui doit, du mois le plus ancien au plus récent.
+Corrections (boutons sur la ligne de l'Historique) :
+- ✏️ Modifier : seulement une commission « Calculée » (pas encore validée) ; nouveau montant + motif ; un nouveau calcul ne l'écrase plus.
+- 🗑️ Supprimer : seulement une commission « Calculée » (ni validée, ni payée) ; tracée dans le journal ; elle sera recalculée au prochain « Calculer » si sa source est toujours valable (corriger d'abord la règle).
+- ⊘ Annuler : une commission ou prime « Validée » ou « Payée » → ligne négative dans son mois de référence ; une commission annulée n'est plus jamais recalculée (pas de double calcul). Déjà payée → « X DT à retenir sur le prochain paiement ».
+Les statistiques du mois concerné se mettent à jour toutes seules. Mois clôturé (clôture mensuelle) : rien ne change tant qu'on ne l'a pas rouvert (« Le mois 2026-11 est clôturé : rouvrez-le… »). Les clôtures de caisse d'une journée ne bloquent pas les commissions.` },
   { module: 'atelier', titre: 'Bénéfice détaillé : net, clôturé, final', texte: `
 Statistiques → onglet « Bénéfice détaillé » : une ligne par famille / catégorie, plus « VENTE OCCASION » (GSM et PC séparés) et « Primes sur bénéfice total ».
 - « Marge directe » = CA HT − « Coût pièces ».

@@ -100,6 +100,7 @@ const SYNONYMES = [
   [/^(prim|bonus|cadeau|recompens|motiv|مكافأة|منحة)/, 'prime benefice remuneration'],
   [/^(contre|ecritur|negati|annul|effac|supprim|n7i|na7i|نحي|الغاء)/, 'contre ecriture annuler'],
   [/^(salair|commiss|paye|khlas|5las|خلاص|راتب|avance|solde)/, 'remuneration soldes commissions'],
+  [/^(histori|referen)/, 'historique mois reference correction commissions primes'],
 ];
 const PAGE_MOTS = {
   '/comptoir': 'vendre comptoir', '/ventes': 'facture devis', '/reglements': 'encaisser doit', '/stock': 'produit stock',
