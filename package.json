@@ -13,6 +13,7 @@
     "migrate:references": "node scripts/migrateReferences.js",
     "migrate:occasion": "node scripts/migrateOccasion.js",
     "migrate:sms": "node scripts/migrateSms.js",
+    "migrate:commissions-commerce": "node scripts/migrateCommissionsCommerce.js",
     "simulateur:sms": "node scripts/simulateurTelephoneSms.js",
     "rattrapage:clotures": "node scripts/rattrapageClotures.js",
     "superadmin": "node scripts/superAdmin.js",

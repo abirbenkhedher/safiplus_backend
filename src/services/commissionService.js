@@ -56,6 +56,10 @@ const visePar = (r, categorie, famille) => {
   return (categorie && c.cats.has(sid(categorie))) || (famille && c.fams.has(sid(famille)));
 };
 
+// ✅ Bénéficiaires de la règle (anciennes règles : champ « reparateur ») ; vide = tous
+const beneficiairesDe = (r) => new Set([r.reparateur, ...(r.beneficiaires || [])].filter(Boolean).map(sid));
+const viseBeneficiaire = (r, user) => { const b = beneficiairesDe(r); return !b.size || b.has(sid(user)); };
+
 const niveauRegle = (r) => {
   if (BASES_BENEFICE.includes(r.base)) return 'benefice'; // calcul mensuel, hors réparation
   if (r.typeCalcul === 'forfait_intervention' || r.panne) return 'intervention';
@@ -70,7 +74,7 @@ const specificite = (r) => {
   if (r.article) t = 4;
   else if (c.cats.size || r.typeArticle || r.panne) t = 2;
   else if (c.fams.size) t = 1.5; // famille : plus large qu'une catégorie
-  return t + (r.reparateur ? 1 : 0) + (r.boutiqueCible ? 0.5 : 0); // ✅ exception boutique prioritaire
+  return t + (beneficiairesDe(r).size ? 1 : 0) + (r.boutiqueCible ? 0.5 : 0); // ✅ exception boutique prioritaire
 };
 
 // Date « jour seul » saisie sans heure (stockée à 00:00 UTC) → début du jour en heure locale.
@@ -85,11 +89,10 @@ const estValide = (r, date) =>
 
 /** Règle la plus spécifique applicable (ou null). */
 // familleDe(idCatégorie) → id de famille ; repCategorie : catégorie de la réparation (interventions)
-const resoudreRegle = (rules, { reparateur, stock, panne, date, niveau, boutique, familleDe = () => null, repCategorie = null }) => {
-  const cands = rules.filter((r) => {
+const reglesApplicables = (rules, { reparateur, stock, panne, date, niveau, boutique, familleDe = () => null, repCategorie = null }) => rules.filter((r) => {
     if (!estValide(r, date) || niveauRegle(r) !== niveau) return false;
     if (r.boutiqueCible && boutique && sid(r.boutiqueCible) !== sid(boutique)) return false;
-    if (r.reparateur && sid(r.reparateur) !== sid(reparateur)) return false;
+    if (!viseBeneficiaire(r, reparateur)) return false;
     if (niveau === 'article') {
       if (r.article) return sid(r.article) === sid(stock?._id);
       if (r.typeArticle) return sid(r.typeArticle) === sid(stock?.typeArticle);
@@ -98,12 +101,17 @@ const resoudreRegle = (rules, { reparateur, stock, panne, date, niveau, boutique
     if (r.panne && norm(r.panne) !== norm(panne)) return false;
     return visePar(r, repCategorie, familleDe(repCategorie)); // ✅ intervention éligible (famille / catégorie)
   });
+const resoudreRegle = (rules, opts) => {
+  // ✅ Les règles cumulables ne sont pas en concurrence : elles s'ajoutent (reglesCumulables)
+  const cands = reglesApplicables(rules, opts).filter((r) => !r.cumulable);
   cands.sort((a, b) =>
     specificite(b) - specificite(a)
     || (b.priorite || 0) - (a.priorite || 0)
     || new Date(b.validFrom) - new Date(a.validFrom));
   return cands[0] || null;
 };
+/** Règles cumulables applicables (chacune produit sa propre commission). */
+const reglesCumulables = (rules, opts) => reglesApplicables(rules, opts).filter((r) => r.cumulable);
 
 /** Montant d'une commission selon la règle. */
 const calculerMontant = (rule, { bases, quantite = 1, rangDebut = 0 }) => {
@@ -174,7 +182,9 @@ const buildCtxFactory = () => {
         RegleCommission.find({ organisation: org, actif: true, $or: [{ boutiqueCible: null }, { boutiqueCible: boutiqueId }] }).lean(),
         ContratReparateur.find({ organisation: org }).lean(),
       ]);
-      cache.set(key, { params, rules, contrats, boutique: boutiqueId });
+      // ✅ Moteur historique : règles Atelier « auteur » ; les autres (Commerce, mixtes, équipes…)
+      //    sont calculées par commissionsReglesService
+      cache.set(key, { params, rules: rules.filter(RegleCommission.estClassique), contrats, boutique: boutiqueId });
     }
     return cache.get(key);
   };
@@ -207,21 +217,24 @@ const modeContrat = (ctx, reparateur, date) => {
 const souhaitLigne = async (f, ctx, { cleBase, sourceType, reparation, ligne, reparateur, part, date }) => {
   const stock = await f.getStock(ligne.stock);
   if (!stock || stock.commissionActive === false) return null;
-  const rule = resoudreRegle(ctx.rules, { boutique: ctx.boutique, reparateur, stock, date, niveau: 'article', familleDe: await f.chargerFamilles() });
-  if (!rule) {
+  const opts = { boutique: ctx.boutique, reparateur, stock, date, niveau: 'article', familleDe: await f.chargerFamilles() };
+  const rule = resoudreRegle(ctx.rules, opts);
+  const cumuls = reglesCumulables(ctx.rules, opts);
+  if (!rule && !cumuls.length) {
     f.alertes.push({ type: 'AUCUNE_REGLE', cleBase, reparateur, article: sid(stock._id), message: `Aucune règle applicable (article ${stock.code || sid(stock._id)})` });
-    return null;
+    return [];
   }
   const q = Number(ligne.quantite) || 0;
   // ✅ Le prix de réparation de l'article est INDICATIF : la valeur de vente d'une pièce
   //    est sa part du PRIX DU DOSSIER (au prorata du coût des pièces), calculée par l'appelant.
   const pv = ligne.valeurDossierTTC ?? 0;
   const cout = ligne.coutTTC ?? money.fromM(coutTTCM(ligne.coutTotal ?? money.mul(coutReference(stock).cout, q), stock, ctx.params));
-  return {
-    cleBase, sourceType, reparation, sourceLigneId: ligne._id,
-    article: stock._id, panne: null, reparateur, dateSource: date, quantite: q, part, rule,
-    bases: { prix_vente: pv, cout_achat: cout, marge: money.sub(pv, cout), main_oeuvre: 0 },
-  };
+  const bases = { prix_vente: pv, cout_achat: cout, marge: money.sub(pv, cout), main_oeuvre: 0 };
+  // ✅ Règle principale + règles cumulables (clé propre à chacune : jamais de double calcul)
+  return [rule, ...cumuls].filter(Boolean).map((r) => ({
+    cleBase: r === rule ? cleBase : `${cleBase}:C${sid(r._id)}`, sourceType, reparation, sourceLigneId: ligne._id,
+    article: stock._id, panne: null, reparateur, dateSource: date, quantite: q, part, rule: r, bases,
+  }));
 };
 
 const souhaitsReparation = async (f, rep) => {
@@ -264,20 +277,32 @@ const souhaitsReparation = async (f, rep) => {
     if (modeContrat(ctx, reparateur, date) === 'salaire') continue; // salaire fixe : aucune commission
     const avant = out.length;
     for (const p of pieces) {
-      const s = await souhaitLigne(f, ctx, {
+      out.push(...await souhaitLigne(f, ctx, {
         cleBase: `P:${sid(rep._id)}:${sid(p._id)}:${reparateur}`, sourceType: 'PIECE_REPARATION',
         reparation: rep._id, ligne: p, reparateur, part, date,
-      });
-      if (s) out.push(s);
+      }));
     }
     // Interventions : forfait par panne ; autres règles une seule fois par réparation
     const pannes = [...new Set((rep.panneType || []).map(norm).filter(Boolean))];
     let unique = null;
+    const cumulsVus = new Set();
     for (const panne of pannes.length ? pannes : ['']) {
-      const rule = resoudreRegle(ctx.rules, {
+      const optsI = {
         boutique: ctx.boutique, reparateur, panne, date, niveau: 'intervention',
         familleDe: await f.chargerFamilles(), repCategorie: rep.categorie,
-      });
+      };
+      // ✅ Règles cumulables : une commission de plus chacune (forfait : par panne ; sinon par réparation)
+      for (const c of reglesCumulables(ctx.rules, optsI)) {
+        const forfait = c.typeCalcul === 'forfait_intervention';
+        const cle = `I:${sid(rep._id)}:${forfait ? panne || '*' : '*'}:${reparateur}:C${sid(c._id)}`;
+        if (cumulsVus.has(cle)) continue;
+        cumulsVus.add(cle);
+        out.push({
+          cleBase: cle, sourceType: 'INTERVENTION', reparation: rep._id, sourceLigneId: null, article: null,
+          panne: forfait ? panne || null : c.panne || null, reparateur, dateSource: date, quantite: 1, part, rule: c, bases: basesInterv,
+        });
+      }
+      const rule = resoudreRegle(ctx.rules, optsI);
       if (!rule) continue;
       if (rule.typeCalcul === 'forfait_intervention') {
         out.push({
@@ -461,6 +486,91 @@ const syncReparationSafe = (reparationId, userId) =>
 const debutMois = (d) => new Date(d.getFullYear(), d.getMonth(), 1);
 const finMois = (d) => new Date(d.getFullYear(), d.getMonth() + 1, 0, 23, 59, 59, 999);
 
+// ------------------------------------------------------------
+// ✅ Données du bénéfice Atelier d'un mois (partagées avec les règles communes Atelier & Commerce)
+//   lignes : [{ rep, famille, margeM, parts }] (marge TTC = prix − pièces − dépenses du dossier)
+//   margeFamilleM / depFamilleM : clé de répartition et dépenses imputées par famille
+// ------------------------------------------------------------
+const donneesBeneficeAtelier = async (f, ctx, boutique, from, to, base) => {
+  const filtreReps = base === 'benefice_net'
+    ? { dateCloture: { $gte: from, $lte: to } }
+    : await require('./reparationsRealisees').filtreRealise(from, to);
+  const reps = await Reparation.find({ boutique, isDeleted: { $ne: true }, ...filtreReps })
+    .select('numero boutique categorie prix diagnosticImprevus piecesStock repartitionCommission reparateur reparateurSAV isSAV').lean();
+  const catIds = [...new Set(reps.map((r) => sid(r.categorie)).filter(Boolean))];
+  const cats = await Categorie.find({ _id: { $in: catIds } }).select('famille nom').lean();
+  const familleDe = new Map(cats.map((c) => [sid(c._id), sid(c.famille)]));
+
+  // ✅ Dépenses directes des dossiers (main-d'œuvre externe…) : coût du dossier, comme ses
+  //    pièces — elles suivent le dossier (réalisé / clôturé), pas leur date de paiement
+  const depDossierM = new Map();
+  if (reps.length) {
+    const dd = await Depense.find({ reparation: { $in: reps.map((r) => r._id) }, statut: { $ne: 'annulee' }, isDeleted: { $ne: true }, 'perte.date': null })
+      .select('reparation montant').lean();
+    for (const d of dd) depDossierM.set(sid(d.reparation), (depDossierM.get(sid(d.reparation)) || 0) + money.toM(d.montant));
+  }
+
+  // Marge TTC de chaque réparation (prix − pièces − dépenses directes du dossier)
+  const lignes = [];
+  for (const rep of reps) {
+    if (rep.isSAV && !ctx.params.commissionSurSAV) continue;
+    let coutTTCMRep = 0;
+    for (const p of (rep.piecesStock || []).filter((x) => x.statut === 'consomme')) {
+      const st = await f.getStock(p.stock);
+      coutTTCMRep += coutTTCM(p.coutTotal ?? money.mul(st ? coutReference(st).cout : 0, p.quantite), st, ctx.params);
+    }
+    const prixTTCM = money.toM(ttcDe(ctx.params, prixTotalReparation(rep)));
+    const depDosM = depDossierM.get(sid(rep._id)) || 0;
+    lignes.push({ rep, famille: familleDe.get(sid(rep.categorie)) || null, margeM: prixTTCM - coutTTCMRep - depDosM, parts: repartition(rep) });
+  }
+
+  // Marge totale par famille (tous réparateurs) : clé de répartition des dépenses
+  const margeFamilleM = new Map();
+  for (const l of lignes) margeFamilleM.set(l.famille, (margeFamilleM.get(l.famille) || 0) + l.margeM);
+  const deps = await Depense.find({
+    boutique, type: { $ne: 'ACHAT' }, statut: { $ne: 'annulee' }, isDeleted: { $ne: true },
+    famille: { $ne: null }, dateDepense: { $gte: from, $lte: to },
+    reparation: null, // les dépenses d'un dossier sont dans la marge du dossier (ci-dessus)
+  }).select('famille montant').lean();
+  const depFamilleM = new Map();
+  for (const d of deps) depFamilleM.set(sid(d.famille), (depFamilleM.get(sid(d.famille)) || 0) + money.toM(d.montant));
+  // ✅ Net CLÔTURÉ : seules les dépenses imputables (même règle que les statistiques) :
+  //    dépenses de la famille × CA clôturé / CA réalisé du mois (plafonné à 1)
+  if (base === 'benefice_net') {
+    const realisees = await Reparation.find({ boutique, isDeleted: { $ne: true }, ...(await require('./reparationsRealisees').filtreRealise(from, to)) })
+      .select('categorie prix diagnosticImprevus').lean();
+    const catsR = await Categorie.find({ _id: { $in: [...new Set(realisees.map((r) => sid(r.categorie)).filter(Boolean))] } }).select('famille').lean();
+    const famR = new Map(catsR.map((c) => [sid(c._id), sid(c.famille)]));
+    const caFam = (liste, fam) => liste.reduce((s, r) => s + (fam(r) ? prixTotalReparation(r) : 0), 0);
+    for (const [fam, m] of depFamilleM) {
+      const caClo = caFam(reps, (r) => familleDe.get(sid(r.categorie)) === fam);
+      const caRea = caFam(realisees, (r) => famR.get(sid(r.categorie)) === fam);
+      const ratio = caRea > 0 ? Math.min(1, caClo / caRea) : caClo > 0 ? 1 : 0;
+      depFamilleM.set(fam, Math.round(m * ratio));
+    }
+  }
+
+  // ✅ Pertes constatées dans le mois (réparations abandonnées) : charge entière de la famille
+  const pertes = await Depense.find({
+    boutique, statut: { $ne: 'annulee' }, isDeleted: { $ne: true }, reparation: { $ne: null }, 'perte.date': { $gte: from, $lte: to },
+  }).select('famille montant').lean();
+  for (const d of pertes) if (d.famille) depFamilleM.set(sid(d.famille), (depFamilleM.get(sid(d.famille)) || 0) + money.toM(d.montant));
+
+  return { lignes, margeFamilleM, depFamilleM, familleDe };
+};
+/** Marge et dépenses (au prorata de la marge dans chaque famille) d'un ensemble famille → marge. */
+const margeEtDepensesAtelier = ({ margeFamilleM, depFamilleM }, parFamille) => {
+  let margeM = 0; let depM = 0;
+  for (const [fam, m] of parFamille) {
+    margeM += m;
+    const totalFam = margeFamilleM.get(fam) || 0;
+    const depFam = fam ? (depFamilleM.get(fam) || 0) : 0;
+    if (depFam && totalFam > 0) depM += Math.round((depFam * m) / totalFam);
+    else if (depFam && totalFam <= 0) depM += depFam; // marge nulle : toute la dépense pèse
+  }
+  return { margeM, depM };
+};
+
 const beneficeMois = async (f, boutique, mois, userId) => {
   const from = debutMois(mois); const to = finMois(mois);
   const periode = periodeKey(from);
@@ -474,104 +584,34 @@ const beneficeMois = async (f, boutique, mois, userId) => {
   for (const base of BASES_BENEFICE) {
     const regles = toutes.filter((r) => r.base === base);
     if (!regles.length) continue;
-    const filtreReps = base === 'benefice_net'
-      ? { dateCloture: { $gte: from, $lte: to } }
-      : await require('./reparationsRealisees').filtreRealise(from, to);
-    const reps = await Reparation.find({ boutique, isDeleted: { $ne: true }, ...filtreReps })
-      .select('numero boutique categorie prix diagnosticImprevus piecesStock repartitionCommission reparateur reparateurSAV isSAV').lean();
-    const catIds = [...new Set(reps.map((r) => sid(r.categorie)).filter(Boolean))];
-    const cats = await Categorie.find({ _id: { $in: catIds } }).select('famille nom').lean();
-    const familleDe = new Map(cats.map((c) => [sid(c._id), sid(c.famille)]));
-
-    // ✅ Dépenses directes des dossiers (main-d'œuvre externe…) : coût du dossier, comme ses
-    //    pièces — elles suivent le dossier (réalisé / clôturé), pas leur date de paiement
-    const depDossierM = new Map();
-    if (reps.length) {
-      const dd = await Depense.find({ reparation: { $in: reps.map((r) => r._id) }, statut: { $ne: 'annulee' }, isDeleted: { $ne: true }, 'perte.date': null })
-        .select('reparation montant').lean();
-      for (const d of dd) depDossierM.set(sid(d.reparation), (depDossierM.get(sid(d.reparation)) || 0) + money.toM(d.montant));
-    }
-
-    // Marge TTC de chaque réparation (prix − pièces − dépenses directes du dossier)
-    const lignes = [];
-    for (const rep of reps) {
-      if (rep.isSAV && !ctx.params.commissionSurSAV) continue;
-      let coutTTCMRep = 0;
-      for (const p of (rep.piecesStock || []).filter((x) => x.statut === 'consomme')) {
-        const st = await f.getStock(p.stock);
-        coutTTCMRep += coutTTCM(p.coutTotal ?? money.mul(st ? coutReference(st).cout : 0, p.quantite), st, ctx.params);
-      }
-      const prixTTCM = money.toM(ttcDe(ctx.params, prixTotalReparation(rep)));
-      const depDosM = depDossierM.get(sid(rep._id)) || 0;
-      lignes.push({ rep, famille: familleDe.get(sid(rep.categorie)) || null, margeM: prixTTCM - coutTTCMRep - depDosM, parts: repartition(rep) });
-    }
-
-    // Marge totale par famille (tous réparateurs) : clé de répartition des dépenses
-    const margeFamilleM = new Map();
-    for (const l of lignes) margeFamilleM.set(l.famille, (margeFamilleM.get(l.famille) || 0) + l.margeM);
-    const deps = await Depense.find({
-      boutique, type: { $ne: 'ACHAT' }, statut: { $ne: 'annulee' }, isDeleted: { $ne: true },
-      famille: { $ne: null }, dateDepense: { $gte: from, $lte: to },
-      reparation: null, // les dépenses d'un dossier sont dans la marge du dossier (ci-dessus)
-    }).select('famille montant').lean();
-    const depFamilleM = new Map();
-    for (const d of deps) depFamilleM.set(sid(d.famille), (depFamilleM.get(sid(d.famille)) || 0) + money.toM(d.montant));
-    // ✅ Net CLÔTURÉ : seules les dépenses imputables (même règle que les statistiques) :
-    //    dépenses de la famille × CA clôturé / CA réalisé du mois (plafonné à 1)
-    if (base === 'benefice_net') {
-      const realisees = await Reparation.find({ boutique, isDeleted: { $ne: true }, ...(await require('./reparationsRealisees').filtreRealise(from, to)) })
-        .select('categorie prix diagnosticImprevus').lean();
-      const catsR = await Categorie.find({ _id: { $in: [...new Set(realisees.map((r) => sid(r.categorie)).filter(Boolean))] } }).select('famille').lean();
-      const famR = new Map(catsR.map((c) => [sid(c._id), sid(c.famille)]));
-      const caFam = (liste, fam) => liste.reduce((s, r) => s + (fam(r) ? prixTotalReparation(r) : 0), 0);
-      for (const [fam, m] of depFamilleM) {
-        const caClo = caFam(reps, (r) => familleDe.get(sid(r.categorie)) === fam);
-        const caRea = caFam(realisees, (r) => famR.get(sid(r.categorie)) === fam);
-        const ratio = caRea > 0 ? Math.min(1, caClo / caRea) : caClo > 0 ? 1 : 0;
-        depFamilleM.set(fam, Math.round(m * ratio));
-      }
-    }
-
-    // ✅ Pertes constatées dans le mois (réparations abandonnées) : charge entière de la famille
-    const pertes = await Depense.find({
-      boutique, statut: { $ne: 'annulee' }, isDeleted: { $ne: true }, reparation: { $ne: null }, 'perte.date': { $gte: from, $lte: to },
-    }).select('famille montant').lean();
-    for (const d of pertes) if (d.famille) depFamilleM.set(sid(d.famille), (depFamilleM.get(sid(d.famille)) || 0) + money.toM(d.montant));
+    const donnees = await donneesBeneficeAtelier(f, ctx, boutique, from, to, base);
+    const { lignes } = donnees;
 
     // Regroupement : (réparateur, règle la plus précise) → marge par famille
     const groupes = new Map();
     for (const l of lignes) {
       for (const { reparateur, part } of l.parts) {
         if (modeContrat(ctx, reparateur, to) === 'salaire') continue;
-        const cands = regles.filter((r) => {
+        const toutes = regles.filter((r) => {
           if (r.boutiqueCible && sid(r.boutiqueCible) !== sid(boutique)) return false;
-          if (r.reparateur && sid(r.reparateur) !== sid(reparateur)) return false;
+          if (!viseBeneficiaire(r, reparateur)) return false;
           return visePar(r, l.rep.categorie, l.famille);
-        }).sort((a, b) => specificite(b) - specificite(a) || (b.priorite || 0) - (a.priorite || 0)
+        });
+        const cands = toutes.filter((r) => !r.cumulable).sort((a, b) => specificite(b) - specificite(a) || (b.priorite || 0) - (a.priorite || 0)
           || new Date(b.validFrom) - new Date(a.validFrom));
-        const rule = cands[0];
-        if (!rule) continue;
-        const k = `${reparateur}|${sid(rule._id)}`;
-        if (!groupes.has(k)) groupes.set(k, { reparateur, rule, parFamille: new Map(), reparations: new Set(), nbPondere: 0 });
-        const g = groupes.get(k);
-        g.parFamille.set(l.famille, (g.parFamille.get(l.famille) || 0) + Math.round((l.margeM * part) / 100));
-        g.reparations.add(l.rep.numero || sid(l.rep._id));
-        g.nbPondere += part / 100;
+        // ✅ Règle la plus précise + règles cumulables (chacune son groupe, donc sa commission)
+        for (const rule of [cands[0], ...toutes.filter((r) => r.cumulable)].filter(Boolean)) {
+          const k = `${reparateur}|${sid(rule._id)}`;
+          if (!groupes.has(k)) groupes.set(k, { reparateur, rule, parFamille: new Map(), reparations: new Set(), nbPondere: 0 });
+          const g = groupes.get(k);
+          g.parFamille.set(l.famille, (g.parFamille.get(l.famille) || 0) + Math.round((l.margeM * part) / 100));
+          g.reparations.add(l.rep.numero || sid(l.rep._id));
+          g.nbPondere += part / 100;
+        }
       }
     }
 
-    // Marge et dépenses (au prorata de la marge dans chaque famille) d'un ensemble famille → marge
-    const margeEtDepenses = (parFamille) => {
-      let margeM = 0; let depM = 0;
-      for (const [fam, m] of parFamille) {
-        margeM += m;
-        const totalFam = margeFamilleM.get(fam) || 0;
-        const depFam = fam ? (depFamilleM.get(fam) || 0) : 0;
-        if (depFam && totalFam > 0) depM += Math.round((depFam * m) / totalFam);
-        else if (depFam && totalFam <= 0) depM += depFam; // marge nulle : toute la dépense pèse
-      }
-      return { margeM, depM };
-    };
+    const margeEtDepenses = (parFamille) => margeEtDepensesAtelier(donnees, parFamille);
 
     // ✅ Règles « bénéfice clôturé de toute la cible » (chacun / partagé) : regroupées par règle
     const pools = new Map();
@@ -692,6 +732,10 @@ const calculerPeriode = async ({ from, to, reparateur = null, userId }) => {
   // ✅ Commissions mensuelles « bénéfice net »
   const bn = await calculerBeneficeNet({ from, to, userId });
   addStats(total, { crees: bn.crees || 0, recalculees: bn.recalculees || 0, annulees: bn.annulees || 0, contrePassations: bn.contrePassations || 0 });
+  // ✅ Règles communes Atelier & Commerce (mensuelles, par bénéficiaire)
+  const g = await require('./commissionsReglesService').calculer({ from, to, userId });
+  addStats(total, { crees: g.crees || 0, recalculees: g.recalculees || 0, annulees: g.annulees || 0, regularisations: g.regularisations || 0 });
+  total.alertes.push(...(g.alertes || []));
 
   if (reparateur) total.alertes = total.alertes.filter((a) => !a.reparateur || sid(a.reparateur) === sid(reparateur));
   return total;
@@ -707,7 +751,8 @@ const valider = async (filter, userId) => {
 };
 
 module.exports = {
-  resoudreRegle, calculerMontant, specificite, niveauRegle, NIVEAUX, repartition, ciblesDe, aListe,
+  resoudreRegle, reglesCumulables, calculerMontant, specificite, niveauRegle, NIVEAUX, repartition, ciblesDe, aListe,
+  beneficiairesDe, viseBeneficiaire, visePar, estValide, donneesBeneficeAtelier, margeEtDepensesAtelier, buildCtxFactory, reconcilier, modeContrat, debutMois, finMois,
   prixTotalReparation, toHT, ttcDe, coutTTCM,
   syncReparation, syncReparationSafe, calculerPeriode, calculerBeneficeNet, valider,
 };

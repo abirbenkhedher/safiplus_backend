@@ -12,7 +12,8 @@ const commissionSchema = new mongoose.Schema({
   // Source
   sourceType: {
     type: String,
-    enum: ['PIECE_REPARATION', 'INTERVENTION', 'AJUSTEMENT', 'BENEFICE_NET'],
+    // REGLE : règles communes Atelier & Commerce, calcul mensuel par bénéficiaire (commissionsReglesService)
+    enum: ['PIECE_REPARATION', 'INTERVENTION', 'AJUSTEMENT', 'BENEFICE_NET', 'REGLE'],
     required: true,
   },
   reparation: { type: mongoose.Schema.Types.ObjectId, ref: 'Reparation', default: null },

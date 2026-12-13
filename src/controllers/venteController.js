@@ -27,6 +27,7 @@ const avecClient = (doc) => doc.populate('client', 'code nom phone matriculeFisc
 const populateDoc = (q) => q
   .populate('client', 'code nom phone email adresse matriculeFiscal comptoir')
   .populate('createdBy', 'username firstName lastName')
+  .populate('commercial', 'username firstName lastName')
   .populate('validePar', 'username firstName lastName')
   .populate('origines', 'type numero statut')
   .populate('factureOrigine', 'numero netAPayer montantAvoirs')
@@ -41,6 +42,7 @@ exports.list = async (req, res) => {
   if (type && DocumentVente.TYPES.includes(type)) q.type = type;
   if (statut) q.statut = statut;
   if (client) q.client = oid(client, 'Client');
+  if (req.query.commercial) q.commercial = oid(req.query.commercial, 'Commercial');
   if (req.query.from || req.query.to) {
     const [from, to] = rangeFromQuery(req.query);
     q.date = { $gte: from, $lte: to };
@@ -58,6 +60,8 @@ exports.list = async (req, res) => {
   let docs = await DocumentVente.find(q)
     .select('-lignes -vendeurSnapshot')
     .populate('client', 'code nom phone')
+    .populate('commercial', 'username firstName lastName')
+    .populate('createdBy', 'username firstName lastName')
     .sort({ date: -1, createdAt: -1 })
     .limit(limit)
     .lean();
@@ -103,6 +107,18 @@ exports.update = async (req, res) => {
   const doc = await svc.modifierBrouillon(oid(req.params.id), { ...req.body });
   await log(req, doc, 'UPDATE');
   res.json({ success: true, message: 'Brouillon enregistré', data: await avecClient(doc) });
+};
+
+// PUT /api/ventes/:id/commercial — commercial qui a réalisé la vente (même validée)
+exports.changerCommercial = async (req, res) => {
+  const { doc, ancien } = await svc.changerCommercial(oid(req.params.id), req.body.commercial || null);
+  await logAction({
+    entityType: 'DocumentVente', entityId: doc._id, action: 'UPDATE', userId: req.user._id, req,
+    oldValue: ancien ? String(ancien) : null, newValue: doc.commercial ? String(doc.commercial) : null,
+    comment: `${doc.type} ${doc.numero || '(brouillon)'} : commercial modifié`,
+  });
+  const out = await populateDoc(DocumentVente.findById(doc._id)).lean();
+  res.json({ success: true, message: 'Commercial enregistré', data: out });
 };
 
 // DELETE /api/ventes/:id

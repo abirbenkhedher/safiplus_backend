@@ -9,6 +9,7 @@ const User = require('../models/User');
 const Boutique = require('../models/Boutique');
 const { getTenant, runAsSystem } = require('../config/tenantContext');
 const commissionService = require('../services/commissionService');
+const chevauchements = require('../services/chevauchementsReglesService');
 const remuneration = require('../services/remunerationService');
 const { requireBoutiqueId, assertPeriodeOuverte, assertMoisOuvert } = require('../services/atelierService');
 const { logAction } = require('../services/historyService');
@@ -62,11 +63,16 @@ exports.listReparateurs = async (req, res) => {
 // ------------------------------------------------------------
 // Règles de commission (versionnées)
 // ------------------------------------------------------------
-const RULE_FIELDS = ['nom', 'reparateur', 'boutiqueCible', 'article', 'categorie', 'famille', 'familles', 'categories', 'typeArticle', 'panne', 'typeCalcul', 'base', 'taux', 'montantFixe', 'paliers', 'validFrom', 'validTo', 'priorite', 'repartitionBenefice', 'cleRepartition'];
+const RULE_FIELDS = ['nom', 'reparateur', 'boutiqueCible', 'article', 'categorie', 'famille', 'familles', 'categories', 'typeArticle', 'panne', 'typeCalcul', 'base', 'taux', 'montantFixe', 'paliers', 'validFrom', 'validTo', 'priorite', 'repartitionBenefice', 'cleRepartition',
+  // ✅ Commun Atelier & Commerce
+  'activites', 'noeuds', 'articles', 'baseTaxe', 'operations', 'attribution', 'beneficiaires', 'partsEquipe', 'cumulable', 'chargesCommerce'];
+const LISTES_REGLE = ['familles', 'categories', 'activites', 'noeuds', 'articles', 'beneficiaires'];
 const pickRule = (b) => {
   const o = {};
   for (const k of RULE_FIELDS) if (b[k] !== undefined) o[k] = b[k] === '' ? null : b[k];
-  for (const k of ['familles', 'categories']) if (o[k] !== undefined) o[k] = (Array.isArray(o[k]) ? o[k] : []).filter(Boolean);
+  for (const k of LISTES_REGLE) if (o[k] !== undefined) o[k] = (Array.isArray(o[k]) ? o[k] : []).filter(Boolean);
+  if (o.partsEquipe !== undefined) o.partsEquipe = (Array.isArray(o.partsEquipe) ? o.partsEquipe : []).filter((x) => x && x.user && x.pct !== '' && x.pct !== null);
+  if (o.cumulable !== undefined) o.cumulable = o.cumulable === true || o.cumulable === 'true';
   if (isJour(o.validFrom)) o.validFrom = jourBounds(o.validFrom)[0];
   if (isJour(o.validTo)) o.validTo = jourBounds(o.validTo)[1];
   return o;
@@ -75,9 +81,11 @@ const pickRule = (b) => {
 exports.listRegles = async (req, res) => {
   const q = {};
   if (req.query.actif !== 'all') q.actif = true;
-  if (req.query.reparateur) q.reparateur = req.query.reparateur;
+  if (req.query.reparateur) q.$or = [{ reparateur: req.query.reparateur }, { beneficiaires: req.query.reparateur }];
+  if (req.query.activite) q.activites = req.query.activite;
   const data = await RegleCommission.find(q)
-    .populate('reparateur', userPop).populate('categorie', 'nom').populate('famille', 'nom').populate('categories', 'nom').populate('familles', 'nom').populate('typeArticle', 'nom').populate('boutiqueCible', 'nom code')
+    .populate('reparateur', userPop).populate('beneficiaires', userPop).populate('partsEquipe.user', userPop)
+    .populate('noeuds', 'nom chemin niveau').populate('articles', 'code reference designation nom').populate('categorie', 'nom').populate('famille', 'nom').populate('categories', 'nom').populate('familles', 'nom').populate('typeArticle', 'nom').populate('boutiqueCible', 'nom code')
     .populate({ path: 'article', select: 'code typeArticle marque modele qualite', populate: [{ path: 'typeArticle', select: 'nom' }, { path: 'marque', select: 'nom' }, { path: 'modele', select: 'nom' }, { path: 'qualite', select: 'nom' }] })
     .sort({ actif: -1, validFrom: -1 }).lean();
   const now = new Date();
@@ -86,20 +94,59 @@ exports.listRegles = async (req, res) => {
     data: data.map((r) => ({
       ...r,
       niveau: commissionService.NIVEAUX[commissionService.specificite(r)],
-      portee: commissionService.niveauRegle(r),
+      portee: RegleCommission.estClassique(r) ? commissionService.niveauRegle(r) : 'mensuelle',
+      activites: r.activites && r.activites.length ? r.activites : ['ATELIER'],
       enVigueur: r.actif && new Date(r.validFrom) <= now && (!r.validTo || new Date(r.validTo) >= now),
     })),
   });
+};
+
+/** Bénéficiaires, rayons et articles : de la société. */
+const verifierReferencesRegle = async (req, data) => {
+  if (data.reparateur) await assertReparateur(req, data.reparateur);
+  for (const u of data.beneficiaires || []) await assertReparateur(req, u);
+  for (const x of data.partsEquipe || []) await assertReparateur(req, x.user);
+  const verifier = async (Model, liste, label) => {
+    if (!liste?.length) return;
+    if (liste.some((x) => !mongoose.isValidObjectId(x))) throw new AppError(`${label} invalide`);
+    const n = await Model.countDocuments({ _id: { $in: liste } });
+    if (n !== new Set(liste.map(String)).size) throw new AppError(`${label} introuvable dans cette société`, 404);
+  };
+  await verifier(require('../models/NoeudCatalogue'), data.noeuds, 'Rayon / famille d\'articles');
+  await verifier(require('../models/Stock'), data.articles, 'Article');
+};
+
+/**
+ * ✅ Chevauchements (§10) : une double commission non prévue est refusée (409) ;
+ * concurrence / cumul / complément : avertissements renvoyés avec la règle.
+ */
+const controlerChevauchements = async (regle) => {
+  const liste = await chevauchements.chevauchementsDe(regle.toObject ? regle.toObject() : regle);
+  const doubles = liste.filter((c) => c.niveau === 'double');
+  if (doubles.length) {
+    const e = new AppError(`Cette règle donnerait une double commission avec : ${doubles.map((d) => `« ${d.nom || 'règle sans nom'} »`).join(', ')}. Cochez « Cumulable » si le cumul est voulu, sinon réduisez le périmètre ou les bénéficiaires.`, 409, 'REGLES_CHEVAUCHEMENT');
+    e.details = doubles;
+    throw e;
+  }
+  return liste;
 };
 
 exports.createRegle = async (req, res) => {
   if (req.body.boutiqueCible !== undefined) req.body.boutiqueCible = await boutiqueSociete(req.body.boutiqueCible, 'Boutique de la règle');
   const data = pickRule(req.body);
   if (!data.validFrom) data.validFrom = new Date();
-  if (data.reparateur) await assertReparateur(req, data.reparateur);
-  const regle = await RegleCommission.create({ ...data, createdBy: req.user._id });
+  await verifierReferencesRegle(req, data);
+  const regle = new RegleCommission({ ...data, createdBy: req.user._id });
+  await regle.validate();
+  const avertissements = await controlerChevauchements(regle);
+  await regle.save();
   await logAction({ entityType: 'RegleCommission', entityId: regle._id, action: 'CREATE', userId: req.user._id, newValue: data, req });
-  res.status(201).json({ success: true, data: regle });
+  res.status(201).json({ success: true, data: regle, avertissements });
+};
+
+// GET /remuneration/regles/chevauchements — toutes les paires de règles actives qui se chevauchent
+exports.chevauchementsRegles = async (req, res) => {
+  res.json({ success: true, data: await chevauchements.tousChevauchements() });
 };
 
 /** Une règle déjà utilisée n'est jamais modifiée : nouvelle version + clôture de l'ancienne. */
@@ -109,6 +156,7 @@ exports.updateRegle = async (req, res) => {
   if (!old) throw new AppError('Règle introuvable', 404);
   if (!old.actif) throw new AppError('Règle désactivée : créez une nouvelle règle', 409);
   const data = pickRule(req.body);
+  await verifierReferencesRegle(req, data);
   const used = await Commission.exists({ regle: old._id });
 
   // ✅ Date seule (formulaire) = aujourd'hui → prise d'effet MAINTENANT :
@@ -136,9 +184,11 @@ exports.updateRegle = async (req, res) => {
       }
     }
     old.set(data);
+    await old.validate();
+    const avertissements = await controlerChevauchements(old);
     await old.save();
     await logAction({ entityType: 'RegleCommission', entityId: old._id, action: 'UPDATE', userId: req.user._id, newValue: data, req });
-    return res.json({ success: true, message: 'Règle modifiée', data: old });
+    return res.json({ success: true, message: 'Règle modifiée', data: old, avertissements });
   }
 
   let effet = data.validFrom ? new Date(data.validFrom) : now;
@@ -155,11 +205,12 @@ exports.updateRegle = async (req, res) => {
     version: (old.version || 1) + 1, remplace: old._id, createdBy: req.user._id,
   });
   await nouvelle.validate();
+  const avertissements = await controlerChevauchements(nouvelle);
   old.validTo = new Date(effet.getTime() - 1);
   await old.save();
   await nouvelle.save();
   await logAction({ entityType: 'RegleCommission', entityId: nouvelle._id, action: 'UPDATE', userId: req.user._id, comment: `Version ${nouvelle.version} (remplace ${old._id})`, newValue: data, req });
-  res.json({ success: true, message: `Nouvelle version ${nouvelle.version} créée ; l'historique validé est inchangé`, data: nouvelle });
+  res.json({ success: true, message: `Nouvelle version ${nouvelle.version} créée ; l'historique validé est inchangé`, data: nouvelle, avertissements });
 };
 
 exports.deleteRegle = async (req, res) => {
@@ -244,7 +295,7 @@ exports.calculer = async (req, res) => {
   const [from, to] = rangeFromQuery(req.body);
   const r = await commissionService.calculerPeriode({ from, to, reparateur: req.body.reparateur, userId: req.user._id });
   await logAction({ entityType: 'Commission', entityId: req.user._id, action: 'CALCULATE', userId: req.user._id, newValue: { from, to, ...r, alertes: r.alertes.length }, req });
-  res.json({ success: true, message: `${r.crees} créée(s), ${r.recalculees} recalculée(s), ${r.annulees} annulée(s), ${r.contrePassations} contre-écriture(s)`, data: r });
+  res.json({ success: true, message: `${r.crees} créée(s), ${r.recalculees} recalculée(s), ${r.annulees} annulée(s), ${r.contrePassations} contre-écriture(s)${r.regularisations ? `, ${r.regularisations} régularisation(s)` : ''}`, data: r });
 };
 
 exports.valider = async (req, res) => {
@@ -294,8 +345,14 @@ exports.createEcriture = async (req, res) => {
     dateReference = new Date(Date.UTC(y, mo, 0, 12)); // dernier jour du mois, à midi
     await assertMoisOuvert(boutique, dateReference);
   }
-  const e = await EcritureRemuneration.create({ boutique, reparateur, type, montant: m, libelle, date, dateReference, periode, createdBy: req.user._id });
-  await logAction({ entityType: 'EcritureRemuneration', entityId: e._id, action: 'ADJUST', userId: req.user._id, newValue: { type, montant: m, libelle }, req });
+  // ✅ Prime : nature (exceptionnelle, rendement, mensuelle, objectif, autre) et activité concernée
+  const TYPES_PRIME = ['exceptionnelle', 'rendement', 'mensuelle', 'objectif', 'autre'];
+  const typePrime = type === 'prime' && req.body.typePrime ? String(req.body.typePrime) : null;
+  if (typePrime && !TYPES_PRIME.includes(typePrime)) throw new AppError('Type de prime invalide');
+  const activite = type === 'prime' && req.body.activite ? String(req.body.activite) : null;
+  if (activite && !['ATELIER', 'COMMERCE'].includes(activite)) throw new AppError('Activité invalide (Atelier ou Commerce)');
+  const e = await EcritureRemuneration.create({ boutique, reparateur, type, montant: m, libelle, date, dateReference, periode, typePrime, activite, createdBy: req.user._id });
+  await logAction({ entityType: 'EcritureRemuneration', entityId: e._id, action: 'ADJUST', userId: req.user._id, newValue: { type, montant: m, libelle, typePrime, activite }, req });
   res.status(201).json({ success: true, data: e });
 };
 
@@ -490,7 +547,7 @@ exports.historique = async (req, res) => {
     from = new Date(Number(req.query.annee), 0, 1); to = new Date(Number(req.query.annee), 11, 31, 23, 59, 59, 999);
   } else [from, to] = rangeFromQuery(req.query);
   const rep = scopeReparateur(req, req.query.reparateur);
-  const data = await require('../services/historiqueRemunerationService').historique({ from, to, reparateur: rep, statut: req.query.statut || null });
+  const data = await require('../services/historiqueRemunerationService').historique({ from, to, reparateur: rep, statut: req.query.statut || null, activite: ['ATELIER', 'COMMERCE'].includes(req.query.activite) ? req.query.activite : null });
   res.json({ success: true, data: data.lignes, totaux: data.totaux });
 };
 

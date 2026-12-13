@@ -43,6 +43,7 @@ const errorHandler = (err, req, res, next) => {
     success: false,
     message: message,
     code: typeof err.code === 'string' ? err.code : undefined, // ✅ code métier (ex: PERIODE_CLOTUREE)
+    details: err.name === 'AppError' && err.details ? err.details : undefined, // ✅ ex. règles en conflit
     stack: process.env.NODE_ENV === 'development' ? err.stack : undefined
   });
 };

@@ -17,7 +17,7 @@ const { parametres } = require('./catalogueService');
 //    réduit le CA, pas la quantité ni le coût ;
 //  - coût = coût moyen (CMUP / FIFO) figé à la vente.
 // Axes : article, rayon / famille / catégorie / sous-catégorie (niveaux 1 à 4 du classement),
-// client, vendeur (auteur du document), boutique. Filtres combinables, avec inclusion ET exclusion
+// client, vendeur (commercial de la vente, à défaut son auteur), boutique. Filtres combinables, avec inclusion ET exclusion
 // de niveaux du classement.
 // ============================================================
 const AXES = ['article', 'niveau1', 'niveau2', 'niveau3', 'niveau4', 'client', 'vendeur', 'boutique'];
@@ -78,11 +78,12 @@ const lignesVentes = async (from, to, f, arbre) => {
   const match = { type: { $in: ['FACTURE', 'TICKET', 'AVOIR'] }, statut: 'valide', isDeleted: false, date: { $gte: from, $lte: to } };
   if (f.boutiques.length) match.boutique = { $in: f.boutiques };
   if (f.clients.length) match.client = { $in: f.clients };
-  if (f.vendeurs.length) match.createdBy = { $in: f.vendeurs };
+  // ✅ Vendeur = commercial de la vente (anciens documents sans commercial : leur auteur)
+  if (f.vendeurs.length) match.$or = [{ commercial: { $in: f.vendeurs } }, { commercial: null, createdBy: { $in: f.vendeurs } }];
   // Type de vente : facture ou ticket (les avoirs suivent le type de la vente d'origine inconnue → gardés)
   if (f.typeDoc) match.type = { $in: [f.typeDoc, 'AVOIR'] };
   const docs = await DocumentVente.find(match)
-    .select('type numero date boutique client clientSnapshot createdBy lignes.type lignes.stock lignes.quantite lignes.montantHT lignes.montantTTC lignes.coutUnitaire lignes.retourStock lignes.designation')
+    .select('type numero date boutique client clientSnapshot createdBy commercial lignes.type lignes.stock lignes.quantite lignes.montantHT lignes.montantTTC lignes.coutUnitaire lignes.retourStock lignes.designation')
     .lean();
   const stockIds = [...new Set(docs.flatMap((d) => (d.lignes || []).filter((l) => l.stock).map((l) => String(l.stock))))];
   const stocks = await Stock.find({ _id: { $in: stockIds } })
@@ -106,7 +107,7 @@ const lignesVentes = async (from, to, f, arbre) => {
       out.push({
         doc: d._id, type: d.type, date: d.date, boutique: d.boutique,
         client: d.client ? String(d.client) : null, clientNom: d.clientSnapshot?.nom || 'Client',
-        vendeur: d.createdBy ? String(d.createdBy) : null,
+        vendeur: d.commercial || d.createdBy ? String(d.commercial || d.createdBy) : null,
         st, ch,
         qte: retour ? s * Number(l.quantite || 0) : 0,
         htM: s * toM(l.montantHT), ttcM: s * toM(l.montantTTC),

@@ -23,8 +23,14 @@ const sid = (v) => (v ? String(v._id || v) : null);
 const BASES = {
   prix_vente: 'Prix du dossier', main_oeuvre: "Main-d'œuvre", marge: 'Marge', cout_achat: "Coût d'achat",
   benefice_net: 'Bénéfice net clôturé', benefice_net_periode: 'Bénéfice net',
+  ca: "Chiffre d'affaires réalisé", ca_cloture: "Chiffre d'affaires clôturé", marge_brute: 'Marge brute', marge_brute_cloture: 'Marge brute clôturée',
 };
-const CALCULS = { pourcentage: 'Pourcentage', fixe_unite: 'Montant fixe / unité', forfait_intervention: 'Forfait par intervention', palier: 'Barème' };
+const CALCULS = {
+  pourcentage: 'Pourcentage', fixe_unite: 'Montant fixe / article', forfait_intervention: 'Montant fixe / intervention', palier: 'Barème',
+  fixe_vente: 'Montant fixe / vente', prime_fixe: 'Prime fixe mensuelle',
+};
+const NOMS_ACTIVITES = { ATELIER: 'Atelier', COMMERCE: 'Commerce' };
+const TYPES_PRIME = { exceptionnelle: 'Prime exceptionnelle', rendement: 'Prime de rendement', mensuelle: 'Prime mensuelle', objectif: 'Prime sur objectif commercial', autre: 'Autre prime' };
 const MODES_PRIME = {
   pct_chacun: '% chacun', pct_partage: '% partagé', fixe: 'Montant fixe', unite_chacun: 'Par unité, chacun', unite_partage: 'Par unité, partagé',
 };
@@ -102,7 +108,7 @@ const allouerPaiements = (dus, paiements) => {
  * Historique : lignes dont le MOIS DE RÉFÉRENCE est dans [from, to]
  * (filtres : collaborateur, statut).
  */
-const historique = async ({ from, to, reparateur = null, statut = null }) => {
+const historique = async ({ from, to, reparateur = null, statut = null, activite = null }) => {
   const repF = reparateur ? { reparateur: new mongoose.Types.ObjectId(String(reparateur)) } : {};
   // Tout l'historique des collaborateurs concernés (pour savoir ce qui est payé)
   const [coms, ecrs, pays] = await Promise.all([
@@ -138,10 +144,15 @@ const historique = async ({ from, to, reparateur = null, statut = null }) => {
     lignes.push({
       id: sid(c._id), nature: 'commission', reparateur: sid(c.reparateur),
       moisReference: c.periode || periodeKey(c.dateSource), dateReference: c.dateSource, dateCalcul: c.createdAt,
-      libelle: c.sourceType === 'BENEFICE_NET' ? 'Commission sur bénéfice' : c.reparation?.numero ? `Réparation ${c.reparation.numero}` : 'Commission',
+      libelle: c.sourceType === 'REGLE' ? `${c.details?.regularisation ? 'Régularisation — ' : ''}Règle « ${c.details?.regle || 'sans nom'} »${c.details?.equipe ? ' (équipe)' : ''}`
+        : c.sourceType === 'BENEFICE_NET' ? 'Commission sur bénéfice' : c.reparation?.numero ? `Réparation ${c.reparation.numero}` : 'Commission',
+      // ✅ Activité(s) : règles communes = celles de la règle ; autres commissions = Atelier
+      activites: c.sourceType === 'REGLE' ? (c.details?.activites || ['ATELIER']) : ['ATELIER'],
+      parActivite: c.sourceType === 'REGLE' ? c.details?.parActivite || null : null,
+      detailCalcul: c.sourceType === 'REGLE' ? c.details || null : null,
       cibles: cibles.get(sid(c._id)) || '',
       base: BASES[snap.base] || snap.base || '', calcul: CALCULS[snap.typeCalcul] || snap.typeCalcul || '',
-      valeur: snap.typeCalcul === 'pourcentage' ? `${snap.taux} %` : snap.montantFixe ? `${snap.montantFixe} DT` : '',
+      valeur: snap.typeCalcul === 'pourcentage' ? `${snap.taux} %${c.details?.baseTaxe && ['ca', 'ca_cloture'].includes(snap.base) ? ` ${c.details.baseTaxe}` : ''}` : snap.montantFixe ? `${snap.montantFixe} DT` : '',
       baseMontant: c.baseMontant, montant: c.montant,
       dateValidation: c.valideeLe || null, datePaiement: st === 'payee' ? paye : null, statut: st,
       motif: c.motif || c.corrige?.motif || '', corrige: c.corrige || null,
@@ -157,11 +168,12 @@ const historique = async ({ from, to, reparateur = null, statut = null }) => {
     const s = e.sourceBenefice;
     lignes.push({
       id: sid(e._id), nature: e.type, reparateur: sid(e.reparateur),
+      activites: e.activite ? [e.activite] : e.sourceBenefice?.cible === 'commerce' ? ['COMMERCE'] : ['ATELIER'],
       moisReference: e.periode || periodeKey(dateImputation(e)), dateReference: dateImputation(e), dateCalcul: e.createdAt || e.date,
       libelle: e.libelle,
       cibles: cibles.get(sid(e._id)) || '',
       base: s ? `${s.base === 'net' ? 'Bénéfice net' : 'Bénéfice net clôturé'} — ${s.nom || ''}` : '',
-      calcul: s ? MODES_PRIME[s.mode] || s.mode : e.type === 'prime' ? 'Prime' : 'Ajustement',
+      calcul: s ? MODES_PRIME[s.mode] || s.mode : e.type === 'prime' ? (TYPES_PRIME[e.typePrime] || 'Prime') : 'Ajustement',
       valeur: s ? (s.taux ? `${s.taux} %` : s.montantUnite ? `${s.montantUnite} DT × ${s.unites}` : '') : '',
       baseMontant: s?.benefice ?? null, montant: e.montant,
       dateValidation: e.statut === 'validee' ? (e.createdAt || e.date) : null, datePaiement: st === 'payee' ? paye : null, statut: st,
@@ -174,6 +186,8 @@ const historique = async ({ from, to, reparateur = null, statut = null }) => {
   const out = lignes
     .map((l) => ({ ...l, collaborateur: noms.get(l.reparateur) || '—' }))
     .filter((l) => !statut || l.statut === statut)
+    .filter((l) => !activite || (l.activites || []).includes(activite))
+    .map((l) => ({ ...l, activitesLibelle: (l.activites || []).map((a) => NOMS_ACTIVITES[a] || a).join(' + ') }))
     .sort((a, b) => b.moisReference.localeCompare(a.moisReference) || new Date(b.dateCalcul) - new Date(a.dateCalcul));
   const somme = (st) => out.filter((l) => l.statut === st).reduce((t, l) => t + toM(l.montant), 0) / 1000;
   return {

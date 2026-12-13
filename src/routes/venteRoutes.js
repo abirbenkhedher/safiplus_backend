@@ -39,6 +39,7 @@ ventes.get('/', read, c.list);
 ventes.get('/:id', read, c.getOne);
 ventes.post('/', write, c.create);
 ventes.put('/:id', write, c.update);
+ventes.put('/:id/commercial', write, c.changerCommercial);
 ventes.delete('/:id', write, c.remove);
 ventes.post('/:id/valider', write, idempotent, c.valider);
 ventes.post('/:id/statut', write, c.statutDevis);

@@ -51,7 +51,7 @@ const PAGES = [
   { path: '/ventes-occasion', nom: 'Vente occasion', module: 'atelier', perms: ['ventes_occasion', 'reparations'] },
   { path: '/pannes', nom: 'Pannes', module: 'atelier', perms: ['pannes', 'pannes:read'] },
   { path: '/statuses', nom: 'Statuts', module: 'atelier', perms: ['statuses'] },
-  { path: '/remuneration', nom: 'Rémunérations', module: 'atelier', perms: ['remuneration', 'remuneration_autrui', 'remuneration_regles', 'commissions_valider', 'paiements_reparateurs'] },
+  { path: '/remuneration', nom: 'Rémunérations', perms: ['remuneration', 'remuneration_autrui', 'remuneration_regles', 'commissions_valider', 'paiements_reparateurs'] },
   { path: '/ma-remuneration', nom: 'Ma rémunération', module: 'atelier' },
   { path: '/mon-tableau-de-bord', nom: 'Mon tableau de bord', module: 'atelier', perms: ['mon_dashboard'] },
   { path: '/statistiques?onglet=atelier', nom: 'Statistiques atelier', module: 'atelier', perms: ['statistiques', 'rapports'] },
@@ -330,7 +330,19 @@ Où : Rémunérations → onglet « Primes / ajustements » → bouton vert « P
 Exemple : bénéfice VENTE PC OCCASION 780 DT, 25 % pour chacun, Rayen et Atef → 195 DT chacun, total 390 DT, il reste 390 DT.
 Règles : bénéfice nul ou négatif → prime impossible (« Pas de bénéfice sur cette période : prime impossible »). Primes plus grandes que le bénéfice → avertissement, mais possible. Une ligne de prime par personne, saisie aujourd'hui, rattachée au mois de la date « Au » et validée tout de suite. Une erreur → bouton rouge « Contre-écriture » puis refaire la prime.
 Statistiques : les primes sont retirées du bénéfice de leur source (colonne « Primes et commissions » de Bénéfice détaillé ; prime sur le total ou prime ordinaire → ligne « Primes sur bénéfice total »). Les salaires ne sont pas retirés. Une prime annulée par contre-écriture n'est plus retirée.`, videos: ['primes-benefice-cloture'] },
-  { module: 'atelier', titre: 'Commissions et primes : mois, historique, corrections', texte: `
+  { titre: 'Commissions Commerce', texte: `
+Rémunérations → « Règles » → « Nouvelle règle » : un seul système pour l'Atelier et le Commerce.
+- « Activité » : Atelier uniquement, Commerce uniquement, ou Atelier et Commerce (les deux sont additionnés, la commission garde la part de chaque activité ; elle n'est comptée qu'une fois dans le résultat global).
+- Périmètre : familles / catégories / panne (Atelier) ; rayons, familles, catégories, sous-catégories d'articles et articles précis (Commerce ; vide = toutes les ventes).
+- « Qui touche ? » : chacun sur ses propres opérations (commercial = ses ventes, technicien = ses réparations), chaque caissier sur les ventes enregistrées à son nom, les personnes choisies (chacune sur tout le périmètre), ou une équipe (une commission partagée à parts égales ou en %, total 100 %).
+- Calcul : % du chiffre d'affaires réalisé ou clôturé (HT ou TTC), % de la marge brute (ou clôturée), % du bénéfice net (ou clôturé) avant commissions, montant fixe par article vendu, par vente ou par intervention (opérations réalisées ou intégralement réglées), prime fixe par mois.
+- Commerce, bénéfice net : « Charges du Commerce » = aucune répartition (base = marge après charges directes, pas un bénéfice complet), au prorata du CA ou de la marge.
+- « Cumulable » : la règle s'ajoute aux autres. Sinon, la plus précise s'applique ; une double commission non prévue est refusée (message avec les règles en conflit) ; le bandeau « Règles qui se chevauchent » les liste.
+Commercial ≠ caissier : chaque vente a un « Commercial » (par défaut celui qui saisit ; au comptoir « Commercial (vendeur) » ; modifiable sur la fiche, même validée).
+Calcul : « Commissions » → mois de référence → « Calculer » (une commission par règle et par personne et par mois). Clôturé = ventes entièrement réglées dans le mois. Un retour, un avoir ou un règlement annulé après validation donne une ligne « Régularisation » dans le même mois (jamais de double calcul).
+Exemples : 1 % des Téléphones sur 20 000 DT = 200 DT ; 5 % de 4 000 DT de marge = 200 DT ; 3 DT × 40 smartphones = 120 DT ; mixte 10 % de (2 000 Atelier + 1 500 Commerce) = 350 DT.
+Primes : « Prime / ajustement » → nature (exceptionnelle, rendement, mensuelle, objectif commercial, autre), motif, activité (Atelier ou Commerce), mois de référence. Statistiques → « Résultat » : primes et commissions à part des dépenses, bénéfice final = bénéfice net − primes et commissions, vues Atelier, Commerce et Global. Historique : filtre et colonne « Activité ».` },
+  { module: 'atelier', titre: 'Commissions : mois, historique, corrections', texte: `
 Mois de référence : une commission ou une prime appartient au mois qu'elle concerne, pas au jour du calcul.
 Exemple : le 5 décembre, on calcule les commissions de NOVEMBRE (Rémunérations → « Commissions » → Mois de référence = novembre 2026 → « Calculer novembre 2026 »). Bénéfice net clôturé de novembre 4 000 DT, commission 25 % = 1 000 DT. Dans les statistiques de NOVEMBRE : bénéfice net clôturé 4 000, primes et commissions 1 000, bénéfice final clôturé 3 000. Décembre ne change pas. Le paiement fait en décembre est seulement un mouvement d'argent (Avances & paiements).
 Une prime sur bénéfice compte dans le mois de sa date « Au » ; une prime manuelle dans son « Mois de référence ».

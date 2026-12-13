@@ -18,6 +18,7 @@ router.get('/reparateurs', read, c.listReparateurs);
 router.get('/summary', read, c.summary);
 
 router.get('/regles', read, c.listRegles);
+router.get('/regles/chevauchements', read, c.chevauchementsRegles);
 router.post('/regles', regles, c.createRegle);
 router.put('/regles/:id', regles, c.updateRegle);
 router.delete('/regles/:id', regles, c.deleteRegle);

@@ -1748,7 +1748,9 @@ exports.getBeneficeFamilles = async (from, to) => {
     charges_communes: rec.communes ? { total: rec.communes.total, atelier: rec.communes.atelier, commerce: rec.communes.commerce, non_reparti: rec.communes.non_reparti, mois: rec.communes.mois } : null,
     famille_occasion: familleOccasion,
     totaux_avec_occasion: totauxAvecOccasion,
-    primes: { familles: primesFamilles, occasion: familleOccasion?.primes || 0, total: primesTotal, nb: pr.nb },
+    primes: { familles: primesFamilles, occasion: familleOccasion?.primes || 0, total: primesTotal, nb: pr.nb,
+      // ✅ dont commissions des règles communes (part Atelier) ; part Commerce : onglet Résultat
+      commissions_regles: primesSvc.fromM(pr.reglesAtelierM || 0) },
     commissions_benefice: { total: r3(comBenTotalM / 1000), cloture: r3(comBenCloM / 1000), nb: comBen.length },
     // ✅ Indicateur indépendant (§1.6) : réparés non livrés, hors CA réalisé
     reparees_non_livrees: await reparesNonLivres(from, to),

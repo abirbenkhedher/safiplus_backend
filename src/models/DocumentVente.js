@@ -128,6 +128,13 @@ const documentVenteSchema = new mongoose.Schema({
   motifAnnulation: { type: String, trim: true, default: '' },
 
   modeStockApplique: { type: String, default: null },
+  // ✅ Commissions : COMMERCIAL qui a réalisé la vente (≠ caissier = createdBy, qui l'a enregistrée).
+  //    Par défaut le créateur ; repris du document d'origine (devis → BL → facture, facture → avoir).
+  commercial: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null, index: true },
+  // ✅ Facture / ticket : date à laquelle le document est devenu ENTIÈREMENT réglé (reste 0) ;
+  //    null = pas encore soldé. Avoir : date où il compte dans le « clôturé » (sa date, ou plus tard
+  //    le règlement complet de sa facture). Base des commissions « clôturées » du Commerce.
+  regleLe: { type: Date, default: null, index: true },
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   valideLe: { type: Date, default: null },
   validePar: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
@@ -211,6 +218,7 @@ documentVenteSchema.methods.calculer = function () {
 
 documentVenteSchema.pre('validate', function () {
   if (this.statut === 'brouillon') this.calculer();
+  if (!this.commercial && this.createdBy) this.commercial = this.createdBy; // défaut : le créateur
 });
 
 const DocumentVente = mongoose.model('DocumentVente', documentVenteSchema);

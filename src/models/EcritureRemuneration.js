@@ -16,7 +16,11 @@ const ecritureSchema = new mongoose.Schema({
   //    statistiques, même calculée plus tard. null (anciennes) : fin de période de la prime, sinon date.
   dateReference: { type: Date, default: null, index: true },
   montant: { type: Number, required: true },   // brut (signé)
-  libelle: { type: String, trim: true, default: '' },
+  libelle: { type: String, trim: true, default: '' }, // motif
+  // ✅ Prime indépendante des commissions : nature et activité concernée
+  //    activite : ATELIER (défaut, déduite du bénéfice de l'atelier) ou COMMERCE (résultat du Commerce)
+  typePrime: { type: String, enum: ['exceptionnelle', 'rendement', 'mensuelle', 'objectif', 'autre', null], default: null },
+  activite: { type: String, enum: ['ATELIER', 'COMMERCE', null], default: null },
   contrat: { type: mongoose.Schema.Types.ObjectId, ref: 'ContratReparateur', default: null },
   cle: { type: String, default: null },        // idempotence (ex: salaire:<user>:<periode>)
   statut: { type: String, enum: ['validee', 'annulee'], default: 'validee' },

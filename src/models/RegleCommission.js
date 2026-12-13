@@ -7,14 +7,27 @@ const tenantPlugin = require('./plugins/tenantPlugin');
 // d'article | panne/intervention] (tous null = règle générale).
 // Une règle déjà utilisée n'est jamais modifiée : nouvelle version.
 // ============================================================
-const CALC_TYPES = ['pourcentage', 'fixe_unite', 'forfait_intervention', 'palier'];
+// fixe_vente : montant fixe par vente (Commerce) ; prime_fixe : montant fixe par mois et par bénéficiaire
+const CALC_TYPES = ['pourcentage', 'fixe_unite', 'forfait_intervention', 'palier', 'fixe_vente', 'prime_fixe'];
 // benefice_net         : % du bénéfice net CLÔTURÉ du mois (TTC) = prix des dossiers clôturés
 //                        (réalisés, livrés, payés) − coût des pièces − part des dépenses
 //                        imputées à la famille (nom historique : les règles existantes gardent ce calcul)
 // benefice_net_periode : % du bénéfice net du mois (TTC) : mêmes calculs sur les réparations
 //                        RÉALISÉES dans le mois (« Sortie réparée », payées ou non ; date de livraison)
-const BASES = ['prix_vente', 'main_oeuvre', 'marge', 'cout_achat', 'benefice_net', 'benefice_net_periode'];
+// ✅ Bases communes Atelier + Commerce (calcul mensuel, voir commissionsReglesService) :
+//    ca / ca_cloture             : chiffre d'affaires réalisé / clôturé (HT ou TTC : baseTaxe)
+//    marge_brute / _cloture      : CA HT − coût des articles vendus / des pièces
+const BASES = ['prix_vente', 'main_oeuvre', 'marge', 'cout_achat', 'benefice_net', 'benefice_net_periode',
+  'ca', 'ca_cloture', 'marge_brute', 'marge_brute_cloture'];
 const BASES_BENEFICE = ['benefice_net', 'benefice_net_periode'];
+const BASES_GENERALES = ['ca', 'ca_cloture', 'marge_brute', 'marge_brute_cloture'];
+const ACTIVITES = ['ATELIER', 'COMMERCE'];
+// ✅ Qui touche la commission ?
+//   auteur   : chaque commercial sur SES ventes / chaque technicien sur SES interventions
+//   caissier : chaque caissier sur les ventes enregistrées à son nom (Commerce)
+//   designes : chaque bénéficiaire choisi touche la commission sur TOUT le périmètre
+//   equipe   : une seule commission sur tout le périmètre, partagée entre les bénéficiaires
+const ATTRIBUTIONS = ['auteur', 'caissier', 'designes', 'equipe'];
 
 const palierSchema = new mongoose.Schema({
   de: { type: Number, required: true, min: 0 },      // quantité / nb interventions (inclus)
@@ -52,6 +65,28 @@ const regleSchema = new mongoose.Schema({
   repartitionBenefice: { type: String, enum: ['propre', 'chacun', 'partage'], default: 'propre' },
   cleRepartition: { type: String, enum: ['egal', 'prorata_marge', 'prorata_nb'], default: 'prorata_marge' },
 
+  // ✅ Commun Atelier & Commerce (cahier « primes et commissions », 2026-12)
+  activites: { type: [{ type: String, enum: ACTIVITES }], default: ['ATELIER'] },
+  // Périmètre Commerce : rayons / familles / catégories / sous-catégories (descendants compris), articles
+  noeuds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'NoeudCatalogue' }],
+  articles: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Stock' }],
+  // CA : hors taxes ou TTC
+  baseTaxe: { type: String, enum: ['HT', 'TTC'], default: 'TTC' },
+  // Montants fixes (article, vente, intervention) : opérations réalisées ou intégralement réglées
+  operations: { type: String, enum: ['realisees', 'reglees'], default: 'reglees' },
+  attribution: { type: String, enum: ATTRIBUTIONS, default: 'auteur' },
+  // auteur / caissier : limite aux personnes choisies (vide = tous) ; designes / equipe : obligatoire
+  beneficiaires: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
+  // equipe : parts en % (vide = parts égales)
+  partsEquipe: { type: [new mongoose.Schema({ user: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }, pct: { type: Number, min: 0, max: 100 } }, { _id: false })], default: [] },
+  // Bénéfice net du Commerce (familles / rayons) : affectation des charges du Commerce
+  //   aucune : marge après charges directes (PAS un bénéfice net complet) ;
+  //   prorata_ca / prorata_marge : charges du Commerce de la boutique (dépenses « Commerce » + part des
+  //   charges communes) × CA (ou marge) du périmètre ÷ CA (ou marge) de tout le Commerce du mois
+  chargesCommerce: { type: String, enum: ['aucune', 'prorata_ca', 'prorata_marge'], default: 'aucune' },
+  // Cumul : s'ajoute aux autres règles au lieu d'être en concurrence avec elles
+  cumulable: { type: Boolean, default: false },
+
   validFrom: { type: Date, required: true },
   validTo: { type: Date, default: null },
   priorite: { type: Number, default: 0 },
@@ -67,7 +102,53 @@ regleSchema.plugin(tenantPlugin, { scope: 'organisation' });
 regleSchema.add({ boutiqueCible: { type: mongoose.Schema.Types.ObjectId, ref: 'Boutique', default: null } });
 regleSchema.index({ organisation: 1, actif: 1, validFrom: 1 });
 
+/** Règle traitée par le moteur historique de l'Atelier (par réparation / bénéfice mensuel). */
+const estClassique = (r) => {
+  const acts = r.activites && r.activites.length ? r.activites : ['ATELIER'];
+  return acts.length === 1 && acts[0] === 'ATELIER' && (r.attribution || 'auteur') === 'auteur'
+    && !['fixe_vente', 'prime_fixe'].includes(r.typeCalcul) && !BASES_GENERALES.includes(r.base)
+    && (r.operations || 'reglees') === 'reglees';
+};
+
 regleSchema.pre('validate', function () {
+  // ✅ Activités / bénéficiaires normalisés (ancien champ « reparateur » = un seul bénéficiaire)
+  const uniqIds = (a) => [...new Map((a || []).filter(Boolean).map((x) => [String(x._id || x), x])).values()];
+  this.activites = [...new Set((this.activites || []).filter(Boolean))];
+  if (!this.activites.length) this.activites = ['ATELIER'];
+  if (this.reparateur && !(this.beneficiaires || []).length) this.beneficiaires = [this.reparateur];
+  this.beneficiaires = uniqIds(this.beneficiaires);
+  this.reparateur = this.attribution === 'auteur' && this.beneficiaires.length === 1 ? this.beneficiaires[0] : null;
+  this.noeuds = uniqIds(this.noeuds);
+  this.articles = uniqIds(this.articles);
+  const commerce = this.activites.includes('COMMERCE');
+  const atelier = this.activites.includes('ATELIER');
+  if (!commerce && (this.noeuds.length || this.articles.length)) {
+    this.invalidate('noeuds', 'Rayons / articles vendus : cochez l\'activité Commerce');
+  }
+  if (['designes', 'equipe'].includes(this.attribution) && !this.beneficiaires.length) {
+    this.invalidate('beneficiaires', 'Choisissez au moins un bénéficiaire');
+  }
+  if (this.attribution === 'caissier' && !commerce) this.invalidate('attribution', 'Le caissier n\'existe que pour les ventes (Commerce)');
+  if (this.attribution === 'equipe' && (this.partsEquipe || []).length) {
+    const tot = this.partsEquipe.reduce((t, x) => t + (Number(x.pct) || 0), 0);
+    if (Math.abs(tot - 100) > 0.01) this.invalidate('partsEquipe', `Les parts de l'équipe doivent faire 100 % (actuellement ${Math.round(tot * 100) / 100} %)`);
+    const membres = new Set(this.beneficiaires.map(String));
+    if (this.partsEquipe.some((x) => !membres.has(String(x.user)))) this.invalidate('partsEquipe', 'Chaque part doit concerner un bénéficiaire de la règle');
+  } else if (this.attribution !== 'equipe') this.partsEquipe = [];
+  if (this.typeCalcul === 'prime_fixe' && !this.beneficiaires.length) this.invalidate('beneficiaires', 'Prime fixe : choisissez le ou les bénéficiaires');
+  if (this.typeCalcul === 'fixe_vente' && !commerce) this.invalidate('typeCalcul', 'Le montant par vente concerne le Commerce');
+  if (this.typeCalcul === 'forfait_intervention' && !atelier) this.invalidate('typeCalcul', 'Le montant par intervention concerne l\'Atelier');
+  if (BASES_GENERALES.includes(this.base) && this.typeCalcul !== 'pourcentage') {
+    this.invalidate('typeCalcul', 'Chiffre d\'affaires et marge brute se calculent en pourcentage');
+  }
+  if (commerce && ['prix_vente', 'main_oeuvre', 'marge', 'cout_achat'].includes(this.base) && this.typeCalcul === 'pourcentage') {
+    this.invalidate('base', 'Pour le Commerce, choisissez le chiffre d\'affaires, la marge brute ou le bénéfice net');
+  }
+  if (commerce && this.typeCalcul === 'palier') this.invalidate('typeCalcul', 'Le barème par paliers concerne l\'Atelier');
+  if (!estClassique(this) && (this.article || this.typeArticle)) {
+    this.invalidate('article', 'Article / type d\'article : règle Atelier « auteur » seulement ; pour le Commerce choisissez des articles vendus');
+  }
+
   // ✅ famille / categorie (une seule) rangées dans les listes : une seule façon de cibler
   const uniq = (a) => [...new Map(a.filter(Boolean).map((x) => [String(x), x])).values()];
   this.familles = uniq([...(this.familles || []), this.famille]);
@@ -106,4 +187,8 @@ const RegleCommission = mongoose.model('RegleCommission', regleSchema);
 RegleCommission.CALC_TYPES = CALC_TYPES;
 RegleCommission.BASES = BASES;
 RegleCommission.BASES_BENEFICE = BASES_BENEFICE;
+RegleCommission.BASES_GENERALES = BASES_GENERALES;
+RegleCommission.ACTIVITES = ACTIVITES;
+RegleCommission.ATTRIBUTIONS = ATTRIBUTIONS;
+RegleCommission.estClassique = estClassique;
 module.exports = RegleCommission;

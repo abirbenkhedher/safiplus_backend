@@ -96,16 +96,17 @@ const enregistrer = async (body = {}, userId = null) => {
 const MATCH_VALIDE = { isDeleted: false, statut: { $nin: ['annulee', 'brouillon'] } };
 
 /** Lignes { mois, jour, type, total, count } des dépenses d'une affectation (COMMERCE / COMMUNE). */
-const depensesAffectation = async (affectation, from, to) => {
+const depensesAffectation = async (affectation, from, to, boutique = null) => {
   const [d0, d1] = bornes(from, to);
+  const parBoutique = boutique ? { boutique: new mongoose.Types.ObjectId(String(boutique)) } : {}; // commissions : une boutique
   const jour = { $dateToString: { format: '%Y-%m-%d', date: '$dateDepense' } };
   const [simples, achats] = await Promise.all([
     Depense.aggregate([
-      { $match: { ...MATCH_VALIDE, affectation, type: { $in: ['DIVERSE', 'REPARATION'] }, dateDepense: { $gte: d0, $lte: d1 } } },
+      { $match: { ...MATCH_VALIDE, ...parBoutique, affectation, type: { $in: ['DIVERSE', 'REPARATION'] }, dateDepense: { $gte: d0, $lte: d1 } } },
       { $group: { _id: { jour }, total: { $sum: '$montant' }, count: { $sum: 1 } } },
     ]),
     Depense.aggregate([
-      { $match: { ...MATCH_VALIDE, affectation, type: 'ACHAT', statut: 'validee', dateDepense: { $gte: d0, $lte: d1 } } },
+      { $match: { ...MATCH_VALIDE, ...parBoutique, affectation, type: 'ACHAT', statut: 'validee', dateDepense: { $gte: d0, $lte: d1 } } },
       { $unwind: '$lignes' },
       { $match: { 'lignes.stock': null } },
       { $group: { _id: { jour, d: '$_id' }, total: { $sum: { $ifNull: ['$lignes.coutHT', { $ifNull: ['$lignes.montant', 0] }] } } } },
@@ -351,7 +352,10 @@ const detail = async (indicateur, from, to) => {
   const EcritureRemuneration = require('../models/EcritureRemuneration');
   const primesSvc = require('./primesBeneficeService');
   const [d0, d1] = primesSvc.bornes(from, to);
-  const primes = await EcritureRemuneration.find({ type: 'prime', statut: 'validee', annule: null, 'sourceBenefice.cible': 'commerce', ...primesSvc.filtreImputation(d0, d1) })
+  const primes = await EcritureRemuneration.find({
+    type: 'prime', statut: 'validee', annule: null, ...primesSvc.filtreImputation(d0, d1),
+    $or: [{ 'sourceBenefice.cible': 'commerce' }, { sourceBenefice: null, activite: 'COMMERCE' }],
+  })
     .select('montant libelle date dateReference reparateur').populate('reparateur', 'username firstName lastName').lean();
   const contre = await EcritureRemuneration.find({ annule: { $in: primes.map((p) => p._id) } }).select('annule').lean();
   const annulees = new Set(contre.map((x) => String(x.annule)));
@@ -360,6 +364,18 @@ const detail = async (indicateur, from, to) => {
     beneficiaire: p.reparateur ? `${p.reparateur.firstName || ''} ${p.reparateur.lastName || ''}`.trim() || p.reparateur.username : '',
     montant: p.montant,
   }));
+  // ✅ Commissions des règles communes : part Commerce
+  const coms = await require('../models/Commission').find({ sourceType: 'REGLE', statut: { $in: ['calculee', 'validee'] }, dateSource: { $gte: d0, $lte: d1 } })
+    .select('montant details dateSource statut reparateur').populate('reparateur', 'username firstName lastName').lean();
+  for (const c of coms) {
+    const part = c.details?.parActivite ? toM(c.details.parActivite.COMMERCE) : 0;
+    if (!part) continue;
+    l.push({
+      _id: c._id, date: c.dateSource, libelle: `Commission « ${c.details?.regle || 'règle'} »${c.statut === 'calculee' ? ' (calculée, non validée)' : ''}`,
+      beneficiaire: c.reparateur ? `${c.reparateur.firstName || ''} ${c.reparateur.lastName || ''}`.trim() || c.reparateur.username : '',
+      montant: fromM(part),
+    });
+  }
   return { indicateur, total: fromM(l.reduce((t, x) => t + toM(x.montant), 0)), lignes: l };
 };
 

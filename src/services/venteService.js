@@ -7,6 +7,7 @@ const Stock = require('../models/Stock');
 const Status = require('../models/Status');
 const Boutique = require('../models/Boutique');
 const Counter = require('../models/Counter');
+const User = require('../models/User');
 const valorisation = require('./valorisationService');
 const commissionService = require('./commissionService');
 const { getParametres, requireBoutiqueId } = require('./atelierService');
@@ -204,6 +205,60 @@ const infosPaiementMany = async (docs, session = null) => {
 
 const infosPaiement = async (doc, session = null) => (await infosPaiementMany([doc], session)).get(String(doc._id));
 
+/**
+ * ✅ Date de règlement complet (regleLe) des factures / tickets, et de leurs avoirs.
+ * Soldé (reste 0) → garde la date déjà connue, sinon maintenant ; plus soldé → null.
+ * Avoir : compte dans le « clôturé » quand sa facture est soldée, au plus tôt à sa propre date.
+ */
+const majRegleLe = async (ids, session = null) => {
+  const uniq = [...new Set((ids || []).filter(Boolean).map(String))];
+  if (!uniq.length) return;
+  const docs = await withSession(DocumentVente.find({ _id: { $in: uniq }, type: { $in: PAYABLES } })
+    .select('type statut netAPayer montantAvoirs montantRegleDirect reparations regleLe date').lean(), session);
+  const infos = await infosPaiementMany(docs, session);
+  const maintenant = new Date();
+  for (const d of docs) {
+    const i = infos.get(String(d._id));
+    const solde = d.statut === 'valide' && i && toM(i.reste) === 0;
+    const val = solde ? (d.regleLe || maintenant) : null;
+    if (String(val) !== String(d.regleLe || null)) {
+      await DocumentVente.updateOne({ _id: d._id }, { $set: { regleLe: val } }, so(session));
+    }
+    const avoirs = await withSession(DocumentVente.find({ factureOrigine: d._id, type: 'AVOIR', statut: 'valide' }).select('date regleLe').lean(), session);
+    for (const a of avoirs) {
+      const v = val ? (a.regleLe || new Date(Math.max(new Date(a.date).getTime(), new Date(val).getTime()))) : null;
+      if (String(v) !== String(a.regleLe || null)) await DocumentVente.updateOne({ _id: a._id }, { $set: { regleLe: v } }, so(session));
+    }
+  }
+};
+
+/** Commercial d'une vente : utilisateur de la société (vide → défaut). */
+const verifierCommercial = async (id, defaut = null) => {
+  if (!id) return defaut || null;
+  if (!mongoose.isValidObjectId(id)) throw new AppError('Commercial invalide');
+  const org = require('../config/tenantContext').getTenant()?.organisation;
+  const u = await User.findOne({ _id: id, ...(org ? { organisation: org } : {}) }).select('_id').lean();
+  if (!u) throw new AppError('Commercial introuvable');
+  return u._id;
+};
+
+/**
+ * ✅ Changer le commercial d'une vente (même validée) : les commissions suivent au prochain calcul.
+ * Les avoirs de la facture suivent le même commercial.
+ */
+const changerCommercial = async (id, commercialId) => {
+  const doc = await DocumentVente.findOne({ _id: id, isDeleted: false });
+  if (!doc) throw new AppError('Document introuvable', 404);
+  if (doc.type === 'AVOIR') throw new AppError("Le commercial d'un avoir est celui de sa facture");
+  const ancien = doc.commercial;
+  doc.commercial = await verifierCommercial(commercialId, doc.createdBy);
+  await DocumentVente.updateOne({ _id: doc._id }, { $set: { commercial: doc.commercial } });
+  if (PAYABLES.includes(doc.type)) {
+    await DocumentVente.updateMany({ factureOrigine: doc._id, type: 'AVOIR' }, { $set: { commercial: doc.commercial } });
+  }
+  return { doc, ancien };
+};
+
 // ------------------------------------------------------------
 // Réparations : report d'un montant sur l'acompte (+ clôture auto)
 // ------------------------------------------------------------
@@ -297,6 +352,7 @@ const appliquerChamps = async (doc, body, params, { creation }) => {
     doc.prixSaisis = baseCommerce(params);
   }
   if (body.date !== undefined) doc.date = body.date ? new Date(body.date) : new Date();
+  if (body.commercial !== undefined) doc.commercial = await verifierCommercial(body.commercial, doc.createdBy);
   if (body.dateEcheance !== undefined) doc.dateEcheance = body.dateEcheance ? new Date(body.dateEcheance) : null;
   if (body.dateValidite !== undefined) doc.dateValidite = body.dateValidite ? new Date(body.dateValidite) : null;
   if (body.appliquerTimbre !== undefined) doc.appliquerTimbre = !!body.appliquerTimbre;
@@ -533,6 +589,7 @@ const transformer = async (id, typeCible, userId) => {
   }
   const doc = new DocumentVente({
     type: typeCible, boutique: src.boutique, client: src.client, createdBy: userId, suiviLignes: true,
+    commercial: src.commercial || src.createdBy,
     prixSaisis: src.prixSaisis, origines: [src._id], conditionsPaiement: src.conditionsPaiement,
     modePaiement: src.modePaiement || null, dateEcheance: src.modePaiement === 'TRAITE' ? src.dateEcheance : null,
     observation: src.observation, appliquerTimbre: src.appliquerTimbre,
@@ -553,6 +610,7 @@ const depuis = async ({ type = 'FACTURE', client, reparations = [], bls = [] }, 
   const params = await getParametres(boutique);
   const lignes = [];
   const origines = [];
+  let commercialBl = null;
   let clientId = client || null;
   for (const id of bls) {
     const bl = await DocumentVente.findOne({ _id: id, type: 'BL', isDeleted: false });
@@ -561,6 +619,7 @@ const depuis = async ({ type = 'FACTURE', client, reparations = [], bls = [] }, 
     clientId = clientId || bl.client;
     if (!sameId(bl.client, clientId)) throw new AppError(`BL ${bl.numero} : autre client`);
     origines.push(bl._id);
+    commercialBl = commercialBl || bl.commercial || null;
     lignes.push(...copieLignes(bl, restes)); // seulement ce qui n'est pas encore facturé
   }
   for (const rid of reparations) {
@@ -575,7 +634,7 @@ const depuis = async ({ type = 'FACTURE', client, reparations = [], bls = [] }, 
     }
     lignes.push({ type: 'reparation', reparation: rid });
   }
-  const doc = new DocumentVente({ type, boutique, client: clientId, createdBy: userId, origines, suiviLignes: true });
+  const doc = new DocumentVente({ type, boutique, client: clientId, createdBy: userId, origines, suiviLignes: true, commercial: commercialBl });
   await appliquerChamps(doc, { lignes: [] }, params, { creation: true });
   // buildLignes : réparations normalisées, lignes de BL conservées (stock déjà sorti)
   doc.lignes = await buildLignes(lignes, { boutique, client: clientId, params, type, origines: await contexteOrigines(doc), prixSaisis: doc.prixSaisis });
@@ -599,6 +658,7 @@ const creerAvoir = async (factureId, userId, nature = 'avoir') => {
   if (!sources.length) throw new AppError('Aucun article sorti du stock sur cette facture : faites un avoir', 409);
   const doc = new DocumentVente({
     type: 'AVOIR', nature, boutique: f.boutique, client: f.client, createdBy: userId, prixSaisis: f.prixSaisis,
+    commercial: f.commercial || f.createdBy,
     factureOrigine: f._id, observation: `${retour ? 'Bon de retour' : 'Avoir'} sur ${f.numero}`,
   });
   doc.lignes = sources.map((l) => ligneAvoir(l, l.quantite, retour));
@@ -645,6 +705,7 @@ const construireAvoir = (f, sources, nature, userId) => {
   const retour = nature === 'retour';
   const doc = new DocumentVente({
     type: 'AVOIR', nature, boutique: f.boutique, client: f.client, createdBy: userId, prixSaisis: f.prixSaisis,
+    commercial: f.commercial || f.createdBy,
     factureOrigine: f._id, observation: `${retour ? 'Bon de retour' : 'Avoir'} sur ${f.numero}`,
   });
   doc.lignes = sources.map((s) => ligneAvoir(s.l, s.quantite, retour, s.prix, f.prixSaisis));
@@ -933,6 +994,8 @@ const validerSession = async (id, userId, session, opts = {}) => {
       }
     }
     if (doc.origines?.length) await majAvancement(doc.origines, session);
+    // ✅ Commissions « clôturées » : facture déjà soldée (acomptes) ? avoir sur facture soldée ?
+    if (['FACTURE', 'TICKET', 'AVOIR'].includes(doc.type)) await majRegleLe([facture?._id || doc._id], session);
     return doc;
   }
 };
@@ -1058,6 +1121,7 @@ const affecterFacture = async (factureId, montantM, { clientId, boutique, sessio
   if (resteM > 0) {
     await DocumentVente.updateOne({ _id: f._id }, { $inc: { montantRegleDirect: fromM(resteM) } }, so(session));
   }
+  await majRegleLe([f._id], session);
   return { document: f._id, montant: fromM(total), direct: fromM(Math.max(0, resteM)), reparations };
 };
 
@@ -1245,6 +1309,7 @@ const venteComptoir = async (body, userId) => {
   for (const p of paiements) if (!Reglement.MODES.includes(p.mode)) throw new AppError('Mode de paiement invalide');
 
   const doc = new DocumentVente({ type: 'TICKET', boutique, client: client._id, createdBy: userId });
+  if (body.commercial) doc.commercial = await verifierCommercial(body.commercial, userId);
   doc.prixSaisis = body.prixSaisis === 'HT' ? 'HT' : (body.prixSaisis === 'TTC' ? 'TTC' : baseCommerce(params));
   doc.observation = String(body.observation || '').trim();
   doc.lignes = await buildLignes(lignesBrutes, { boutique, client: client._id, params, type: 'TICKET', prixSaisis: doc.prixSaisis });
@@ -1365,17 +1430,20 @@ const annulerReglement = async (id, motif, userId) => {
       { $set: { statut: 'annule', motifAnnulation: motif, annuleLe: new Date(), annulePar: userId } },
       { new: true }
     ), session) : null;
+    const touches = new Set();
     for (const x of [r, lie].filter(Boolean)) {
       for (const a of x.affectations) {
         if (toM(a.direct) > 0) {
           await DocumentVente.updateOne({ _id: a.document }, { $inc: { montantRegleDirect: -a.direct } }, so(session));
         }
+        touches.add(String(a.document));
         for (const y of a.reparations || []) {
           const aj = await ajusterAcompte(y.reparation, -toM(y.montant), { session, userId });
           if (aj.cloturee) declotures.push(y.reparation);
         }
       }
     }
+    await majRegleLe([...touches], session);
     if (Reglement.MODES_ECHEANCE.includes(r.mode) && /impay/i.test(motif)) {
       r.etatCheque = 'impaye';
       await r.save(so(session));
@@ -1575,7 +1643,7 @@ module.exports = {
   creerBrouillon, modifierBrouillon, supprimerBrouillon, transformer, depuis, creerAvoir,
   valider, changerStatutDevis, annuler, solder, avancementDocument,
   avoirRapide, retourRapide, nombreBrouillons, creditDisponible,
-  creerReglement, affecterReste, annulerReglement, changerEtatCheque, facturesImpayees,
+  creerReglement, affecterReste, annulerReglement, majRegleLe, changerCommercial, verifierCommercial, changerEtatCheque, facturesImpayees,
   soldeClient, releve, creances, journal, synthese,
   venteComptoir, comptoirJour, clientComptoir, clientPassager,
   numeroDocument, snapshotClient, snapshotVendeur,

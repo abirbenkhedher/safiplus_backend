@@ -8,7 +8,7 @@ const userController = require('../controllers/userController');
 router.get('/meta/modules', requireAuth, userController.getAvailableModules);
 // ✅ Annuaire léger (nom, rôle) pour les écrans réparations / catégories / historique,
 //    sans la permission « Utilisateurs » (déclaré AVANT '/:id')
-router.get('/annuaire', requireAuth, requireAnyPermission(['users', 'reparations', 'categories', 'history']), userController.annuaire);
+router.get('/annuaire', requireAuth, requireAnyPermission(['users', 'reparations', 'categories', 'history', 'ventes', 'comptoir']), userController.annuaire);
 
 // ✅ Routes avec permission granulaire "users"
 router.get('/', requireAuth, requirePermission('users'), userController.getAll);

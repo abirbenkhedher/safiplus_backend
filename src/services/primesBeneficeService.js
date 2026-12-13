@@ -51,7 +51,7 @@ const primesActives = async (periode, filtre = {}, extra = {}) => {
     type: 'prime', statut: 'validee', annule: null,
     ...filtreImputation(periode[0], periode[1]),
     ...filtreBoutique(filtre), ...extra,
-  }).select('montant sourceBenefice date dateReference reparateur libelle').lean();
+  }).select('montant sourceBenefice date dateReference reparateur libelle activite typePrime').lean();
   if (!primes.length) return [];
   const contre = await EcritureRemuneration.find({ annule: { $in: primes.map((p) => p._id) } }).select('annule').lean();
   const annulees = new Set(contre.map((x) => String(x.annule)));
@@ -64,6 +64,23 @@ const primesActives = async (periode, filtre = {}, extra = {}) => {
  *   occasionM (toute l'occasion), occasionCats: Map(idCatégorie → M), totalM, nb }
  * Une prime « sélection » (plusieurs familles / catégories) est répartie selon sa repartition.
  */
+/** Commissions « règles communes » de la période, part Atelier / Commerce (millimes). */
+const commissionsReglesParActivite = async (from, to, filtre = {}) => {
+  const [d0, d1] = bornes(from, to);
+  const coms = await require('../models/Commission').find({
+    sourceType: 'REGLE', statut: { $in: ['calculee', 'validee'] }, dateSource: { $gte: d0, $lte: d1 },
+    ...(filtre.boutique ? { boutique: filtre.boutique } : {}),
+  }).select('montant details').lean();
+  let atelierM = 0; let commerceM = 0;
+  for (const c of coms) {
+    const m = toM(c.montant);
+    const a = c.details?.parActivite;
+    const aM = a ? toM(a.ATELIER) : ((c.details?.activites || ['ATELIER']).includes('COMMERCE') ? 0 : m);
+    atelierM += aM; commerceM += m - aM;
+  }
+  return { atelierM, commerceM, nb: coms.length };
+};
+
 const primesParSource = async (from, to, filtre = {}) => {
   const primes = await primesActives(bornes(from, to), filtre);
   const familles = new Map();
@@ -96,9 +113,15 @@ const primesParSource = async (from, to, filtre = {}) => {
       ajouter(occasionCats, String(s.categorie), m);
     } else if (s?.cible === 'occasion') occasionM += m;
     else if (s?.cible === 'commerce') commerceM += m;
+    else if (!s && p.activite === 'COMMERCE') commerceM += m; // ✅ prime saisie pour le Commerce
     else totalM += m;
   }
-  return { familles, categoriesRep, occasionM, occasionCats, totalM, commerceM, nb: primes.length };
+  // ✅ Commissions des règles communes Atelier & Commerce (calculées / validées, mois de référence) :
+  //    comptées UNE fois, chaque activité porte sa part (details.parActivite)
+  const reg = await commissionsReglesParActivite(from, to, filtre);
+  totalM += reg.atelierM;
+  commerceM += reg.commerceM;
+  return { familles, categoriesRep, occasionM, occasionCats, totalM, commerceM, nb: primes.length, reglesAtelierM: reg.atelierM, reglesCommerceM: reg.commerceM };
 };
 
 /** Primes des familles de réparation (familles + catégories). */

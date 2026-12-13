@@ -344,6 +344,8 @@ async function main() {
     check('Part directe sur la facture = 1 (timbre)', reg1.affectations[0].direct === 1, reg1.affectations);
     r = await api('GET', `/ventes/${fa3._id}`, o());
     check('Facture réparation payée', r.body.data.paiement?.etat === 'paye', r.body.data.paiement);
+    check('Commissions lot 1 : facture soldée → date de règlement complet (regleLe)', !!r.body.data.regleLe, r.body.data.regleLe);
+    check('Commissions lot 1 : commercial par défaut = créateur de la facture', String(r.body.data.commercial?._id) === String(r.body.data.createdBy?._id), { c: r.body.data.commercial, by: r.body.data.createdBy });
     r = await api('POST', '/reglements', o({ body: { client: S.cli._id, mode: 'ESPECES', montant: 10, affectations: [{ document: fa3._id, montant: 10 }] } }));
     check('Surpaiement d\'une facture refusé', r.status === 400, r.body);
 
@@ -361,6 +363,12 @@ async function main() {
     check('Avoir : coût forgé ignoré (coût de la facture)', r.body.data?.lignes?.[0]?.coutUnitaire === null || r.body.data?.lignes?.[0]?.coutUnitaire !== 999, r.body);
     r = await api('POST', `/ventes/${av._id}/valider`, o());
     check(`Bon de retour BR-${year}-0001 (100) : stock 7 → 8`, r.body.data?.numero === `BR-${year}-0001` && (await qte()).quantite === 8, r.body);
+    {
+      const f1 = (await api('GET', `/ventes/${fa1._id}`, o())).body.data;
+      const b1 = (await api('GET', `/ventes/${av._id}`, o())).body.data;
+      check('Commissions lot 1 : bon de retour = commercial de sa facture, clôturé avec elle (facture soldée)',
+        String(b1.commercial?._id) === String(f1.commercial?._id) && !!f1.regleLe && !!b1.regleLe && new Date(b1.regleLe) >= new Date(f1.regleLe), { f: [f1.commercial, f1.regleLe], b: [b1.commercial, b1.regleLe] });
+    }
     r = await api('GET', `/reglements/solde/${S.cli._id}`, o());
     check('Solde client = −149 après avoir', r.body.data.solde === -149, r.body.data);
     r = await api('POST', `/ventes/${fa1._id}/avoir`, o());
@@ -387,6 +395,7 @@ async function main() {
     check('Annulation règlement : acompte réparation revient à 100', r.status === 200 && rp.acompte === 100, { s: r.status, acompte: rp.acompte });
     r = await api('GET', `/ventes/${fa3._id}`, o());
     check('Facture réparation : reste 201 à nouveau', r.body.data.paiement?.reste === 201, r.body.data.paiement);
+    check('Commissions lot 1 : règlement annulé → facture plus soldée (regleLe vide)', r.body.data.regleLe === null, r.body.data.regleLe);
     r = await api('POST', '/reglements', o({ body: { client: S.cli._id, mode: 'CHEQUE', montant: 201, reference: 'CHQ1', affectations: [{ document: fa3._id, montant: 201 }] } }));
     const chq = r.body.data;
     check('Chèque en portefeuille', chq?.etatCheque === 'en_portefeuille', r.body);
@@ -1666,6 +1675,255 @@ async function main() {
         r.status === 200 && r2.status === 400 && /archivé/.test(r2.body.message || '') && pGl.lignes[0]?.qte === 4 && pGl.lignes[0]?.archive === true, { r2: r2.body, l: pGl.lignes[0] });
       r = await api('POST', '/catalogue/rattacher', o({ body: { ids: [famI._id], parent: null } }));
       check('Retirer une famille de son rayon (retour au premier niveau)', r.status === 200 && r.body.data.deplaces === 1, r.body);
+    }
+    // ---------- Commissions lot 1 : commercial ≠ caissier (en fin de suite : ne décale pas les numéros) ----------
+    {
+      const User = req('src/models/User');
+      const uv = await runAsSystem(async () => User.findOne({ username: 'vend_v' }).select('_id').lean().exec());
+      const uc = await runAsSystem(async () => User.findOne({ username: 'caisse_v' }).select('_id').lean().exec());
+      const t1 = (await api('GET', `/ventes/${tk1.ticket._id}`, o())).body.data;
+      check('Commissions lot 1 : ticket payé → commercial = caissier par défaut, réglé le jour même',
+        String(t1.commercial?._id) === String(uc._id) && String(t1.createdBy?._id) === String(uc._id) && !!t1.regleLe, { c: t1.commercial, r: t1.regleLe });
+      let x = await api('POST', '/ventes/comptoir', c({ body: { commercial: uv._id, lignes: [{ designation: 'Conseil', quantite: 1, prixUnitaire: 5 }], paiements: [{ mode: 'ESPECES', montant: 10 }] } }));
+      const tkV = x.body.data?.ticket;
+      check('Commissions lot 1 : ticket enregistré par le caissier pour un autre commercial',
+        x.status === 201 && String(tkV.commercial?._id) === String(uv._id) && String(tkV.createdBy?._id) === String(uc._id), x.body);
+      x = await api('POST', '/ventes/comptoir', c({ body: { commercial: new mongoose.Types.ObjectId(), lignes: [{ designation: 'Conseil', quantite: 1, prixUnitaire: 5 }], paiements: [{ mode: 'ESPECES', montant: 5 }] } }));
+      check('Commissions lot 1 : commercial inconnu refusé', x.status === 400, x.body);
+      x = await api('PUT', `/ventes/${tk1.ticket._id}/commercial`, c({ body: { commercial: uv._id } }));
+      check('Commissions lot 1 : caissier (comptoir seul) ne change pas le commercial', x.status === 403, x.status);
+      x = await api('PUT', `/ventes/${tk1.ticket._id}/commercial`, o({ body: { commercial: uv._id } }));
+      check('Commissions lot 1 : commercial modifiable après validation (responsable)', x.status === 200 && String(x.body.data.commercial?._id) === String(uv._id) && String(x.body.data.createdBy?._id) === String(uc._id), x.body);
+      x = await api('GET', `/ventes?type=TICKET&commercial=${uv._id}`, o());
+      check('Commissions lot 1 : liste filtrée par commercial', x.status === 200 && x.body.data.length >= 2 && x.body.data.some((d) => d._id === tkV._id) && x.body.data.every((d) => String(d.commercial?._id) === String(uv._id)), x.body.data?.map((d) => d.numero));
+      await api('PUT', `/ventes/${tk1.ticket._id}/commercial`, o({ body: { commercial: uc._id } }));
+    }
+    // ---------- Commissions lot 2 : règles communes Atelier & Commerce ----------
+    {
+      const User = req('src/models/User');
+      const uv = await runAsSystem(async () => User.findOne({ username: 'vend_v' }).select('_id').lean().exec());
+      const uc = await runAsSystem(async () => User.findOne({ username: 'caisse_v' }).select('_id').lean().exec());
+      const uo = await runAsSystem(async () => User.findOne({ username: 'other_v' }).select('_id').lean().exec());
+      const tel = (await api('POST', '/catalogue', o({ body: { nom: 'Téléphones L2' } }))).body.data;
+      const acc = (await api('POST', '/catalogue', o({ body: { nom: 'Accessoires GSM L2' } }))).body.data;
+      const coques = (await api('POST', '/catalogue', o({ body: { nom: 'Coques L2', parent: acc._id } }))).body.data;
+      const regle = (body) => api('POST', '/remuneration/regles', o({ body: { validFrom: '2026-01-01', ...body } }));
+      let x = await regle({ nom: 'C1 Téléphones 1 %', activites: ['COMMERCE'], noeuds: [tel._id], typeCalcul: 'pourcentage', base: 'ca', baseTaxe: 'HT', taux: 1 });
+      check('Commissions lot 2 : règle Commerce (1 % du CA HT des Téléphones, chaque commercial)', x.status === 201 && x.body.data.activites.join() === 'COMMERCE' && x.body.data.attribution === 'auteur' && x.body.data.baseTaxe === 'HT', x.body);
+      const c1 = x.body.data;
+      x = await regle({ nom: 'mauvaise base', activites: ['COMMERCE'], typeCalcul: 'pourcentage', base: 'prix_vente', taux: 1 });
+      check('Commissions lot 2 : base « prix du dossier » refusée pour le Commerce', x.status === 400, x.body);
+      x = await regle({ nom: 'équipe vide', activites: ['COMMERCE'], typeCalcul: 'pourcentage', base: 'marge_brute', taux: 5, attribution: 'equipe' });
+      check('Commissions lot 2 : équipe sans bénéficiaire refusée', x.status === 400, x.body);
+      x = await regle({ nom: 'équipe 90', activites: ['COMMERCE'], noeuds: [acc._id], typeCalcul: 'pourcentage', base: 'marge_brute', taux: 5, attribution: 'equipe', beneficiaires: [uv._id, uc._id], partsEquipe: [{ user: uv._id, pct: 60 }, { user: uc._id, pct: 30 }] });
+      check('Commissions lot 2 : parts d\'équipe ≠ 100 % refusées', x.status === 400 && /100 %/.test(x.body.message), x.body);
+      x = await regle({ nom: 'caissier atelier', activites: ['ATELIER'], typeCalcul: 'pourcentage', base: 'ca', taux: 1, attribution: 'caissier' });
+      check('Commissions lot 2 : « caissier » refusé sans Commerce', x.status === 400, x.body);
+      x = await regle({ nom: 'étranger', activites: ['COMMERCE'], typeCalcul: 'fixe_vente', montantFixe: 1, attribution: 'designes', beneficiaires: [uo._id] });
+      check('Commissions lot 2 : bénéficiaire d\'une autre société refusé', x.status === 404, x.body);
+      x = await regle({ nom: 'C2 coques 3 DT', activites: ['COMMERCE'], noeuds: [coques._id], typeCalcul: 'fixe_unite', montantFixe: 3, operations: 'realisees', beneficiaires: [uv._id] });
+      check('Commissions lot 2 : 3 DT par coque vendue (réalisées) pour un commercial', x.status === 201 && x.body.data.operations === 'realisees' && String(x.body.data.reparateur) === String(uv._id), x.body);
+      x = await regle({ nom: 'C3 accessoires 5 % marge', activites: ['COMMERCE'], noeuds: [acc._id], typeCalcul: 'pourcentage', base: 'marge_brute', taux: 5 });
+      check('Commissions lot 2 : rayon parent d\'une règle existante → avertissement de concurrence (pas de refus)',
+        x.status === 201 && x.body.avertissements?.some((a) => a.niveau === 'concurrence' && a.nom === 'C2 coques 3 DT'), x.body);
+      // Atelier : règle classique générale + règle « % du CA » de l'atelier pour tous → double commission
+      x = await regle({ nom: 'A1 pièces 10 %', typeCalcul: 'pourcentage', base: 'prix_vente', taux: 10 });
+      check('Commissions lot 2 : règle Atelier classique (sans activité = Atelier)', x.status === 201 && x.body.data.activites.join() === 'ATELIER', x.body);
+      x = await regle({ nom: 'A2 CA atelier 2 %', activites: ['ATELIER'], typeCalcul: 'pourcentage', base: 'ca_cloture', taux: 2 });
+      check('Commissions lot 2 : double commission non prévue refusée (409, règle en conflit nommée)',
+        x.status === 409 && x.body.code === 'REGLES_CHEVAUCHEMENT' && x.body.details?.some((d) => d.nom === 'A1 pièces 10 %'), x.body);
+      x = await regle({ nom: 'A2 CA atelier 2 %', activites: ['ATELIER'], typeCalcul: 'pourcentage', base: 'ca_cloture', taux: 2, cumulable: true });
+      check('Commissions lot 2 : même règle « cumulable » acceptée (cumul prévu signalé)', x.status === 201 && x.body.avertissements?.some((a) => a.niveau === 'cumul'), x.body);
+      // Mixte : bénéfice net clôturé Atelier + Commerce pour un collaborateur désigné
+      x = await regle({ nom: 'M1 mixte 10 %', activites: ['ATELIER', 'COMMERCE'], familles: [S.cat.famille], noeuds: [acc._id], typeCalcul: 'pourcentage', base: 'benefice_net', taux: 10, attribution: 'designes', beneficiaires: [uv._id], cumulable: true });
+      check('Commissions lot 2 : règle mixte Atelier + Commerce (familles + rayons, un collaborateur)', x.status === 201 && x.body.data.activites.length === 2 && x.body.data.noeuds.length === 1, x.body);
+      x = await api('GET', '/remuneration/regles?activite=COMMERCE', o());
+      check('Commissions lot 2 : liste filtrée par activité, rayons et bénéficiaires lisibles',
+        x.status === 200 && x.body.data.length === 4 && x.body.data.every((r) => r.activites.includes('COMMERCE')) && x.body.data.find((r) => r.nom === 'C1 Téléphones 1 %')?.noeuds[0]?.nom === 'Téléphones L2'
+        && x.body.data.find((r) => r.nom === 'M1 mixte 10 %')?.portee === 'mensuelle', x.body.data?.map((r) => [r.nom, r.portee]));
+      x = await api('GET', '/remuneration/regles/chevauchements', o());
+      check('Commissions lot 2 : tableau des chevauchements', x.status === 200 && x.body.data.some((c) => [c.nomA, c.nomB].includes('C3 accessoires 5 % marge') && [c.nomA, c.nomB].includes('C2 coques 3 DT')), x.body.data);
+      x = await api('PUT', `/remuneration/regles/${c1._id}`, o({ body: { taux: 1.5 } }));
+      check('Commissions lot 2 : modification d\'une règle Commerce (non utilisée)', x.status === 200 && x.body.data.taux === 1.5, x.body);
+      for (const r of (await api('GET', '/remuneration/regles', o())).body.data) await api('DELETE', `/remuneration/regles/${r._id}`, o());
+    }
+    // ---------- Commissions lot 3 : calcul mensuel des règles communes (exemples du cahier) ----------
+    {
+      const near = (a, b, tol = 0.002) => Math.abs((Number(a) || 0) - (Number(b) || 0)) <= tol;
+      const User = req('src/models/User');
+      const id = async (u) => String((await runAsSystem(async () => User.findOne({ username: u }).select('_id').lean().exec()))._id);
+      const uv = await id('vend_v'); const uc = await id('caisse_v'); const uo = await id('owner_v');
+      const mois = new Date().toISOString().slice(0, 7);
+      const tel = (await api('POST', '/catalogue', o({ body: { nom: 'Téléphones L3' } }))).body.data;
+      const acc = (await api('POST', '/catalogue', o({ body: { nom: 'Accessoires L3' } }))).body.data;
+      const coq = (await api('POST', '/catalogue', o({ body: { nom: 'Coques L3', parent: acc._id } }))).body.data;
+      const art = async (designation, quantite, coutUnitaire, prixVente) => (await api('POST', '/stock', o({ body: { designation, typeArticle: S.ta2._id, usage: 'vente', prixVente, quantite, coutUnitaire } }))).body.data;
+      const phone = await art('Smartphone L3', 10, 500, 1190);
+      const coque = await art('Coque L3', 20, 4, 11.9);
+      await api('POST', '/catalogue/classer', o({ body: { ids: [phone._id], noeud: tel._id } }));
+      await api('POST', '/catalogue/classer', o({ body: { ids: [coque._id], noeud: coq._id } }));
+      const regle = async (body) => {
+        const x = await api('POST', '/remuneration/regles', o({ body: { validFrom: '2026-01-01', activites: ['COMMERCE'], ...body } }));
+        if (x.status !== 201) console.log('règle refusée', body.nom, x.body);
+        return x.body.data;
+      };
+      const R1 = await regle({ nom: 'L3 1 % Téléphones', noeuds: [tel._id], typeCalcul: 'pourcentage', base: 'ca', baseTaxe: 'HT', taux: 1, beneficiaires: [uv] });
+      const R2 = await regle({ nom: 'L3 3 DT coque', noeuds: [coq._id], typeCalcul: 'fixe_unite', montantFixe: 3, operations: 'realisees' });
+      const R3 = await regle({ nom: 'L3 5 % marge accessoires', noeuds: [acc._id], typeCalcul: 'pourcentage', base: 'marge_brute', taux: 5 });
+      const R4 = await regle({ nom: 'L3 2 DT par vente caissier', noeuds: [tel._id, acc._id], typeCalcul: 'fixe_vente', montantFixe: 2, operations: 'realisees', attribution: 'caissier', cumulable: true });
+      const R5 = await regle({ nom: 'L3 équipe 1 % CA clôturé', noeuds: [tel._id, acc._id], typeCalcul: 'pourcentage', base: 'ca_cloture', baseTaxe: 'TTC', taux: 1, attribution: 'equipe', beneficiaires: [uv, uc], partsEquipe: [{ user: uv, pct: 60 }, { user: uc, pct: 40 }], cumulable: true });
+      const R6 = await regle({ nom: 'L3 prime 100', typeCalcul: 'prime_fixe', montantFixe: 100, attribution: 'designes', beneficiaires: [uv], boutiqueCible: A, cumulable: true });
+      check('Commissions lot 3 : 6 règles Commerce créées', [R1, R2, R3, R4, R5, R6].every(Boolean));
+
+      const cc = (extra = {}) => ({ token: tCaisse, boutique: A, ...extra });
+      let x = await api('POST', '/ventes/comptoir', cc({ body: { commercial: uv, prixSaisis: 'TTC', lignes: [{ stock: phone._id, quantite: 1, prixUnitaire: 1190 }, { stock: coque._id, quantite: 4, prixUnitaire: 11.9 }], paiements: [{ mode: 'CARTE', montant: 1237.6 }] } }));
+      const T1 = x.body.data?.ticket;
+      x = await api('POST', '/ventes/comptoir', cc({ body: { prixSaisis: 'TTC', lignes: [{ stock: coque._id, quantite: 2, prixUnitaire: 11.9 }], paiements: [{ mode: 'CARTE', montant: 23.8 }] } }));
+      const T2 = x.body.data?.ticket;
+      x = await api('POST', '/ventes', o({ body: { type: 'FACTURE', client: S.cli._id, prixSaisis: 'TTC', commercial: uv, lignes: [{ type: 'article', stock: phone._id, quantite: 1, prixUnitaire: 1190 }] } }));
+      const F1 = (await api('POST', `/ventes/${x.body.data._id}/valider`, o())).body.data;
+      check('Commissions lot 3 : ventes du test (2 tickets payés, 1 facture non payée)', T1 && T2 && F1?.numero && !F1.regleLe, { T1: !!T1, T2: !!T2, F1 });
+      const htPhone = T1.lignes[0].montantHT;
+
+      const calc = async () => (await api('POST', '/remuneration/commissions/calculate', o({ body: { mois } }))).body;
+      const coms = async () => (await api('GET', `/remuneration/commissions?mois=${mois}`, o())).body.data.filter((c) => c.sourceType === 'REGLE');
+      const de = (liste, R, u) => liste.filter((c) => String(c.regle) === String(R._id) && String(c.reparateur?._id || c.reparateur) === u && c.statut !== 'annulee');
+      const somme = (l) => Math.round(l.reduce((t, c) => t + c.montant, 0) * 1000) / 1000;
+      x = await calc();
+      let L = await coms();
+      check('Exemple 1 : 1 % du CA HT des Téléphones (ticket + facture réalisés) pour le commercial choisi', near(somme(de(L, R1, uv)), (2 * htPhone) / 100) && de(L, R1, uc).length === 0, { attendu: (2 * htPhone) / 100, l: de(L, R1, uv).map((c) => c.montant), msg: x.message });
+      check('Exemple 3 : 3 DT par coque — 4 coques = 12 DT (commercial), 2 coques = 6 DT (caissier vendeur)', near(somme(de(L, R2, uv)), 12) && near(somme(de(L, R2, uc)), 6), L.filter((c) => String(c.regle) === String(R2._id)).map((c) => [c.reparateur?.username, c.montant]));
+      check('Concurrence : les coques vont à la règle la plus précise (3 DT), pas à « 5 % marge accessoires »', de(L, R3, uv).length === 0 && de(L, R3, uc).length === 0, L.filter((c) => String(c.regle) === String(R3._id)).map((c) => c.montant));
+      check('Caissier : 2 DT par vente enregistrée à son nom (cumulable)', near(somme(de(L, R4, uc)), 4) && near(somme(de(L, R4, uo)), 2), L.filter((c) => String(c.regle) === String(R4._id)).map((c) => [c.reparateur?.username, c.montant]));
+      check('Équipe 60/40 sur le CA clôturé TTC : facture non payée exclue, partage au millime', near(somme(de(L, R5, uv)), 7.568) && near(somme(de(L, R5, uc)), 5.046), L.filter((c) => String(c.regle) === String(R5._id)).map((c) => [c.reparateur?.username, c.montant, c.details?.equipe]));
+      check('Prime fixe mensuelle 100 DT', near(somme(de(L, R6, uv)), 100), de(L, R6, uv));
+      check('Détail : base, activité et opérations conservés', de(L, R1, uv)[0]?.details?.parActivite?.COMMERCE > 0 && de(L, R1, uv)[0].details.nbOperations === 2 && de(L, R1, uv)[0].details.activites.join() === 'COMMERCE', de(L, R1, uv)[0]?.details);
+      x = await calc();
+      L = await coms();
+      check('Recalcul sans changement : aucune commission en double', de(L, R2, uv).length === 1 && de(L, R5, uv).length === 1, x.message);
+
+      // Validation puis retour d'une coque : régularisation dans le même mois de référence
+      x = await api('POST', '/remuneration/commissions/valider', o({ body: { ids: L.map((c) => c._id) } }));
+      check('Validation des commissions du mois', x.status === 200 && x.body.data.validees === L.length, x.body);
+      x = await api('POST', `/ventes/${T1._id}/avoir-rapide`, o({ body: { nature: 'retour', lignes: [{ index: 1, quantite: 1 }], remboursement: { mode: 'CARTE' } } }));
+      check('Retour d\'une coque du ticket', x.status === 200 || x.status === 201, x.body);
+      x = await calc();
+      L = await coms();
+      const r2uv = de(L, R2, uv);
+      check('Retour après validation : régularisation −3 DT « calculée » (la validée reste 12)',
+        r2uv.length === 2 && r2uv.some((c) => c.statut === 'validee' && near(c.montant, 12)) && r2uv.some((c) => c.statut === 'calculee' && near(c.montant, -3) && /Régularisation/.test(c.motif)), r2uv.map((c) => [c.statut, c.montant, c.motif]));
+      // Paiement de la facture : elle entre dans le CA clôturé (régularisation positive)
+      x = await api('POST', '/reglements', o({ body: { client: S.cli._id, mode: 'ESPECES', montant: F1.netAPayer, affectations: [{ document: F1._id, montant: F1.netAPayer }] } }));
+      check('Facture payée → réglée entièrement', x.status === 201, x.body);
+      x = await calc();
+      L = await coms();
+      const pot = Math.round(((1237.6 - 11.9 + 23.8 + 1190) * 1) * 10) / 1000; // 1 % du CA clôturé TTC
+      check('Facture réglée : l\'équipe touche le complément (validé + régularisation = 1 % du nouveau CA clôturé)',
+        near(somme(de(L, R5, uv)) + somme(de(L, R5, uc)), pot, 0.003), { pot, uv: de(L, R5, uv).map((c) => [c.statut, c.montant]), uc: de(L, R5, uc).map((c) => [c.statut, c.montant]) });
+      x = await api('GET', `/remuneration/historique?mois=${mois}&activite=COMMERCE`, o());
+      check('Historique filtré Commerce : lignes « Règle … », activité, régularisation',
+        x.status === 200 && x.body.data.some((l) => /Régularisation — Règle « L3 3 DT coque »/.test(l.libelle)) && x.body.data.every((l) => l.activites.includes('COMMERCE')), x.body.data?.slice(0, 3));
+      for (const r of (await api('GET', '/remuneration/regles', o())).body.data) await api('DELETE', `/remuneration/regles/${r._id}`, o());
+    }
+    // ---------- Commissions lot 4 : bénéfice net (Commerce, mixte Atelier + Commerce) ----------
+    {
+      const near = (a, b, tol = 0.003) => Math.abs((Number(a) || 0) - (Number(b) || 0)) <= tol;
+      const User = req('src/models/User');
+      const uv = String((await runAsSystem(async () => User.findOne({ username: 'vend_v' }).select('_id').lean().exec()))._id);
+      const mois = new Date().toISOString().slice(0, 7);
+      const cc = (extra = {}) => ({ token: tCaisse, boutique: A, ...extra });
+      const art = async (designation, quantite, coutUnitaire, prixVente) => (await api('POST', '/stock', o({ body: { designation, typeArticle: S.ta2._id, usage: 'vente', prixVente, quantite, coutUnitaire } }))).body.data;
+      // Atelier : famille « Informatique L4 », une réparation sortie réparée de 2 000 DT (sans pièce)
+      const Famille = req('src/models/Famille'); const Categorie = req('src/models/Categorie');
+      const famI = await runAsSystem(async () => Famille.create({ organisation: S.org._id, nom: 'Informatique L4' }));
+      const catI = await runAsSystem(async () => Categorie.create({ organisation: S.org._id, nom: 'PC L4', famille: famI._id }));
+      await runAsSystem(async () => Reparation.create({
+        organisation: S.org._id, boutique: S.A._id, client: S.cli._id, categorie: catI._id, objet: S.r1.objet, marque: S.mar._id,
+        panneType: ['Carte mère'], status: S.r1.status, createdBy: S.r1.createdBy, prix: 2000, acompte: 2000, paymentType: 'paid',
+        dateCloture: new Date(), dateLivraison: new Date(),
+      }));
+      // Commerce : rayon « PC occasion L4 », 2 PC vendus 1 190 TTC (coût 600) par le commercial
+      const pcN = (await api('POST', '/catalogue', o({ body: { nom: 'PC occasion L4' } }))).body.data;
+      const pc = await art('PC portable L4', 10, 600, 1190);
+      await api('POST', '/catalogue/classer', o({ body: { ids: [pc._id], noeud: pcN._id } }));
+      let x = await api('POST', '/ventes/comptoir', cc({ body: { commercial: uv, prixSaisis: 'TTC', lignes: [{ stock: pc._id, quantite: 2, prixUnitaire: 1190 }], paiements: [{ mode: 'CARTE', montant: 2380 }] } }));
+      const tk = x.body.data?.ticket;
+      const margePc = Math.round((tk.lignes[0].montantHT - 1200) * 1000) / 1000;
+      x = await api('POST', '/remuneration/regles', o({ body: {
+        nom: 'L4 mixte 10 %', validFrom: '2026-01-01', activites: ['ATELIER', 'COMMERCE'], familles: [famI._id], noeuds: [pcN._id],
+        typeCalcul: 'pourcentage', base: 'benefice_net_periode', taux: 10, attribution: 'designes', beneficiaires: [uv], cumulable: true,
+      } }));
+      const RM = x.body.data;
+      check('Exemple 5 : règle mixte créée', x.status === 201, x.body);
+      // Exemple 4 : 25 % du bénéfice net CLÔTURÉ du rayon, charges du Commerce au prorata du CA
+      const pc2N = (await api('POST', '/catalogue', o({ body: { nom: 'Tablettes L4' } }))).body.data;
+      const tab = await art('Tablette L4', 10, 300, 595);
+      await api('POST', '/catalogue/classer', o({ body: { ids: [tab._id], noeud: pc2N._id } }));
+      x = await api('POST', '/ventes/comptoir', cc({ body: { commercial: uv, prixSaisis: 'TTC', lignes: [{ stock: tab._id, quantite: 2, prixUnitaire: 595 }], paiements: [{ mode: 'CARTE', montant: 1190 }] } }));
+      const tkT = x.body.data?.ticket;
+      x = await api('POST', '/ventes', o({ body: { type: 'FACTURE', client: S.cli._id, prixSaisis: 'TTC', commercial: uv, lignes: [{ type: 'article', stock: tab._id, quantite: 3, prixUnitaire: 595 }] } }));
+      await api('POST', `/ventes/${x.body.data._id}/valider`, o()); // non payée : exclue du clôturé
+      x = await api('POST', '/depenses', o({ body: { type: 'DIVERSE', categorieDiverse: 'Autre', montant: 50, designation: 'Pub Commerce L4', affectation: 'COMMERCE' } }));
+      check('Dépense du Commerce du mois', x.status === 201 && x.body.data.affectation === 'COMMERCE', x.body);
+      x = await api('POST', '/remuneration/regles', o({ body: {
+        nom: 'L4 25 % net clôturé', validFrom: '2026-01-01', activites: ['COMMERCE'], noeuds: [pc2N._id], typeCalcul: 'pourcentage', base: 'benefice_net',
+        taux: 25, chargesCommerce: 'prorata_ca', cumulable: true,
+      } }));
+      const R4 = x.body.data;
+      check('Exemple 4 : règle créée (charges au prorata du CA)', x.status === 201 && R4.chargesCommerce === 'prorata_ca', x.body);
+
+      x = await api('POST', '/remuneration/commissions/calculate', o({ body: { mois } }));
+      const L = (await api('GET', `/remuneration/commissions?mois=${mois}`, o())).body.data.filter((c) => c.sourceType === 'REGLE' && c.statut !== 'annulee');
+      const cm = L.find((c) => String(c.regle) === String(RM._id));
+      // Atelier : bénéfice en TTC (convention des commissions de l'atelier) — prix saisis HT ici : 2 000 × 1,19
+      const benA = cm?.details?.benefice?.atelier?.benefice;
+      const att = (benA + margePc) * 0.1;
+      check('Exemple 5 : 10 % de (bénéfice Atelier + bénéfice Commerce) — une seule commission, part de chaque activité',
+        cm && [2000, 2380].some((v) => near(benA, v)) && near(cm.montant, att) && near(cm.details.parActivite.ATELIER, (cm.montant * benA) / (benA + margePc), 0.002) && near(cm.details.parActivite.ATELIER + cm.details.parActivite.COMMERCE, cm.montant)
+        && near(cm.details.benefice.commerce.benefice, margePc), { attendu: att, cm: cm && { m: cm.montant, d: cm.details }, msg: x.body.message });
+      check('Règle désactivée en cours de mois : la prime fixe du mois reste due (pas de régularisation)', !/régularisation/.test(x.body.message), x.body.message);
+      check('Sans répartition des charges : présenté comme « marge après charges directes », pas comme bénéfice net complet',
+        /pas un bénéfice net complet/.test(cm?.details?.benefice?.commerce?.libelle || ''), cm?.details?.benefice?.commerce);
+      const c4 = L.find((c) => String(c.regle) === String(R4._id));
+      const b4 = c4?.details?.benefice?.commerce;
+      const margeT = Math.round((tkT.lignes[0].montantHT - 600) * 1000) / 1000;
+      check('Exemple 4 : facture non réglée exclue ; charges du Commerce réparties ; 25 % du bénéfice net clôturé',
+        c4 && near(b4.marge_ht, margeT) && b4.charges > 0 && near(c4.montant, (margeT - b4.charges) * 0.25) && /Bénéfice net du Commerce/.test(b4.libelle),
+        { margeT, c4: c4 && { m: c4.montant, b4 } });
+      for (const r of (await api('GET', '/remuneration/regles', o())).body.data) await api('DELETE', `/remuneration/regles/${r._id}`, o());
+    }
+    // ---------- Commissions lot 5 : primes typées + résultat Atelier / Commerce / Global ----------
+    {
+      const near = (a, b, tol = 0.003) => Math.abs((Number(a) || 0) - (Number(b) || 0)) <= tol;
+      const User = req('src/models/User');
+      const uv = String((await runAsSystem(async () => User.findOne({ username: 'vend_v' }).select('_id').lean().exec()))._id);
+      const d = new Date();
+      const jour = d.toISOString().slice(0, 10);
+      const debut = `${jour.slice(0, 7)}-01`;
+      // commissions mensuelles : datées du dernier jour de leur mois de référence
+      const finMoisJ = new Date(Date.UTC(d.getFullYear(), d.getMonth() + 1, 0)).toISOString().slice(0, 10);
+      const fin = async () => (await api('GET', `/statistiques/financier?from=${debut}&to=${finMoisJ}`, o())).body.data;
+      const F0 = await fin();
+      let x = await api('POST', '/remuneration/ecritures', o({ body: { reparateur: uv, type: 'prime', montant: 40, libelle: 'Objectif ventes PC', typePrime: 'objectif', activite: 'COMMERCE' } }));
+      check('Prime sur objectif commercial pour le Commerce (nature, activité, motif)', x.status === 201 && x.body.data.typePrime === 'objectif' && x.body.data.activite === 'COMMERCE', x.body);
+      x = await api('POST', '/remuneration/ecritures', o({ body: { reparateur: uv, type: 'prime', montant: 10, libelle: 'x', typePrime: 'bonus' } }));
+      check('Nature de prime inconnue refusée', x.status === 400, x.body);
+      const F1 = await fin();
+      check('Prime Commerce : déduite du Commerce seulement ; global = Atelier + Commerce (comptée une fois)',
+        near(F1.commerce.primes_commissions - F0.commerce.primes_commissions, 40) && near(F1.atelier.primes_commissions, F0.atelier.primes_commissions)
+        && near(F1.global.primes_commissions, F1.atelier.primes_commissions + F1.commerce.primes_commissions)
+        && near(F1.commerce.benefice_final, F1.commerce.benefice_net - F1.commerce.primes_commissions), { F0: [F0.atelier.primes_commissions, F0.commerce.primes_commissions], F1: [F1.atelier.primes_commissions, F1.commerce.primes_commissions, F1.global.primes_commissions] });
+      // Les commissions des règles (lots 3-4) entrent dans le Commerce pour leur part Commerce
+      const coms = (await api('GET', `/remuneration/commissions?from=${debut}&to=${finMoisJ}`, o())).body.data.filter((c) => c.sourceType === 'REGLE' && c.statut !== 'annulee');
+      const partCo = coms.reduce((t, c) => t + (c.details?.parActivite?.COMMERCE || 0), 0);
+      const det = (await api('GET', `/statistiques/financier/detail?indicateur=primes_commerce&from=${debut}&to=${finMoisJ}`, o())).body.data;
+      check('Détail « primes et commissions » du Commerce = primes Commerce + part Commerce des commissions',
+        partCo > 0 && near(det.total, F1.commerce.primes_commissions) && det.lignes.some((l) => /Commission « L4 mixte 10 % »/.test(l.libelle)), { partCo, total: det.total, pc: F1.commerce.primes_commissions });
+      const bf = (await api("GET", `/statistiques/benefice-familles?from=${debut}&to=${finMoisJ}`, o())).body;
+      const partAt = coms.reduce((t, c) => t + (c.details?.parActivite?.ATELIER || 0), 0);
+      check('Bénéfice détaillé (Atelier) : part Atelier des commissions des règles identifiée', near(bf.primes.commissions_regles, partAt), { attendu: partAt, lu: bf.primes });
+      x = await api('GET', `/remuneration/historique?mois=${jour.slice(0, 7)}&activite=COMMERCE`, o());
+      check('Historique : prime « sur objectif commercial » classée Commerce', x.body.data.some((l) => l.nature === 'prime' && l.calcul === 'Prime sur objectif commercial' && l.activites.join() === 'COMMERCE'), x.body.data?.filter((l) => l.nature === 'prime').slice(0, 2));
     }
   } finally {
     server.kill();
