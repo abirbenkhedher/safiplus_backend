@@ -369,9 +369,48 @@ const encaisser = async (id, body, userId) => {
   return avecDetails(vente._id);
 };
 
+/**
+ * ✅ Primes sur bénéfice déjà données qui comptaient cette vente (cahier complémentaire §3.6) :
+ * cible occasion (toute ou sa catégorie), total, ou sélection qui la contient ; vente remise
+ * (base « net ») ou remise et soldée (base « clôturé ») dans la période de la prime.
+ * Elles ne sont pas changées automatiquement (déjà validées, parfois payées) : on alerte.
+ */
+const primesConcernees = async (vente) => {
+  if (vente.statut !== 'vendu' || !vente.dateVente) return [];
+  const EcritureRemuneration = require('../models/EcritureRemuneration');
+  const User = require('../models/User');
+  const jour = (d) => new Date(d).toISOString().slice(0, 10);
+  const remise = jour(vente.dateVente);
+  const cloture = require('./statsOccasionService').dateCloture(vente);
+  const catId = vente.categorie?._id || vente.categorie;
+  const cat = catId ? new mongoose.Types.ObjectId(String(catId)) : null;
+  const primes = await EcritureRemuneration.find({
+    type: 'prime', statut: 'validee', annule: null,
+    $or: [
+      { 'sourceBenefice.cible': 'total' },
+      { 'sourceBenefice.cible': 'occasion', 'sourceBenefice.categorie': { $in: [null, cat] } },
+      { 'sourceBenefice.cible': 'selection', $or: [{ 'sourceBenefice.familles': 'VENTE_OCCASION' }, ...(cat ? [{ 'sourceBenefice.categories': cat }] : [])] },
+    ],
+  }).lean();
+  const annulees = new Set((await EcritureRemuneration.find({ annule: { $in: primes.map((x) => x._id) } }).select('annule').lean()).map((x) => String(x.annule)));
+  const dedans = (pr) => {
+    const sb = pr.sourceBenefice; const du = jour(sb.du); const au = jour(sb.au);
+    const d = sb.base === 'net' ? remise : cloture ? jour(cloture) : null;
+    return d && d >= du && d <= au;
+  };
+  const liste = primes.filter((x) => !annulees.has(String(x._id)) && dedans(x));
+  const users = await User.find({ _id: { $in: liste.map((x) => x.reparateur) } }).select('firstName lastName username').lean();
+  const nom = new Map(users.map((u) => [String(u._id), `${u.firstName || ''} ${u.lastName || ''}`.trim() || u.username]));
+  return liste.map((x) => ({
+    id: String(x._id), collaborateur: nom.get(String(x.reparateur)) || '—', libelle: x.libelle, montant: x.montant,
+    du: jour(x.sourceBenefice.du), au: jour(x.sourceBenefice.au), base: x.sourceBenefice.base === 'net' ? 'net' : 'cloture',
+  }));
+};
+
 const annuler = async (id, body, userId) => {
   const vente = await charger(id);
   if (vente.statut === 'annule') throw new AppError('Vente déjà annulée', 409);
+  const alertePrimes = await primesConcernees(vente);
   const motif = String(body.motif || '').trim();
   if (!motif) throw new AppError("Le motif d'annulation est obligatoire");
   const paye = fromM(payeM(vente));
@@ -388,7 +427,10 @@ const annuler = async (id, body, userId) => {
     await occStock.remettreEnStock({ vente, userId, session });
     await vente.save(so(session));
   });
-  return avecDetails(vente._id);
+  const res = await avecDetails(vente._id);
+  // (propriété hors document : lue par le contrôleur, jamais enregistrée)
+  Object.defineProperty(res, 'alertePrimes', { value: alertePrimes, enumerable: false });
+  return res;
 };
 
 /** Suppression (admin) : seulement sans aucun paiement, sinon annuler. */

@@ -30,7 +30,9 @@ const api = async (method, url, { token, boutique, body, key } = {}) => {
   if (token) headers.Authorization = `Bearer ${token}`;
   if (boutique) headers['X-Boutique-Id'] = String(boutique);
   if (key) headers['Idempotency-Key'] = key;
-  const r = await fetch(BASE + url, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  let r;
+  try { r = await fetch(BASE + url, { method, headers, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(90000) }); }
+  catch (e) { throw new Error(`${method} ${url} : ${e.message}`); }
   const ct = r.headers.get('content-type') || '';
   const data = ct.includes('json') ? await r.json() : await r.arrayBuffer();
   return { status: r.status, body: data, headers: r.headers };
@@ -72,6 +74,8 @@ async function seed() {
     const ta = await TypeArticle.create({ organisation: org._id, nom: 'Afficheur' });
     const ta2 = await TypeArticle.create({ organisation: org._id, nom: 'Batterie' });
     const st = await Status.create({ organisation: org._id, label: 'EN COURS' });
+    // ✅ Sortie réparée (CA réalisé) : libellé différent de celui créé par l'API plus bas
+    const stSortieSeed = await Status.create({ organisation: org._id, label: 'SORTIE - REPAREE' });
     const mkClient = (b) => Client.create({ organisation: org._id, boutique: b, nom: 'Client', phone: '20000000' });
     const cliA = await mkClient(A._id);
     const cliB = await mkClient(B._id);
@@ -83,7 +87,7 @@ async function seed() {
     const r2 = await mkRep(A._id, cliA._id, { reparateur: rep1._id });
     const r3 = await mkRep(A._id, cliA._id, { reparateur: rep2._id });
     const rB = await mkRep(B._id, cliB._id, { reparateur: owner._id });
-    return { A, B, C, owner, rep1, rep2, other, cat, obj, mar, ta, ta2, r1, r2, r3, rB };
+    return { A, B, C, owner, rep1, rep2, other, cat, obj, mar, ta, ta2, r1, r2, r3, rB, stSortieSeed };
   });
 }
 
@@ -91,10 +95,12 @@ async function main() {
   await initReplicaSet();
   const S = await seed();
   const Reparation = req('src/models/Reparation');
-  const setCloture = (id, date = new Date()) => runAsSystem(async () => { await Reparation.updateOne({ _id: id }, { $set: { dateCloture: date } }); });
+  // Clôturée = sortie réparée (livrée) ET payée ; livrée à crédit = sortie réparée sans clôture
+  const setCloture = (id, date = new Date()) => runAsSystem(async () => { await Reparation.updateOne({ _id: id }, { $set: { dateCloture: date, dateLivraison: date, status: S.stSortieSeed._id } }); });
+  const setLivree = (id, date = new Date()) => runAsSystem(async () => { await Reparation.updateOne({ _id: id }, { $set: { dateLivraison: date, status: S.stSortieSeed._id } }); });
 
   const server = spawn(process.execPath, ['server.js'], {
-    cwd: BACK, env: { ...process.env, MONGODB_URI: URI, PORT: String(PORT), NODE_ENV: 'test' }, stdio: ['ignore', 'pipe', 'pipe'],
+    cwd: BACK, env: { ...process.env, MONGODB_URI: URI, PORT: String(PORT), NODE_ENV: 'test' }, stdio: ['ignore', 'ignore', 'pipe'], // stdout non lu : 'ignore' (un tube plein bloque le serveur sous Windows)
   });
   let serverErr = '';
   server.stderr.on('data', (d) => { serverErr += d; });
@@ -430,7 +436,9 @@ async function main() {
       // Vue « clôturé » : réparations clôturées sur la période, mêmes dépenses de la période
       const cl = b.cloture;
       check('Clôturé : présent dans l\'onglet Bénéfices', cl && typeof cl.revenu === 'number' && typeof cl.benefice === 'number', cl);
-      check('Clôturé : mêmes dépenses de la période que le bénéfice net', near(cl.depenses_total, b.depenses_total), [cl.depenses_total, b.depenses_total]);
+      // ✅ Dépenses imputables : Téléphonie entièrement clôturée → toutes ses charges ; Informatique (50, aucune clôture) → 0
+      check('Clôturé : dépenses imputables = période − Informatique (aucune clôture)', near(cl.depenses_total, b.depenses_total - 50), [cl.depenses_total, b.depenses_total]);
+      check('Clôturé : Informatique sans clôture → 0 DT de dépenses imputées', near(f.familles.find((x) => x.famille === 'Informatique')?.depenses_cloture, 0), f.familles.find((x) => x.famille === 'Informatique'));
       check('Clôturé : bénéfice = revenu − pièces − commissions − dépenses',
         near(cl.benefice, cl.revenu - cl.cout_pieces - cl.commissions - cl.depenses_total), cl);
       check('Clôturé : revenu ≤ revenu TTC', cl.revenu <= cl.revenu_ttc + 0.001, cl);
@@ -482,6 +490,13 @@ async function main() {
       check('Consommation dans un dossier de B', r.status === 200, r.body);
       await setCloture(S.rB._id);
       await api('POST', '/remuneration/commissions/calculate', oB({ body: range }));
+      // ✅ Stock désactivé (« forfaitaire ») : la pièce achetée (5 × 10, ligne liée à un article) n'est PAS une dépense ;
+      //    seule la consommation (2 + 1 pièces × 10 = 30) est un coût → pas de double déduction
+      const near = (x, y, tol = 0.02) => Math.abs((Number(x) || 0) - (Number(y) || 0)) <= tol;
+      const bB = (await api('GET', '/statistiques/benefice?' + new URLSearchParams(range), oB())).body;
+      check('Stock désactivé : coût pièces 30 (3 consommées), achat article hors dépenses (information 50), aucune double déduction',
+        near(bB.cout_pieces, 30) && near(bB.achats_hors_stock, 0) && near(bB.depenses_total, 0) && near(bB.achats_stock_periode, 50)
+        && near(bB.benefice_net, bB.ca_total - 30 - bB.commissions), { cp: bB.cout_pieces, ahs: bB.achats_hors_stock, dep: bB.depenses_total, as: bB.achats_stock_periode });
       const comB = (await api('GET', '/remuneration/commissions?' + new URLSearchParams(range), oB())).body.data
         .filter((c) => sameId(c.reparation, S.rB._id) && sameId(c.reparateur, S.rep1._id) && c.statut !== 'annulee');
       check('Commission de rep1 dans B calculée avec la règle propre à B', comB.length > 0 && comB.every((c) => sameId(c.regle, rgB._id)), comB);
@@ -532,10 +547,12 @@ async function main() {
     // ---------- Tableau de bord personnel ----------
     {
       const tRep2 = (await login('rep2_t')).data?.accessToken || (await login('rep2_t')).accessToken;
+      // r1 / r2 sont livrées (sorties réparées) : un dossier EN COURS de rep1 pour la liste « à traiter »
+      const enCours1 = await runAsSystem(() => Reparation.create({ organisation: S.r1.organisation, boutique: S.A._id, client: S.r1.client, categorie: S.cat._id, objet: S.obj._id, marque: S.mar._id, panneType: ['Ecran'], status: S.r1.status, createdBy: S.owner._id, reparateur: S.rep1._id, prix: 10 }));
       r = await api('GET', '/dashboard/me', { token: tRep1, boutique: A });
       const d1 = r.body.data;
       check('Mon tableau de bord (réparateur) : 200', r.status === 200 && !!d1?.compteurs, r.body);
-      const mesNum = [S.r1, S.r2].map((x) => x.numero);
+      const mesNum = [S.r1, S.r2, enCours1].map((x) => x.numero);
       const vus = [...d1.aTraiter, ...d1.pretes].map((x) => x.numero);
       check('Réparateur : uniquement ses dossiers (pas ceux de rep2)', vus.length > 0 && vus.every((n) => mesNum.includes(n)) && !vus.includes(S.r3.numero), vus);
       // Passage à « REPARE » → date de fin renseignée, dossier prêt à livrer
@@ -622,8 +639,10 @@ async function main() {
       const repStrict = r.body.data?._id;
       r = await api('PATCH', `/reparations/${repStrict}/status`, o({ body: { status: stSortie._id } }));
       check('Passage en « SORTIE REPARE » + reste 0 → clôturée', r.status === 200 && !!r.body.data?.dateCloture, r.body.data?.dateCloture);
+      check('Sortie réparée : date de livraison renseignée (CA réalisé)', !!r.body.data?.dateLivraison, r.body.data?.dateLivraison);
       r = await api('PATCH', `/reparations/${repStrict}/status`, o({ body: { status: stRepare._id } }));
       check('Retour en « REPARE » → déclôturée', r.status === 200 && !r.body.data?.dateCloture, r.body.data?.dateCloture);
+      check('Retour en « REPARE » → plus de date de livraison (sortira du CA réalisé)', r.status === 200 && !r.body.data?.dateLivraison, r.body.data?.dateLivraison);
       r = await api('POST', '/reparations', o({ body: {
         client: S.r1.client, categorie: S.cat._id, objet: S.obj._id, marque: S.mar._id,
         panneType: ['Ecran'], status: stSortie?._id, reparateur: repMO, prix: 100, acompte: 40,
@@ -734,7 +753,11 @@ async function main() {
       }));
       const repQ = await mkRepQ(rep2, 100);
       await setCloture(repQ._id);
-      await mkRepQ(rep2, 50); // reçue ce mois, NON clôturée
+      await setLivree((await mkRepQ(rep2, 50))._id); // sortie réparée à crédit : réalisée, NON clôturée
+      const repQNonLivree = await mkRepQ(rep2, 70); // réparée mais pas livrée : ni réalisée, ni clôturée
+      await runAsSystem(async () => { const stRep = await req('src/models/Status').create({ organisation: S.r1.organisation, label: 'REPARE Q' }); await Reparation.updateOne({ _id: repQNonLivree._id }, { $set: { status: stRep._id, dateFinReelle: new Date(), acompte: 20, piecesStock: [{ stock: new mongoose.Types.ObjectId(), quantite: 1, coutUnitaire: 25, coutTotal: 25, statut: 'consomme', consommePar: S.owner._id }] } }); });
+      // « Non réparé » : ni réalisé, ni potentiel
+      await runAsSystem(async () => { const stNR = await req('src/models/Status').create({ organisation: S.r1.organisation, label: 'NON REPARE Q' }); const x = await mkRepQ(rep2, 40); await Reparation.updateOne({ _id: x._id }, { $set: { status: stNR._id } }); });
       const listeCom = async () => {
         await api('POST', '/remuneration/commissions/calculate', o({ body: range }));
         return ((await api('GET', '/remuneration/commissions?' + new URLSearchParams({ mois: from.slice(0, 7), reparateur: rep2 }), o())).body.data || [])
@@ -752,14 +775,35 @@ async function main() {
       const deRegle = (id) => lc.filter((c) => String(c.regle?._id || c.regle) === String(id));
       check('Plusieurs familles : 10 % × (PC 100 + Console 100) = 20 DT (net clôturé)', deRegle(regleMulti).length === 1 && deRegle(regleMulti)[0].montant === 20
         && deRegle(regleMulti)[0].details?.familles?.length === 2, deRegle(regleMulti));
-      check('Bénéfice net (reçu) : 10 % × (100 clôturée + 50 non clôturée) = 15 DT', deRegle(reglePeriode).length === 1 && deRegle(reglePeriode)[0].montant === 15
+      check('Bénéfice net (réalisé) : 10 % × (100 clôturée + 50 livrée à crédit ; 70 non livrée exclue) = 15 DT', deRegle(reglePeriode).length === 1 && deRegle(reglePeriode)[0].montant === 15
         && deRegle(reglePeriode)[0].details?.base === 'benefice_net_periode', deRegle(reglePeriode));
+      // ✅ Net clôturé : seules les dépenses imputables. Dépense Console 30 DT, Console clôturée 100 / réalisée 150
+      //    → 20 DT imputés ; règle multi : 10 % × (200 − 20) = 18 DT (la règle « net » garde les 30 DT : 10 % × (150 − 30) = 12)
+      const depQ = (await api('POST', '/depenses', o({ body: { type: 'REPARATION', montant: 30, famille: famQ._id, dateDepense: new Date().toISOString().slice(0, 10) } }))).body.data;
+      lc = await listeCom();
+      check('Commission net clôturé : dépense de la famille imputée au prorata clôturé / réalisé (18 DT) ; net réalisé : toute la dépense (12 DT)',
+        deRegle(regleMulti)[0]?.montant === 18 && deRegle(reglePeriode)[0]?.montant === 12, [deRegle(regleMulti)[0]?.montant, deRegle(reglePeriode)[0]?.montant, deRegle(regleMulti)[0]?.details]);
+      await api('DELETE', `/depenses/${depQ?._id}`, o());
+      lc = await listeCom();
       const forfait = lc.filter((c) => c.sourceType === 'INTERVENTION' && String(c.reparation?._id || c.reparation) === String(repQ._id));
       check('Forfait 7 DT sur la réparation PlayStation (intervention éligible)', forfait.length === 1 && forfait[0].montant === 7, forfait);
       // Mois complet : les commissions mensuelles sur bénéfice sont datées du dernier jour du mois
       const finMoisJ = d(new Date(today.getFullYear(), today.getMonth() + 1, 0, 12));
       const bfQ = (await api('GET', `/statistiques/benefice-familles?from=${range.from.slice(0, 10)}&to=${finMoisJ}`, o())).body;
       const lQ = (bfQ.familles || []).find((x) => x.cle === String(famQ._id));
+      check('CA réalisé = sorties réparées payées ou non (150) ; CA clôturé = soldées (100) ; non livrée exclue',
+        lQ && presque(lQ.ca * 100 / 150, lQ.ca_cloture) && lQ.ca_cloture > 0 && lQ.nb_reparations === 2 && lQ.nb_cloturees === 1, lQ && [lQ.ca, lQ.nb_reparations, lQ.ca_cloture, lQ.nb_cloturees]);
+      check('Dépenses imputables au clôturé : charges × CA clôturé / CA réalisé (100 / 150) ; net clôturé = marge clôturée − ces dépenses',
+        lQ && lQ.depenses_total > 0 && presque(lQ.depenses_cloture, lQ.depenses_total * lQ.ca_cloture / lQ.ca, 0.01)
+        && presque(lQ.benefice_cloture, lQ.marge_cloture - lQ.depenses_cloture, 0.01)
+        && presque(bfQ.totaux.depenses_cloture, bfQ.familles.reduce((t, x) => t + (x.depenses_cloture || 0), 0), 0.02), lQ && [lQ.depenses_total, lQ.depenses_cloture, lQ.ca, lQ.ca_cloture]);
+      const nlQ = (bfQ.reparees_non_livrees?.familles || []).find((x) => x.cle === String(famQ._id));
+      check('Réparés non livrés : 1 appareil (70 TTC), pièces 25, marge = CA − pièces, acompte 20 ; non réparé exclu',
+        nlQ && nlQ.nb === 1 && presque(nlQ.ca_ttc, 70) && presque(nlQ.cout_pieces, 25) && presque(nlQ.marge_directe, nlQ.ca - 25)
+        && presque(nlQ.encaisse, 20) && presque(nlQ.reste, 50) && nlQ.categories?.[0]?.categorie === 'PlayStation Q', nlQ);
+      check('Réparés non livrés : total = somme des familles, aussi dans l’onglet Bénéfices',
+        presque(bfQ.reparees_non_livrees.ca, bfQ.reparees_non_livrees.familles.reduce((t, x) => t + x.ca, 0))
+        && (await api('GET', `/statistiques/benefice?from=${range.from.slice(0, 10)}&to=${finMoisJ}`, o())).body.reparees_non_livrees?.nb === bfQ.reparees_non_livrees.nb, bfQ.reparees_non_livrees);
       check('Bénéfice détaillé : commissions sur bénéfice imputées à la famille (net 15 en plus du clôturé)',
         lQ && lQ.commissions_benefice > 15 && presque(lQ.primes_commissions - lQ.primes_commissions_cloture, 15)
         && presque(lQ.benefice_final, lQ.benefice - lQ.primes_commissions) && presque(lQ.benefice_final_cloture, lQ.benefice_cloture - lQ.primes_commissions_cloture), lQ);
@@ -885,7 +929,185 @@ async function main() {
           .filter((e) => [String(pS?._id), String(contreS?._id)].includes(String(e._id)));
         const traceS = await mongoose.connection.db.collection('histories').countDocuments({ entityType: 'EcritureRemuneration', entityId: new mongoose.Types.ObjectId(String(pS?._id)), action: 'DELETE' });
         check('Supprimer une prime : la prime et son annulation disparaissent, trace au journal', r.status === 200 && resteS.length === 0 && traceS === 1, { r: r.body, resteS, traceS });
+        // ✅ Lot 4 : familles / catégories concernées dans l'historique
+        const hPm = (await api('GET', '/remuneration/historique?' + new URLSearchParams({ mois: pm, reparateur: rep2 }), o())).body.data || [];
+        check('Historique : catégorie du dossier (avec sa famille) pour une commission de réparation',
+          hPm.find((l) => l.id === String(c1._id))?.cibles === 'Console Q › PlayStation Q', hPm.find((l) => l.id === String(c1._id)));
+        check('Historique : cible d’une prime sur bénéfice (famille)', hPm.some((l) => l.nature === 'prime' && l.cibles === 'Console Q'), hPm.filter((l) => l.nature === 'prime').map((l) => [l.libelle, l.cibles]));
+        // ✅ Lot 4 : changer le mois d'une commission sur bénéfice calculée par erreur
+        const hCur = (await api('GET', '/remuneration/historique?' + new URLSearchParams({ mois: from.slice(0, 7), reparateur: rep2 }), o())).body.data || [];
+        const benCur = hCur.find((l) => l.actions?.changerMois);
+        check('Historique : commission sur bénéfice calculée → action « changer le mois » ; familles de la règle affichées',
+          !!benCur && /PC Pool|Console Q/.test(benCur.cibles || '') && !hCur.some((l) => l.actions?.changerMois && !/bénéfice/i.test(l.libelle)), hCur.map((l) => [l.libelle, l.statut, l.cibles, l.actions]));
+        r = await api('POST', `/remuneration/commissions/${benCur?.id}/changer-mois`, o({ body: { mois: from.slice(0, 7), motif: 'x' } }));
+        check('Changer le mois : même mois refusé (409)', r.status === 409, r.body);
+        const comRep = ((await api('GET', '/remuneration/commissions?' + new URLSearchParams({ mois: from.slice(0, 7), reparateur: rep2 }), o())).body.data || []).find((c) => c.sourceType !== 'BENEFICE_NET' && c.statut === 'calculee');
+        r = await api('POST', `/remuneration/commissions/${comRep?._id}/changer-mois`, o({ body: { mois: pm, motif: 'x' } }));
+        check('Changer le mois : commission d’un dossier refusée (suit la clôture du dossier)', r.status === 409, r.body);
+        r = await api('POST', `/remuneration/commissions/${benCur?.id}/changer-mois`, o({ body: { mois: pm, motif: 'mauvais mois choisi' } }));
+        const encore = ((await api('GET', '/remuneration/commissions?' + new URLSearchParams({ mois: from.slice(0, 7), reparateur: rep2 }), o())).body.data || []).some((c) => String(c._id) === String(benCur?.id));
+        const traceM = await mongoose.connection.db.collection('histories').countDocuments({ entityType: 'Commission', entityId: new mongoose.Types.ObjectId(String(benCur?.id)), action: 'UPDATE' });
+        check('Changer le mois : calcul du mauvais mois retiré, bon mois calculé, trace au journal', r.status === 200 && !encore && traceM === 1 && typeof r.body.data?.crees === 'number', { r: r.body, encore, traceM });
+        await api('POST', '/remuneration/commissions/calculate', o({ body: range })); // le mois en cours retrouve sa commission
       }
+      await api('PUT', '/atelier/parametres', o({ body: { prixTTC: prixTTCAvant !== false } }));
+    }
+
+    // ---------- Dépenses directes rattachées à un dossier (cahier « imputation analytique », lot 1) ----------
+    {
+      const famDossier = String(S.cat.famille);
+      const sameId = (x, y) => String(x?._id || x) === String(y?._id || y);
+      const d1 = await api('POST', '/depenses', o({ body: { type: 'REPARATION', montant: 40, designation: "Main-d'œuvre externe", reparation: S.r1._id, famille: '' } }));
+      check('Dépense directe : rattachée au dossier, famille et catégorie reprises du dossier',
+        d1.status === 201 && sameId(d1.body.data.reparation, S.r1._id) && String(d1.body.data.famille) === famDossier && sameId(d1.body.data.categorie, S.cat._id), d1.body);
+      const d2 = await api('POST', '/depenses', o({ body: { type: 'REPARATION', montant: 25, reparation: S.r1._id } }));
+      r = await api('GET', '/depenses?' + new URLSearchParams({ reparation: String(S.r1._id), limit: 'all' }), o());
+      const liste = r.body.data || [];
+      check('Plusieurs dépenses directes sur un même dossier (2 → 65 DT), n° de dossier fourni',
+        d2.status === 201 && liste.length === 2 && liste.reduce((s, x) => s + x.montant, 0) === 65 && liste.every((x) => x.reparation?.numero === S.r1.numero), liste);
+      r = await api('POST', '/depenses', o({ body: { type: 'REPARATION', montant: 10, reparation: S.rB._id } }));
+      check("Dépense directe : dossier d'une autre boutique refusé (404)", r.status === 404, r.body);
+      r = await api('POST', '/depenses', o({ body: { type: 'DIVERSE', categorieDiverse: 'Autre', montant: 10, reparation: S.r1._id } }));
+      check('Dépense diverse rattachée à un dossier refusée (400)', r.status === 400, r.body);
+      const dir = ((await api('GET', '/depenses?nature=directe&limit=all', o())).body.data || []).map((x) => x._id);
+      const gen = ((await api('GET', '/depenses?nature=generale&limit=all', o())).body.data || []).map((x) => x._id);
+      check('Filtre directes / générales', dir.includes(d1.body.data._id) && dir.includes(d2.body.data._id) && !gen.includes(d1.body.data._id) && gen.length > 0, { dir, gen: gen.length });
+      r = await api('PUT', `/depenses/${d2.body.data._id}`, o({ body: { reparation: '', famille: '' } }));
+      check('Dépense détachée du dossier → générale', r.status === 200 && r.body.data.reparation === null && r.body.data.categorie === null && r.body.data.famille === null, r.body);
+      for (const d of [d1, d2]) await api('DELETE', `/depenses/${d.body.data._id}`, o());
+    }
+
+    // ---------- Dépenses directes : imputation avec le dossier (lot 2 — exemple de l'imprimante) ----------
+    // Mois M-2 : 40 DT de main-d'œuvre externe payés ; M-1 : imprimante livrée à crédit (80 / 120) ;
+    // M : solde payé → clôturée. Prix TTC 120, pièce 20 (TVA 0), règle 25 % du net clôturé.
+    {
+      const moisJ = (k) => {
+        const x = new Date(today.getFullYear(), today.getMonth() - k, 1);
+        const fin = new Date(x.getFullYear(), x.getMonth() + 1, 0);
+        return { du: `${x.getFullYear()}-${pad(x.getMonth() + 1)}-01`, au: `${fin.getFullYear()}-${pad(fin.getMonth() + 1)}-${pad(fin.getDate())}`, milieu: new Date(x.getFullYear(), x.getMonth(), 15, 12) };
+      };
+      const [M2, M1, M0] = [moisJ(2), moisJ(1), { du: from, au: jour }];
+      const { famI, catI, stRepI } = await runAsSystem(async () => {
+        const f0 = await req('src/models/Famille').create({ organisation: S.r1.organisation, nom: 'Impression DD' });
+        const c0 = await req('src/models/Categorie').create({ organisation: S.r1.organisation, nom: 'Imprimante DD', famille: f0._id });
+        const s0 = await req('src/models/Status').create({ organisation: S.r1.organisation, label: 'REPARE DD' });
+        return { famI: f0, catI: c0, stRepI: s0 };
+      });
+      const prixTTCAvant = (await api('GET', '/atelier/parametres', o())).body.data?.prixTTC;
+      await api('PUT', '/atelier/parametres', o({ body: { prixTTC: true } }));
+      const techI = (await api('POST', '/users', o({ body: { username: 'rep_dd_t', password: 'secret123', firstName: 'DD', lastName: 'T', role: 'REPARATEUR', boutiques: [A] } }))).body.data?._id;
+      const stI = (await api('POST', '/stock', o({ body: { categorie: catI._id, typeArticle: S.ta._id, quantite: 0, code: 'DD-PIECE', tauxTVA: 0 } }))).body.data;
+      const repI = await runAsSystem(() => Reparation.create({
+        organisation: S.r1.organisation, boutique: S.A._id, client: S.r1.client, categorie: catI._id, objet: S.obj._id, marque: S.mar._id,
+        panneType: ['Panne'], status: stRepI._id, createdBy: S.owner._id, reparateur: techI, prix: 120, acompte: 0,
+        dateReception: M2.milieu, dateFinReelle: M2.milieu,
+        piecesStock: [{ stock: stI._id, quantite: 1, coutUnitaire: 20, coutTotal: 20, statut: 'consomme', consommePar: S.owner._id }],
+      }));
+      const dep = await api('POST', '/depenses', o({ body: { type: 'REPARATION', montant: 40, designation: 'Main-d\'œuvre externe', reparation: repI._id, dateDepense: M2.milieu.toISOString() } }));
+      check('Dépense directe 40 DT payée en M-2, rattachée à l\'imprimante', dep.status === 201, dep.body);
+      const bf = async (m) => (await api('GET', `/statistiques/benefice-familles?from=${m.du}&to=${m.au}`, o())).body;
+      const ligne = (b) => (b.familles || []).find((f) => f.cle === String(famI._id));
+      let b = await bf(M2);
+      const nl = (b.reparees_non_livrees?.familles || []).find((f) => f.cle === String(famI._id));
+      check('M-2 : la dépense n\'est pas déduite (appareil pas livré)', !ligne(b) || (ligne(b).depenses_total === 0 && ligne(b).benefice === 0), ligne(b));
+      check('Réparés non livrés : 40 DT de dépenses engagées, marge potentielle = CA − pièces − 40',
+        nl?.depenses_engagees === 40 && Math.abs(nl.resultat_potentiel - (nl.ca - 20 - 40)) < 0.01, nl);
+      const g2 = (await api('GET', `/statistiques/benefice?from=${M2.du}&to=${M2.au}`, o())).body;
+      check('M-2 : onglet Bénéfices sans la dépense du dossier', (g2.depenses_dossiers || 0) === 0, g2.depenses_dossiers);
+      // Livraison en M-1, à crédit (80 payés sur 120)
+      await runAsSystem(async () => { await Reparation.updateOne({ _id: repI._id }, { $set: { status: S.stSortieSeed._id, dateLivraison: M1.milieu, acompte: 80 } }); });
+      b = await bf(M1);
+      let l = ligne(b);
+      check('M-1 (livrée à crédit) : net = CA − pièces 20 − dépense directe 40',
+        l && l.cout_pieces === 20 && l.depenses_dossiers === 40 && Math.abs(l.benefice - (l.ca - 20 - (l.depenses_total))) < 0.01 && l.depenses_total >= 40, l);
+      check('M-1 : rien au clôturé (CA 0, dépenses 0, net clôturé 0)', l && l.ca_cloture === 0 && l.depenses_cloture === 0 && l.benefice_cloture === 0, l);
+      const g1 = (await api('GET', `/statistiques/benefice?from=${M1.du}&to=${M1.au}`, o())).body;
+      check('M-1 : onglet Bénéfices — 40 DT de dépenses des dossiers livrés', g1.depenses_dossiers === 40 && (g1.cloture?.depenses_dossiers || 0) === 0, { a: g1.depenses_dossiers, c: g1.cloture?.depenses_dossiers });
+
+      // Solde payé en M → clôturée ce mois
+      await runAsSystem(async () => { await Reparation.updateOne({ _id: repI._id }, { $set: { acompte: 120, dateCloture: new Date() } }); });
+      b = await bf(M0);
+      l = ligne(b);
+      check('M (soldée) : net clôturé = CA clôturé − pièces 20 − dépense directe 40 ; pas de CA réalisé en double',
+        l && l.ca === 0 && l.ca_cloture > 0 && l.depenses_cloture === 40 && Math.abs(l.benefice_cloture - (l.ca_cloture - 20 - 40)) < 0.01, l);
+      b = await bf(M1);
+      check('M-1 inchangé après le solde (dépense comptée une seule fois au net)', ligne(b)?.depenses_dossiers === 40 && ligne(b)?.benefice_cloture === 0, ligne(b));
+      // Commission 25 % du net clôturé (TTC) : (120 − 20 − 40) × 25 % = 15
+      await api('POST', '/remuneration/regles', o({ body: { nom: 'DD 25 % clôturé', reparateur: techI, famille: famI._id, typeCalcul: 'pourcentage', base: 'benefice_net', taux: 25, validFrom: M2.du } }));
+      await api('POST', '/remuneration/commissions/calculate', o({ body: range }));
+      const comI = ((await api('GET', '/remuneration/commissions?' + new URLSearchParams({ mois: from.slice(0, 7), reparateur: techI }), o())).body.data || [])
+        .filter((c) => c.sourceType === 'BENEFICE_NET' && c.statut !== 'annulee');
+      check('Commission 25 % du net clôturé de M : (120 − 20 − 40) × 25 % = 15 DT', comI.length === 1 && comI[0].montant === 15, comI.map((c) => [c.montant, c.details]));
+      await api('POST', '/remuneration/commissions/calculate', o({ body: { from: M1.du, to: M1.au } }));
+      const comM1 = ((await api('GET', '/remuneration/commissions?' + new URLSearchParams({ mois: M1.du.slice(0, 7), reparateur: techI }), o())).body.data || [])
+        .filter((c) => c.sourceType === 'BENEFICE_NET' && c.statut !== 'annulee' && c.montant > 0);
+      check('Pas de commission sur net clôturé en M-1 (livrée à crédit)', comM1.length === 0, comM1);
+      const rent = (await api('GET', `/rapports/reparation/${repI._id}/rentabilite`, o())).body.data;
+      check('Rentabilité du dossier : dépenses directes 40, marge = 120 − 20 − 40 = 60',
+        rent?.autresCouts === 40 && rent.margeAvantCommission === 60 && rent.depensesDossier?.length === 1, rent && { a: rent.autresCouts, m: rent.margeAvantCommission });
+
+      // ---- Lot 3 : réparation abandonnée → perte constatée par un responsable ----
+      const repAb = await runAsSystem(() => Reparation.create({
+        organisation: S.r1.organisation, boutique: S.A._id, client: S.r1.client, categorie: catI._id, objet: S.obj._id, marque: S.mar._id,
+        panneType: ['Panne'], status: stRepI._id, createdBy: S.owner._id, reparateur: techI, prix: 200, acompte: 0, dateReception: M2.milieu, dateFinReelle: M2.milieu,
+      }));
+      await api('POST', '/depenses', o({ body: { type: 'REPARATION', montant: 30, designation: 'Pièce commandée', reparation: repAb._id, dateDepense: M2.milieu.toISOString() } }));
+      const nlDe = (x) => (x.reparees_non_livrees?.familles || []).find((f) => f.cle === String(famI._id));
+      let avant = await bf(M0);
+      const lA = ligne(avant);
+      check('Abandon : 30 DT engagés (réparés non livrés), rien dans le bénéfice du mois', nlDe(avant)?.depenses_engagees === 30 && (lA?.depenses_dossiers || 0) === 0, { nl: nlDe(avant), l: lA });
+      r = await api('POST', `/depenses/reparation/${repAb._id}/perte`, { token: tRep1, boutique: A, body: { motif: 'x' } });
+      check('Constater la perte : réservé au responsable (403)', r.status === 403, r.status);
+      r = await api('POST', `/depenses/reparation/${repAb._id}/perte`, o({ body: {} }));
+      check('Constater la perte : motif obligatoire (400)', r.status === 400, r.body);
+      r = await api('POST', `/depenses/reparation/${repI._id}/perte`, o({ body: { motif: 'x' } }));
+      check('Dossier livré (Sortie réparée) : perte refusée (409)', r.status === 409, r.body);
+      r = await api('POST', `/depenses/reparation/${repAb._id}/perte`, o({ body: { motif: 'Client injoignable' } }));
+      check('Perte constatée : 30 DT', r.status === 200 && r.body.data?.total === 30 && r.body.data?.nb === 1, r.body);
+      let apres = await bf(M0);
+      let lP = ligne(apres);
+      check('Perte : déduite du net ET du net clôturé du mois du constat ; plus engagée',
+        lP?.depenses_dossiers === 30 && Math.abs((lA?.benefice || 0) - lP.benefice - 30) < 0.01 && lP.depenses_cloture === (lA?.depenses_cloture || 0) + 30 && !nlDe(apres)?.depenses_engagees,
+        { avant: lA && [lA.benefice, lA.depenses_cloture], apres: lP && [lP.benefice, lP.depenses_cloture, lP.depenses_dossiers], nl: nlDe(apres) });
+      const b2 = await bf(M2);
+      check('Perte : pas dans le mois du décaissement (M-2)', !ligne(b2) || ligne(b2).depenses_total === 0, ligne(b2));
+      await api('POST', '/remuneration/commissions/calculate', o({ body: range }));
+      const comP = ((await api('GET', '/remuneration/commissions?' + new URLSearchParams({ mois: from.slice(0, 7), reparateur: techI }), o())).body.data || [])
+        .filter((c) => c.sourceType === 'BENEFICE_NET' && c.statut !== 'annulee');
+      check('Commission net clôturé : perte déduite → (60 − 30) × 25 % = 7,5 DT', comP.length === 1 && comP[0].montant === 7.5, comP.map((c) => [c.montant, c.details?.depenses]));
+      r = await api('POST', `/depenses/reparation/${repAb._id}/perte`, o({ body: { motif: 'encore' } }));
+      check('Perte déjà constatée : refus (409)', r.status === 409, r.body);
+      r = await api('POST', `/depenses/reparation/${repAb._id}/perte/annuler`, o({ body: { motif: 'Client revenu' } }));
+      apres = await bf(M0);
+      lP = ligne(apres);
+      check('Annuler la perte : la dépense redevient engagée', r.status === 200 && (lP?.depenses_dossiers || 0) === 0 && nlDe(apres)?.depenses_engagees === 30, { r: r.body, l: lP && lP.depenses_dossiers, nl: nlDe(apres) });
+      const traceP = await mongoose.connection.db.collection('histories').countDocuments({ entityType: 'Reparation', entityId: repAb._id, action: 'UPDATE' });
+      check('Constat et annulation tracés au journal', traceP === 2, traceP);
+
+      // ---- Lot 4 : répartition paramétrable des dépenses générales ----
+      const sommeGen = (x) => (x.familles || []).reduce((s, f) => s + (f.depenses_generales || 0), 0);
+      const bCA = await bf(M0);
+      const G = bCA.depenses_a_repartir?.total || 0;
+      r = await api('PUT', '/statistiques/repartition-depenses', { token: tRep1, boutique: A, body: { mode: 'egal' } });
+      check('Répartition : réglage réservé à l\'administrateur', r.status === 403, r.status);
+      r = await api('PUT', '/statistiques/repartition-depenses', o({ body: { mode: 'fixe', parts: [{ famille: famI._id, pct: 90 }] } }));
+      check('% fixes : total différent de 100 % refusé (400)', r.status === 400 && /100/.test(r.body.message || ''), r.body);
+      r = await api('PUT', '/statistiques/repartition-depenses', o({ body: { mode: 'fixe', parts: [{ famille: famI._id, pct: 100 }] } }));
+      const bFixe = await bf(M0);
+      check('% fixes : 100 % des dépenses générales sur la famille choisie, même sans CA ; bénéfice total inchangé',
+        r.status === 200 && G > 0 && Math.abs((ligne(bFixe)?.depenses_generales || 0) - G) < 0.01 && Math.abs(sommeGen(bFixe) - G) < 0.01
+        && bFixe.cle_repartition === 'fixe' && Math.abs(bFixe.totaux.benefice - bCA.totaux.benefice) < 0.01,
+        { G, fam: ligne(bFixe)?.depenses_generales, somme: sommeGen(bFixe), tot: [bFixe.totaux.benefice, bCA.totaux.benefice] });
+      r = await api('PUT', '/statistiques/repartition-depenses', o({ body: { mode: 'egal' } }));
+      const bEg = await bf(M0);
+      const actives = (bEg.familles || []).filter((f) => f.nb_reparations > 0);
+      check('Parts égales : même part pour chaque famille active, rien aux familles sans réparation',
+        actives.length > 1 && actives.every((f) => Math.abs(f.depenses_generales - G / actives.length) < 0.01) && Math.abs(sommeGen(bEg) - G) < 0.01 && (ligne(bEg)?.depenses_generales || 0) === 0,
+        actives.map((f) => [f.famille, f.depenses_generales]));
+      r = await api('GET', '/statistiques/repartition-depenses', o());
+      check('Répartition : réglage relu (parts égales)', r.body.data?.mode === 'egal', r.body);
+      await api('PUT', '/statistiques/repartition-depenses', o({ body: { mode: 'ca' } }));
+      check('Retour au prorata du CA', Math.abs(sommeGen(await bf(M0)) - G) < 0.01 && (await bf(M0)).cle_repartition === 'ca', null);
       await api('PUT', '/atelier/parametres', o({ body: { prixTTC: prixTTCAvant !== false } }));
     }
 

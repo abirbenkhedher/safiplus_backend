@@ -1047,21 +1047,33 @@ exports.getStatuts = async (from, to) => {
 const r3 = (n) => Math.round((Number(n) || 0) * 1000) / 1000;
 const pct = (num, den) => (den > 0 ? Math.round((num / den) * 1000) / 10 : 0);
 const SANS_FAMILLE = "__sans_famille__";
+/**
+ * ✅ Part des dépenses de la période imputable au CLÔTURÉ = CA clôturé / CA réalisé (plafonnée à 1).
+ * Sans CA réalisé mais avec des clôtures (livrées avant, soldées maintenant) : 1 ; sans clôture : 0.
+ * Ex. 2 000 DT de dépenses, 8 000 DT clôturés sur 10 000 DT réalisés → 1 600 DT imputés.
+ */
+const ratioCloture = (caClo, caRea) => (caRea > 0 ? Math.min(1, Math.max(0, caClo) / caRea) : caClo > 0 ? 1 : 0);
 const dayExpr = (field) => ({ $dateToString: { format: "%Y-%m-%d", date: field } });
 
-// mode "reception" (défaut) : réparations REÇUES sur la période (date de réception)
-// mode "cloture"            : réparations CLÔTURÉES sur la période (sorties réparées et payées,
-//                             date de clôture) → revenu / bénéfice « clôturés »
+// mode "realise" (défaut) : réparations RÉALISÉES sur la période = « Sortie réparée », payées ou
+//                           non (crédit, paiement partiel inclus), date de livraison → CA réalisé
+// mode "cloture"          : réparations CLÔTURÉES sur la période (sorties réparées et payées,
+//                           date de clôture) → revenu / bénéfice « clôturés »
+// mode "potentiel"        : réparations RÉPARÉES ENCORE À L'ATELIER (situation actuelle, sans période)
+//                           → CA potentiel, jamais ajouté au CA réalisé
 // Coûts des pièces et commissions : ceux des réparations retenues ; dépenses : celles de la période
 // (identiques dans les deux modes).
-const baseBenefice = async (from, to, mode = "reception") => {
+const baseBenefice = async (from, to, mode = "realise") => {
   const Commission = require("../models/Commission");
+  const { filtreRealise, filtreReparesNonLivres, DATE_REALISATION } = require("./reparationsRealisees");
   const start = new Date(from);
   const end = new Date(to + "T23:59:59.999Z");
   const parCloture = mode === "cloture";
   const match = parCloture
     ? { isDeleted: false, dateCloture: { $gte: start, $lte: end } }
-    : buildMatch(from, to);
+    : mode === "potentiel"
+      ? { isDeleted: false, ...(await filtreReparesNonLivres()) }
+      : { isDeleted: false, ...(await filtreRealise(start, end)) };
 
   // 1. Réparations de la période (une ligne par réparation)
   // ✅ PERFORMANCE : catégories / familles (petits référentiels) lues une fois et
@@ -1081,7 +1093,7 @@ const baseBenefice = async (from, to, mode = "reception") => {
       $project: {
         boutique: 1,
         categorieId: "$categorie",
-        jour: dayExpr(parCloture ? "$dateCloture" : { $ifNull: ["$dateReception", "$createdAt"] }),
+        jour: dayExpr(parCloture ? "$dateCloture" : DATE_REALISATION),
         ca: getPrixTotalExpr(),
         encaisse: { $ifNull: ["$acompte", 0] },
         pieces: {
@@ -1128,9 +1140,20 @@ const baseBenefice = async (from, to, mode = "reception") => {
       ])
     : [];
   const comMap = new Map(comAgg.map((d) => [String(d._id), d.c]));
+  // 2b. ✅ Dépenses DIRECTES rattachées à ces dossiers (main-d'œuvre externe…) : quelle que soit
+  //     leur date de paiement, elles suivent le dossier (livraison → net ; soldé → net clôturé)
+  const depDosAgg = ids.length
+    ? await Depense.aggregate([
+        { $match: { reparation: { $in: ids }, isDeleted: false, statut: { $ne: "annulee" }, "perte.date": null } },
+        { $group: { _id: "$reparation", t: { $sum: "$montant" }, n: { $sum: 1 } } },
+      ])
+    : [];
+  const depDosMap = new Map(depDosAgg.map((d) => [String(d._id), d]));
   for (const r of reps) {
     r.cle = r.familleId ? String(r.familleId) : SANS_FAMILLE;
     r.commissions = comMap.get(String(r._id)) || 0;
+    r.depDossier = depDosMap.get(String(r._id))?.t || 0;
+    r.nbDepDossier = depDosMap.get(String(r._id))?.n || 0;
   }
 
   // 3. Dépenses réparation / diverses (par famille, type et jour)
@@ -1139,6 +1162,7 @@ const baseBenefice = async (from, to, mode = "reception") => {
       $match: {
         isDeleted: false, statut: { $ne: "annulee" },
         type: { $in: ["REPARATION", "DIVERSE"] }, dateDepense: { $gte: start, $lte: end },
+        reparation: null, // ✅ les dépenses d'un dossier suivent le dossier (2b), pas leur date
       },
     },
     { $group: { _id: { famille: "$famille", type: "$type", jour: dayExpr("$dateDepense") }, total: { $sum: "$montant" }, count: { $sum: 1 } } },
@@ -1158,7 +1182,17 @@ const baseBenefice = async (from, to, mode = "reception") => {
     },
   ]);
 
+  // 3b. ✅ Pertes constatées (réparations abandonnées) : au mois du constat, net ET net clôturé
+  const perteAgg = await Depense.aggregate([
+    { $match: { isDeleted: false, statut: { $ne: "annulee" }, reparation: { $ne: null }, "perte.date": { $gte: start, $lte: end } } },
+    { $group: { _id: { famille: "$famille", categorie: "$categorie", jour: dayExpr("$perte.date") }, total: { $sum: "$montant" }, count: { $sum: 1 } } },
+  ]);
+
   const depenses = [
+    ...perteAgg.map((d) => ({
+      cle: d._id.famille ? String(d._id.famille) : SANS_FAMILLE, type: "REPARATION", jour: d._id.jour, total: d.total, count: d.count,
+      perte: true, categorie: catMap.get(String(d._id.categorie))?.nom || "Sans catégorie",
+    })),
     ...depAgg.map((d) => ({ cle: d._id.famille ? String(d._id.famille) : null, type: d._id.type, jour: d._id.jour, total: d.total, count: d.count })),
     ...achAgg.filter((a) => !a._id.stock)
       .map((a) => ({ cle: a._id.famille ? String(a._id.famille) : null, type: "ACHAT_HORS_STOCK", jour: a._id.jour, total: a.total, count: a.count })),
@@ -1168,13 +1202,16 @@ const baseBenefice = async (from, to, mode = "reception") => {
   // Noms des familles citées par des dépenses (même sans réparation sur la période)
   const Famille = require("../models/Famille");
   const nomsFamilles = new Map(reps.filter((r) => r.familleId).map((r) => [r.cle, r.famille]));
-  const manquantes = [...new Set(depenses.map((d) => d.cle).filter((c) => c && !nomsFamilles.has(c)))];
+  // ✅ Règle de répartition des dépenses générales (société) ; familles à % fixe toujours nommées
+  const repartition = await require("./repartitionDepensesService").lire();
+  const manquantes = [...new Set([...depenses.map((d) => d.cle), ...(repartition.mode === "fixe" ? repartition.parts.map((x) => x.famille) : [])]
+    .filter((c) => c && c !== SANS_FAMILLE && !nomsFamilles.has(c)))];
   if (manquantes.length) {
     const fams = await Famille.find({ _id: { $in: manquantes } }).select("nom").lean();
     fams.forEach((f) => nomsFamilles.set(String(f._id), f.nom));
   }
 
-  return { reps, depenses, achatsStock, nomsFamilles };
+  return { reps, depenses, achatsStock, nomsFamilles, repartition };
 };
 
 /** Totaux d'une base (période complète). */
@@ -1188,10 +1225,12 @@ const totauxBenefice = ({ reps, depenses }) => {
     nb: reps.length,
     coutPieces: sum(reps, (r) => r.coutPieces),
     commissions: sum(reps, (r) => r.commissions),
-    depReparation: dep("REPARATION"),
+    // ✅ dépenses directes des dossiers (livrés / clôturés) + pertes constatées : suivent leur opération
+    depDossiers: sum(reps, (r) => r.depDossier) + sum(depenses.filter((d) => d.perte), (d) => d.total),
+    depReparation: dep("REPARATION") + sum(reps, (r) => r.depDossier),
     depDiverse: dep("DIVERSE"),
     achatsHorsStock: dep("ACHAT_HORS_STOCK"),
-    nbDepReparation: sum(depenses.filter((d) => d.type === "REPARATION"), (d) => d.count),
+    nbDepReparation: sum(depenses.filter((d) => d.type === "REPARATION"), (d) => d.count) + sum(reps, (r) => r.nbDepDossier),
     nbDepDiverse: sum(depenses.filter((d) => d.type === "DIVERSE"), (d) => d.count),
   };
   t.coutsDirects = t.coutPieces + t.commissions + t.depReparation + t.achatsHorsStock;
@@ -1199,6 +1238,28 @@ const totauxBenefice = ({ reps, depenses }) => {
   t.beneficeNet = t.margeBrute - t.depDiverse;
   t.depensesTotal = t.depReparation + t.depDiverse + t.achatsHorsStock;
   return t;
+};
+
+/**
+ * ✅ Totaux « clôturé » avec les seules dépenses imputables : par famille, charges de la période
+ * (directes + part des générales, calculées sur le réalisé) × ratioCloture(CA clôturé, CA réalisé).
+ */
+const imputerDepensesCloture = (tc, baseRea, baseClo) => {
+  const R = calculFamilles(baseRea);
+  const cCa = new Map(calculFamilles(baseClo).familles.map((f) => [f.cle, f.ca || 0]));
+  // Charges de la période (hors dépenses des dossiers) × part clôturée ; les dépenses des
+  // dossiers clôturés s'ajoutent telles quelles (elles suivent leur dossier)
+  const gen = R.familles.reduce((s, f) => s + ((f.depenses_total || 0) - (f.depenses_dossiers || 0)) * ratioCloture(cCa.get(f.cle) || 0, f.ca || 0), 0);
+  const doss = tc.depDossiers || 0;
+  const baseGen = tc.depensesTotal - doss;
+  // Ventilation par type (réparation / diverses / achats) au même prorata
+  const k = baseGen > 0 ? gen / baseGen : 0;
+  tc.depReparation = (tc.depReparation - doss) * k + doss; tc.depDiverse *= k; tc.achatsHorsStock *= k;
+  tc.depensesTotal = gen + doss;
+  tc.coutsDirects = tc.coutPieces + tc.commissions + tc.depReparation + tc.achatsHorsStock;
+  tc.margeBrute = tc.ca - tc.coutsDirects;
+  tc.beneficeNet = tc.margeBrute - tc.depDiverse;
+  return tc;
 };
 
 /** ✅ Primes sur bénéfice des familles de réparation : déduites du bénéfice net. */
@@ -1220,12 +1281,16 @@ exports.getBenefice = async (from, to) => {
 
   // Période précédente (même calcul) pour les variations
   const prevDates = getPreviousPeriod(from, to);
-  const [prev, tc, prevC] = await Promise.all([
-    baseBenefice(prevDates.from, prevDates.to).then(totauxBenefice),
+  const [prevBase, cloBase, prevCloBase] = await Promise.all([
+    baseBenefice(prevDates.from, prevDates.to),
     // ✅ Vue « clôturé » : réparations clôturées sur la période (même calcul)
-    baseBenefice(from, to, "cloture").then(totauxBenefice),
-    baseBenefice(prevDates.from, prevDates.to, "cloture").then(totauxBenefice),
+    baseBenefice(from, to, "cloture"),
+    baseBenefice(prevDates.from, prevDates.to, "cloture"),
   ]);
+  const prev = totauxBenefice(prevBase);
+  // ✅ Clôturé : seules les dépenses IMPUTABLES (même règle que le Bénéfice détaillé)
+  const tc = imputerDepensesCloture(totauxBenefice(cloBase), base, cloBase);
+  const prevC = imputerDepensesCloture(totauxBenefice(prevCloBase), prevBase, prevCloBase);
   const pPrev = await primesSvc.primesParSource(prevDates.from, prevDates.to);
   deduirePrimesFamilles(prev, pPrev);
   deduirePrimesFamilles(tc, pCur);
@@ -1243,7 +1308,7 @@ exports.getBenefice = async (from, to) => {
   for (const r of reps) {
     const row = jourRow(r.jour);
     row.ca += r.ca;
-    row.couts += r.coutPieces + r.commissions;
+    row.couts += r.coutPieces + r.commissions + r.depDossier;
   }
   for (const d of depenses) jourRow(d.jour).couts += d.total;
   const evolution = Object.values(evoMap)
@@ -1264,6 +1329,7 @@ exports.getBenefice = async (from, to) => {
   for (const r of reps) {
     const f = famRow(r.cle, r.famille);
     f.ca += r.ca; f.nb_reparations += 1; f.cout_pieces += r.coutPieces; f.commissions += r.commissions;
+    f.depenses_directes += r.depDossier;
   }
   for (const d of depenses.filter((x) => x.cle)) famRow(d.cle, nomFamille(d.cle)).depenses_directes += d.total;
   const margeFamille = [...famMap.values()]
@@ -1280,6 +1346,12 @@ exports.getBenefice = async (from, to) => {
     else if (d.type === "DIVERSE") row.diverse += d.total;
     else row.achats_hors_stock += d.total;
     row.total += d.total;
+  }
+  // ✅ Dépenses des dossiers réalisés : dans la famille du dossier (colonne réparation)
+  for (const r of reps.filter((x) => x.depDossier)) {
+    if (!parFam.has(r.cle)) parFam.set(r.cle, { famille: r.famille, generale: false, reparation: 0, diverse: 0, achats_hors_stock: 0, total: 0 });
+    const row = parFam.get(r.cle);
+    row.reparation += r.depDossier; row.total += r.depDossier;
   }
   const depensesParFamille = [...parFam.values()]
     .map((x) => ({ ...x, reparation: r3(x.reparation), diverse: r3(x.diverse), achats_hors_stock: r3(x.achats_hors_stock), total: r3(x.total) }))
@@ -1345,6 +1417,7 @@ exports.getBenefice = async (from, to) => {
     cout_pieces: m2(t.coutPieces),
     commissions: m2(t.commissions),
     depenses_reparation: m2(t.depReparation),
+    depenses_dossiers: m2(t.depDossiers), // ✅ dont dépenses directes des dossiers livrés
     depenses_diverse: m2(t.depDiverse),
     achats_hors_stock: m2(t.achatsHorsStock),
     achats_stock_periode: m2(base.achatsStock), // information : comptés via les pièces consommées
@@ -1374,6 +1447,7 @@ exports.getBenefice = async (from, to) => {
       cout_pieces: m2(tc.coutPieces),
       commissions: m2(tc.commissions),
       depenses_total: m2(tc.depensesTotal),
+      depenses_dossiers: m2(tc.depDossiers),
       marge_brute: m2(tc.margeBrute),
       benefice: m2(tc.beneficeNet),
       taux_marge_nette: tc.ca > 0 ? Math.round((tc.beneficeNet / tc.ca) * 1000) / 10 : 0,
@@ -1387,6 +1461,8 @@ exports.getBenefice = async (from, to) => {
     depenses_par_famille: depensesParFamille,
     top_rentables: topRentables,
     top_depenses: topDepenses,
+    // ✅ Indicateur indépendant (§1.6) : hors CA réalisé
+    reparees_non_livrees: await reparesNonLivres(from, to),
   };
 };
 
@@ -1411,7 +1487,7 @@ exports.getBenefice = async (from, to) => {
 // ------------------------------------------------------------
 exports.getBeneficeFamilles = async (from, to) => {
   const [rec, clo] = await Promise.all([baseBenefice(from, to), baseBenefice(from, to, "cloture")]);
-  // Familles / catégories qui n'ont que des clôtures sur la période : lignes à zéro côté réception
+  // Familles / catégories qui n'ont que des clôtures sur la période : lignes à zéro côté réalisé
   const enPlus = new Map();
   for (const r of clo.reps) {
     if (!enPlus.has(r.cle)) enPlus.set(r.cle, { nom: r.famille, categories: new Set() });
@@ -1420,23 +1496,34 @@ exports.getBeneficeFamilles = async (from, to) => {
   const R = calculFamilles(rec, enPlus);
   const C = calculFamilles(clo);
 
-  const resume = (x) => ({
-    nb_cloturees: x?.nb_reparations || 0,
-    ca_cloture: x?.ca || 0,
-    marge_cloture: x?.marge_directe || 0,
-    depenses_cloture: x?.depenses_total || 0,
-    benefice_cloture: x?.benefice || 0, // bénéfice NET clôturé (hors commissions)
-    taux_benefice_cloture: x?.taux_benefice || 0,
-    commissions_cloture: x?.commissions || 0, // commissions des réparations clôturées
-  });
+  // ✅ Dépenses IMPUTABLES au clôturé (cahier complémentaire §1.3 / §1.5) : les charges de la
+  //    famille sur la période (directes + part des générales) × part de son CA réalisé qui est
+  //    clôturée. Les catégories reçoivent cette charge au prorata de leur CA clôturé.
+  const resume = (x, dep = 0) => {
+    const marge = x?.marge_directe || 0;
+    const benef = r3(marge - dep);
+    return {
+      nb_cloturees: x?.nb_reparations || 0,
+      ca_cloture: x?.ca || 0,
+      marge_cloture: marge,
+      depenses_cloture: r3(dep),
+      benefice_cloture: benef, // bénéfice NET clôturé (hors commissions)
+      taux_benefice_cloture: pct(benef, x?.ca || 0),
+      commissions_cloture: x?.commissions || 0, // commissions des réparations clôturées
+    };
+  };
   const cParCle = new Map(C.familles.map((f) => [f.cle, f]));
   let familles = R.familles.map((f) => {
     const c = cParCle.get(f.cle);
     const cats = new Map((c?.categories || []).map((x) => [x.categorie, x]));
+    // charges générales / de la famille × part clôturée + dépenses des dossiers clôturés (exactes)
+    const genC = ((f.depenses_total || 0) - (f.depenses_dossiers || 0)) * ratioCloture(c?.ca || 0, f.ca || 0);
+    const depC = genC + (c?.depenses_dossiers || 0);
+    const depCat = (x) => (x ? ((c?.ca || 0) > 0 ? (genC * (x.ca || 0)) / c.ca : 0) + (x.depenses_dossiers || 0) : 0);
     return {
       ...f,
-      ...resume(c),
-      categories: f.categories.map((cat) => ({ ...cat, ...resume(cats.get(cat.categorie)) })),
+      ...resume(c, depC),
+      categories: f.categories.map((cat) => { const x = cats.get(cat.categorie); return { ...cat, ...resume(x, depCat(x)) }; }),
     };
   });
 
@@ -1511,7 +1598,7 @@ exports.getBeneficeFamilles = async (from, to) => {
   for (const c of comBen) {
     const m = toMm(c.montant);
     const d = c.details || {};
-    // base « benefice_net » = bénéfice net CLÔTURÉ (règles existantes) ; « benefice_net_periode » = réparations reçues
+    // base « benefice_net » = bénéfice net CLÔTURÉ (règles existantes) ; « benefice_net_periode » = réparations réalisées (sorties réparées)
     const clo = c.regleSnapshot?.base !== "benefice_net_periode";
     comBenTotalM += m; if (clo) comBenCloM += m;
     const cats = [...new Set([d.categorie, ...(d.categories || [])].filter(Boolean).map(String))]
@@ -1613,7 +1700,8 @@ exports.getBeneficeFamilles = async (from, to) => {
   } : null;
 
   const totC = C.totaux;
-  const totaux = finale({ ...R.totaux, ...resume(totC) }, { tout: comBenTotalM, clo: comBenCloM }, primesFamilles);
+  const depClotureTotal = familles.reduce((s, f) => s + (f.depenses_cloture || 0), 0);
+  const totaux = finale({ ...R.totaux, ...resume(totC, depClotureTotal) }, { tout: comBenTotalM, clo: comBenCloM }, primesFamilles);
   const somme = (k) => r3((totaux[k] || 0) + (familleOccasion?.[k] || 0));
   let totauxAvecOccasion = null;
   if (familleOccasion || primesTotal) {
@@ -1647,17 +1735,64 @@ exports.getBeneficeFamilles = async (from, to) => {
     totaux_avec_occasion: totauxAvecOccasion,
     primes: { familles: primesFamilles, occasion: familleOccasion?.primes || 0, total: primesTotal, nb: pr.nb },
     commissions_benefice: { total: r3(comBenTotalM / 1000), cloture: r3(comBenCloM / 1000), nb: comBen.length },
+    // ✅ Indicateur indépendant (§1.6) : réparés non livrés, hors CA réalisé
+    reparees_non_livrees: await reparesNonLivres(from, to),
   };
 };
+
+/**
+ * ✅ RÉPARÉS NON LIVRÉS (cahier complémentaire §1.6) — indicateur indépendant, situation actuelle :
+ * nombre d'appareils réparés encore à l'atelier, CA potentiel, coût des pièces engagées,
+ * marge directe potentielle, par famille et catégorie. Jamais inclus dans le CA réalisé.
+ */
+const reparesNonLivres = async (from, to) => {
+  const { reps } = await baseBenefice(from, to, "potentiel");
+  const maintenant = Date.now();
+  const vide = () => ({ nb: 0, ca: 0, ca_ttc: 0, cout_pieces: 0, encaisse: 0, plus_30j: 0, engagees: 0 });
+  const add = (a, r) => {
+    a.nb += 1; a.ca += r.ca; a.ca_ttc += r.caTTC; a.cout_pieces += r.coutPieces; a.encaisse += r.encaisse;
+    a.engagees += r.depDossier || 0; // ✅ dépenses directes déjà payées, en attente de la livraison
+    if (r.jour && maintenant - new Date(r.jour).getTime() > 30 * 86400000) a.plus_30j += 1;
+  };
+  const fin = (a) => {
+    const marge = a.ca - a.cout_pieces;
+    return {
+      nb: a.nb, ca: r3(a.ca), ca_ttc: r3(a.ca_ttc), cout_pieces: r3(a.cout_pieces),
+      marge_directe: r3(marge), taux_marge_directe: pct(marge, a.ca),
+      depenses_engagees: r3(a.engagees), resultat_potentiel: r3(marge - a.engagees),
+      encaisse: r3(a.encaisse), reste: r3(Math.max(0, a.ca_ttc - a.encaisse)), plus_30j: a.plus_30j,
+    };
+  };
+  const tot = vide();
+  const fams = new Map();
+  for (const r of reps) {
+    add(tot, r);
+    if (!fams.has(r.cle)) fams.set(r.cle, { nom: r.famille, acc: vide(), cats: new Map() });
+    const f = fams.get(r.cle);
+    add(f.acc, r);
+    if (!f.cats.has(r.categorie)) f.cats.set(r.categorie, vide());
+    add(f.cats.get(r.categorie), r);
+  }
+  return {
+    ...fin(tot),
+    familles: [...fams.entries()].map(([cle, f]) => ({
+      cle, famille: f.nom, ...fin(f.acc),
+      categories: [...f.cats.entries()].map(([categorie, a]) => ({ categorie, ...fin(a) })).sort((x, y) => y.ca - x.ca),
+    })).sort((x, y) => y.ca - x.ca),
+  };
+};
+exports.reparesNonLivres = reparesNonLivres;
 
 /** Bénéfice par famille / catégorie d'une base (enPlus : familles à afficher même sans réparation). */
 const calculFamilles = (base, enPlus = new Map()) => {
   const { reps, depenses, nomsFamilles } = base;
+  const repartition = base.repartition || { mode: "ca", parts: [] };
 
-  const vide = () => ({ nb: 0, ca: 0, caTTC: 0, encaisse: 0, cout_pieces: 0, commissions: 0, pieces_sans_cout: 0 });
+  const vide = () => ({ nb: 0, ca: 0, caTTC: 0, encaisse: 0, cout_pieces: 0, commissions: 0, pieces_sans_cout: 0, dep_dossier: 0 });
   const add = (acc, r) => {
     acc.nb += 1; acc.ca += r.ca; acc.caTTC += r.caTTC; acc.encaisse += r.encaisse;
     acc.cout_pieces += r.coutPieces; acc.commissions += r.commissions; acc.pieces_sans_cout += r.piecesSansCout;
+    acc.dep_dossier += r.depDossier || 0;
   };
   const videDep = () => ({ reparation: 0, diverse: 0, achats: 0 });
   const addDep = (acc, d) => {
@@ -1685,6 +1820,13 @@ const calculFamilles = (base, enPlus = new Map()) => {
   const generales = videDep();
   const directesTotal = videDep();
   for (const d of depenses) {
+    // ✅ Perte constatée : coût exact de sa famille et de sa catégorie (comme une dépense de dossier)
+    if (d.perte) {
+      const f = famille(d.cle, nomsFamilles.get(d.cle) || "Non classé");
+      if (!f.categories.has(d.categorie)) f.categories.set(d.categorie, vide());
+      f.dep_dossier += d.total; f.categories.get(d.categorie).dep_dossier += d.total; total.dep_dossier += d.total;
+      continue;
+    }
     if (!d.cle) { addDep(generales, d); continue; }
     addDep(famille(d.cle, nomsFamilles.get(d.cle) || "Famille supprimée").dep, d);
     addDep(directesTotal, d);
@@ -1693,10 +1835,21 @@ const calculFamilles = (base, enPlus = new Map()) => {
   // Clé de répartition des dépenses générales : CA (ou nombre de réparations si CA = 0)
   const parCA = total.ca > 0;
   const part = (x, ref = total) => (ref.ca > 0 ? x.ca / ref.ca : ref.nb > 0 ? x.nb / ref.nb : 0);
+  // ✅ Règle de la société : prorata du CA, parts égales (familles actives) ou % fixes
+  if (repartition.mode === "fixe") for (const x of repartition.parts) famille(x.famille, nomsFamilles.get(x.famille) || "Famille supprimée");
+  const actives = [...familles.values()].filter((f) => f.nb > 0).length;
+  const pctFixe = new Map((repartition.parts || []).map((x) => [x.famille, x.pct / 100]));
+  const partGen = (cle, f) => {
+    if (repartition.mode === "fixe") return pctFixe.get(cle) || 0;
+    if (repartition.mode === "egal" && actives > 0) return f.nb > 0 ? 1 / actives : 0;
+    return part(f);
+  };
+  const modeEffectif = repartition.mode === "egal" && !actives ? "ca" : repartition.mode;
 
-  const finaliser = (x, p, dir) => {
-    const gen = { reparation: generales.reparation * p, diverse: generales.diverse * p, achats: generales.achats * p };
-    const depDirectes = dir.reparation + dir.diverse + dir.achats;
+  const finaliser = (x, p, dir, pGen = p) => {
+    const gen = { reparation: generales.reparation * pGen, diverse: generales.diverse * pGen, achats: generales.achats * pGen };
+    // ✅ dépenses directes = celles de la famille + celles des dossiers (exactes, par catégorie)
+    const depDirectes = dir.reparation + dir.diverse + dir.achats + (x.dep_dossier || 0);
     const depGenerales = gen.reparation + gen.diverse + gen.achats;
     // ✅ Marge directe = CA − pièces ; les commissions sont une colonne à part (bénéfice final)
     const margeDirecte = x.ca - x.cout_pieces;
@@ -1707,13 +1860,15 @@ const calculFamilles = (base, enPlus = new Map()) => {
       encaisse: r3(x.encaisse),
       reste: r3(Math.max(0, x.caTTC - x.encaisse)), // encaissements TTC
       part_ca: Math.round(p * 1000) / 10,
+      part_generales: Math.round(pGen * 1000) / 10, // part des dépenses générales reçue
       cout_pieces: r3(x.cout_pieces),
       commissions: r3(x.commissions),
       marge_directe: r3(margeDirecte),
       taux_marge_directe: pct(margeDirecte, x.ca),
       depenses_directes: r3(depDirectes),
       depenses_generales: r3(depGenerales),
-      depenses_reparation: r3(dir.reparation + gen.reparation),
+      depenses_dossiers: r3(x.dep_dossier || 0),
+      depenses_reparation: r3(dir.reparation + gen.reparation + (x.dep_dossier || 0)),
       depenses_diverse: r3(dir.diverse + gen.diverse),
       achats_hors_stock: r3(dir.achats + gen.achats),
       depenses_total: r3(depDirectes + depGenerales),
@@ -1729,14 +1884,15 @@ const calculFamilles = (base, enPlus = new Map()) => {
   const lignes = [...familles.entries()]
     .map(([cle, f]) => {
       const p = part(f);
+      const pg = partGen(cle, f);
       return {
         cle,
         famille: f.nom,
-        ...finaliser(f, p, f.dep),
+        ...finaliser(f, p, f.dep, pg),
         categories: [...f.categories.entries()]
           .map(([cat, c]) => {
-            const k = part(c, f); // part de la catégorie dans sa famille
-            return { categorie: cat, ...finaliser(c, p * k, scale(f.dep, k)) };
+            const k = part(c, f); // part de la catégorie dans sa famille (CA)
+            return { categorie: cat, ...finaliser(c, p * k, scale(f.dep, k), pg * k) };
           })
           .sort((a, b) => b.benefice - a.benefice),
       };
@@ -1744,14 +1900,15 @@ const calculFamilles = (base, enPlus = new Map()) => {
     .sort((a, b) => b.benefice - a.benefice);
 
   return {
-    cle_repartition: parCA ? "ca" : "nb_reparations",
+    cle_repartition: modeEffectif === "ca" ? (parCA ? "ca" : "nb_reparations") : modeEffectif,
+    repartition_depenses: repartition,
     depenses_a_repartir: {
       reparation: r3(generales.reparation),
       diverse: r3(generales.diverse),
       achats_hors_stock: r3(generales.achats),
       total: r3(generales.reparation + generales.diverse + generales.achats),
     },
-    depenses_directes: r3(directesTotal.reparation + directesTotal.diverse + directesTotal.achats),
+    depenses_directes: r3(directesTotal.reparation + directesTotal.diverse + directesTotal.achats + total.dep_dossier),
     totaux: finaliser(total, 1, directesTotal), // = bénéfice net de l'onglet Bénéfices
     familles: lignes,
   };

@@ -197,9 +197,41 @@ Menu « Caisse » :
 1. (si le module Ventes est actif) onglet « 1. Caisse » : compter les espèces puis « Fermer la caisse ».
 2. Onglet « Clôtures » : « Clôturer » fige les chiffres du jour. La clôture est refusée tant qu'une caisse est ouverte. Une journée clôturée ne se modifie plus sans réouverture (droit réservé).` },
   { titre: 'Enregistrer une dépense', texte: `
-Menu « Dépenses » (section Argent, ou « Plus » en Commerce) → « Nouvelle dépense » (loyer, électricité, transport…). Payée en espèces, elle sort de la caisse. La page montre le total, la TVA nette (collectée − déductible) et propose « Exporter en Excel » pour le comptable.` },
+Menu « Dépenses » (section Argent, ou « Plus » en Commerce) → « Nouvelle dépense » (loyer, électricité, transport…). Payée en espèces, elle sort de la caisse. La page montre le total, la TVA nette (collectée − déductible) et propose « Exporter en Excel » pour le comptable.
+Type « Réparation » : « Directe — un dossier » (dépense pour une réparation précise, voir la fiche « Dépense directe ») ou « Générale » (avec une famille, ou répartie sur toutes). Filtre « Directes / Générales » dans la liste ; une dépense directe porte un badge 🔗 avec le n° du dossier.` },
+  { module: 'atelier', titre: 'Dépense directe (liée à une réparation)', texte: `
+À quoi ça sert : une dépense payée pour UNE réparation précise (main-d'œuvre d'un technicien externe, pièce achetée pour ce dossier, transport…) compte dans le bénéfice AVEC ce dossier, comme son prix et ses pièces.
+Saisie : Dépenses → « Nouvelle dépense » → type « Réparation » → « 🔗 Directe — un dossier » → écrire ou scanner le n° de dossier (douchette ou caméra) → « Chercher » → choisir le dossier. La famille et la catégorie sont reprises du dossier. Ou directement depuis la fiche réparation : bloc « Dépenses directes du dossier » → bouton « Dépense directe ».
+Plusieurs dépenses peuvent viser le même dossier ; la fiche réparation les liste avec leur total et leur situation (« Engagée (attend la livraison) », « Comptée avec le dossier », « Perte du … »).
+Caisse : la dépense sort de la caisse à SA date de paiement (rien ne change pour la caisse).
+Bénéfice : elle ne compte PAS dans le mois où elle est payée. Elle compte :
+- dans le bénéfice NET le mois où le dossier passe en « Sortie réparée » (payé ou non) ;
+- dans le NET CLÔTURÉ le mois où le dossier est livré ET entièrement payé ;
+- avant la livraison : nulle part, elle apparaît en « dépenses engagées » dans le bloc « Réparés non livrés ».
+Exemple : imprimante 120 DT, pièce 20 DT, technicien externe 40 DT payés en novembre ; livrée en décembre avec 80 DT payés ; solde payé en janvier → novembre : rien ; décembre : net 60 DT (120 − 20 − 40), clôturé 0 ; janvier : net clôturé 60 DT, commission 25 % = 15 DT. Jamais comptée deux fois.
+La fiche réparation (« Coûts, marge et commissions ») montre « Dépenses directes du dossier » et la marge après ces dépenses ; les commissions « % du bénéfice net / net clôturé » les déduisent aussi.
+Erreurs : « Dossier de réparation introuvable dans cette boutique » → le dossier est d'une autre boutique : saisir la dépense dans la boutique du dossier. « Seule une dépense Réparation se rattache à un dossier » → choisir le type Réparation. Une dépense administrative (vue « Toutes les boutiques ») ne se rattache pas à un dossier.
+Pour détacher : modifier la dépense → « Générale ».` },
+  { module: 'atelier', titre: 'Réparation abandonnée : perte des dépenses', texte: `
+Cas : le client ne récupère jamais son appareil, mais des dépenses directes ont été payées pour ce dossier. Tant que l'appareil n'est pas livré, elles restent « engagées » (elles ne comptent dans aucun mois).
+Le responsable décide : fiche réparation → bloc « Dépenses directes du dossier » → « Constater la perte » → motif obligatoire (ex. client injoignable depuis 3 mois). Il faut le droit « Annuler une opération ».
+Effet : ces dépenses comptent dans le bénéfice net ET le net clôturé du MOIS DU CONSTAT (et dans les commissions sur bénéfice de ce mois) ; elles sortent des « dépenses engagées ». La ligne affiche « Perte du jj/mm/aaaa ».
+Erreur de saisie ou client revenu : « Annuler la perte » (motif obligatoire) → les dépenses suivent à nouveau le dossier. Constat et annulation sont notés dans l'historique du dossier.
+Refus : dossier déjà livré (« Sortie réparée » : ses dépenses comptent déjà) ; aucune dépense engagée ; mois clôturé (le rouvrir d'abord).` },
+  { module: 'atelier', titre: 'Répartition des dépenses générales', texte: `
+Les dépenses sans famille ni dossier (loyer, électricité, internet…) sont réparties entre les familles dans « Bénéfice détaillé ». Trois choix pour toute la société (administrateur) : Statistiques → « Bénéfice détaillé » → note sous le tableau → lien « modifier la répartition » :
+- « Au prorata du CA » (par défaut) : chaque famille porte sa part du CA réalisé ;
+- « Parts égales » : partagées à égalité entre les familles qui ont des réparations sur la période ;
+- « Pourcentages fixes » : un % par famille, total 100 % obligatoire (ex. GSM 70 %, Informatique 30 % : loyer 1 000 DT → 700 et 300 DT).
+Le bénéfice total ne change pas : seule la part de chaque famille change. Les dépenses rattachées à une famille ou à un dossier ne sont jamais réparties. Dans une famille, ses catégories reçoivent leur part au prorata de leur CA.` },
+  { module: 'atelier', titre: "Chiffre d'affaires réalisé, réparés non livrés", texte: `
+CA réalisé (onglets « Bénéfices » et « Bénéfice détaillé ») = réparations passées en « Sortie réparée » pendant la période, à la date de livraison, payées ou non (crédit et paiement partiel compris). Une réparation terminée mais encore à l'atelier n'y entre pas ; une réparation non réparée non plus. Exemple : reçue le 28 octobre, livrée le 3 novembre à crédit → elle compte en novembre.
+Pourquoi le CA d'un mois peut être plus bas qu'avant : l'ancien calcul comptait les réparations REÇUES dans le mois, même pas livrées ou non réparées.
+Anciennes réparations sans date de livraison enregistrée : la date de clôture, sinon la date de fin de réparation, sinon la date de réception est utilisée.
+CA clôturé = réparations livrées ET entièrement payées dans la période (reste 0).
+Bloc « Réparés non livrés » (bas des deux onglets, situation d'aujourd'hui, pas de période) : appareils au statut « Réparé » encore à l'atelier ; CA potentiel, coûts engagés (pièces + dépenses directes déjà payées), marge potentielle, par famille et catégorie, et le nombre réparés depuis plus de 30 jours (clients à relancer). Ces montants entrent dans le CA réalisé le jour où le statut passe en « Sortie réparée ». Si un appareil a déjà été rendu au client, passer son statut en « Sortie réparée » pour qu'il sorte de ce bloc.` },
   { titre: 'Voir les chiffres / bénéfice', texte: `
-Menu « Statistiques » : onglets Atelier, Ventes, et Vue globale (si « Toutes les boutiques » est choisi). Choisir la période (7, 30, 90 jours, année). Atelier : chiffre d'affaires, réparations, familles, appareils, réparateurs, « Bénéfice détaillé » (net, clôturé, final après primes et commissions), rapports. Ventes : meilleures ventes, clients qui doivent le plus, marge.` },
+Menu « Statistiques » : onglets Atelier, Ventes, et Vue globale (si « Toutes les boutiques » est choisi). Choisir la période (7, 30, 90 jours, année). Atelier : chiffre d'affaires, réparations, familles, appareils, réparateurs, « Bénéfices » et « Bénéfice détaillé » (CA réalisé = réparations livrées en « Sortie réparée » ; net, clôturé, final après primes et commissions ; bloc « Réparés non livrés »), rapports. Ventes : meilleures ventes, clients qui doivent le plus, marge.` },
 
   // ---------------- Atelier ----------------
   { module: 'atelier', titre: 'Créer une réparation', texte: `
@@ -225,6 +257,7 @@ Si « SMS non envoyé » ou « SMS échoué » s'affiche, la réparation est qua
 Menu « Vente occasion » (sous Réparations) → « Nouvelle vente occasion » : client, catégorie (GSM occasion ou Informatique occasion : l'objet se remplit tout seul), marque, modèle, IMEI (écrire ou scanner), état en un clic (« + Ajouter » crée un nouvel état), prix, acompte. Tout tient sur un seul écran ; si la fenêtre est fermée avant d'enregistrer, la saisie revient (« Brouillon récupéré », bouton Effacer).
 Statut « Réservé » : l'appareil reste au magasin, le client paie le reste en tranches ; chaque tranche a sa date d'échéance : choisir le nombre de tranches (1, 2, 3, 4, 6…) et la date de la 1re échéance, les tranches mensuelles sont calculées toutes seules (« Modifier les dates ou les montants » pour les changer à la main). Statut « Vendu » : le client a pris l'appareil.
 Bouton « Encaisser » (main avec pièce) : paiement d'une tranche ; les espèces entrent dans la caisse. Quand tout est payé, cocher « passer en Vendu » ou utiliser le bouton « Remettre l'appareil ».
+Annuler une vente VENDUE qui comptait déjà dans une prime sur bénéfice validée (vente occasion, bénéfice total, ou sélection qui la contient, sur la période de la prime) : après l'annulation, un message orange nomme chaque prime (collaborateur, montant, libellé). Les primes ne sont pas corrigées toutes seules (elles peuvent être payées) : Rémunérations → « Historique » → annuler la prime puis la recalculer si besoin. Une réservation annulée ne déclenche aucun message.
 À la date d'échéance d'une tranche non payée, une popup avec sonnerie s'affiche une seule fois pour chaque personne ; on les retrouve avec le filtre « Paiement » → « Échéance dépassée » (et la carte « Échéances dépassées » en haut).
 Annuler : motif obligatoire et montant rendu au client (0 = acompte gardé). Imprimer : bon de réservation / de vente avec l'échéancier.`, videos: ['vente-occasion'] },
   { module: 'atelier', titre: "Acheter un appareil d'occasion (Pièces & stock)", texte: `
@@ -273,7 +306,7 @@ Où : Rémunérations → onglet « Primes / ajustements » → bouton vert « P
 Étapes :
 1) « Bénéfice de » : une famille (Informatique, GSM…), « Vente occasion (toute) » ou une catégorie occasion (ex. VENTE PC OCCASION), « Bénéfice total (atelier + occasion) », ou « Plusieurs familles / catégories… » (cocher les familles et catégories voulues).
 2) Période « Du » / « Au » : par défaut le 1er du mois, ou le lendemain de la dernière prime sur la même source. La prime est déduite du bénéfice du mois de la date « Au » (la fenêtre l'écrit : « La prime sera déduite du bénéfice de novembre 2026 »), même si on la donne plus tard.
-3) « Calculé sur : » « Bénéfice net clôturé » (réparations sorties réparées ET payées dans la période, appareils d'occasion vendus) ou « Bénéfice net » (réparations reçues dans la période).
+3) « Calculé sur : » « Bénéfice net clôturé » (réparations sorties réparées ET payées dans la période, appareils d'occasion vendus) ou « Bénéfice net » (réparations sorties réparées dans la période, payées ou non).
 4) Le bénéfice final s'affiche tout de suite (après pièces, charges, commissions et primes déjà données), avec le nombre de réparations / appareils vendus.
 5) Cocher les bénéficiaires (un, plusieurs ou « Tous »).
 6) « Calcul » : « % pour chacun », « % partagé » (le % est divisé entre eux), « Montant fixe chacun », « Par unité, pour chacun » ou « Par unité, partagé » (montant × nombre de réparations / appareils vendus).
@@ -285,9 +318,10 @@ Statistiques : les primes sont retirées du bénéfice de leur source (colonne �
 Mois de référence : une commission ou une prime appartient au mois qu'elle concerne, pas au jour du calcul.
 Exemple : le 5 décembre, on calcule les commissions de NOVEMBRE (Rémunérations → « Commissions » → Mois de référence = novembre 2026 → « Calculer novembre 2026 »). Bénéfice net clôturé de novembre 4 000 DT, commission 25 % = 1 000 DT. Dans les statistiques de NOVEMBRE : bénéfice net clôturé 4 000, primes et commissions 1 000, bénéfice final clôturé 3 000. Décembre ne change pas. Le paiement fait en décembre est seulement un mouvement d'argent (Avances & paiements).
 Une prime sur bénéfice compte dans le mois de sa date « Au » ; une prime manuelle dans son « Mois de référence ».
-Historique (Rémunérations → onglet « Historique ») : collaborateur, mois de référence, date du calcul, base de calcul, taux ou montant fixe, montant, date de validation, date de paiement, statut (Calculée, Validée, Payée, Annulée ; « Annulation » = la ligne négative). Filtres : année, mois, collaborateur, statut. « Payée » : les paiements du collaborateur couvrent ce qu'on lui doit, du mois le plus ancien au plus récent.
+Historique (Rémunérations → onglet « Historique ») : collaborateur, mois de référence, date du calcul, objet, « Familles / catégories » (familles et catégories visées par la règle ou « Toutes » ; « Famille › Catégorie » du dossier pour une commission de réparation ; « Vente occasion », « Bénéfice total » ou la sélection pour une prime), base de calcul, taux ou montant fixe, montant, date de validation, date de paiement, statut (Calculée, Validée, Payée, Annulée ; « Annulation » = la ligne négative). Filtres : année, mois, collaborateur, statut. « Payée » : les paiements du collaborateur couvrent ce qu'on lui doit, du mois le plus ancien au plus récent.
 Corrections (boutons sur la ligne de l'Historique) :
 - ✏️ Modifier : seulement une commission « Calculée » (pas encore validée) ; nouveau montant + motif ; un nouveau calcul ne l'écrase plus.
+- 📅 Changer le mois : seulement une commission SUR BÉNÉFICE « Calculée », calculée sur le mauvais mois → choisir le bon mois + motif : le calcul du mauvais mois est retiré, le bon mois est calculé, le changement est noté au journal. Refusé pour une commission de dossier (elle suit la date de clôture du dossier), une commission validée (l'annuler) ou le même mois. Si on relance plus tard le calcul de l'ancien mois, sa vraie commission revient : c'est normal.
 - 🗑️ Supprimer : seulement une commission « Calculée » (ni validée, ni payée) ; tracée dans le journal ; elle sera recalculée au prochain « Calculer » si sa source est toujours valable (corriger d'abord la règle).
 - ⊘ Annuler : une commission ou prime « Validée » ou « Payée » → ligne négative dans son mois de référence ; une commission annulée n'est plus jamais recalculée (pas de double calcul). Déjà payée → « X DT à retenir sur le prochain paiement ».
 Les statistiques du mois concerné se mettent à jour toutes seules. Mois clôturé (clôture mensuelle) : rien ne change tant qu'on ne l'a pas rouvert (« Le mois 2026-11 est clôturé : rouvrez-le… »). Les clôtures de caisse d'une journée ne bloquent pas les commissions.` },
@@ -295,7 +329,9 @@ Les statistiques du mois concerné se mettent à jour toutes seules. Mois clôtu
 Statistiques → onglet « Bénéfice détaillé » : une ligne par famille / catégorie, plus « VENTE OCCASION » (GSM et PC séparés) et « Primes sur bénéfice total ».
 - « Marge directe » = CA HT − « Coût pièces ».
 - « Bénéfice net » = marge directe − « Charges hors commissions » (dépenses).
-- « Net clôturé » = même calcul mais seulement sur les réparations clôturées (sorties réparées ET payées) dans la période.
+- « Net clôturé » = même calcul mais seulement sur les réparations clôturées (sorties réparées ET payées) dans la période, avec les seules dépenses imputables : charges de la famille × CA clôturé ÷ CA réalisé (ex. 2 000 DT de charges, 8 000 DT clôturés sur 10 000 DT réalisés → 1 600 DT). Une famille sans aucune clôture n'a pas de dépense imputée au clôturé.
+- « Réparés non livrés » = appareils au statut « Réparé » encore à l'atelier : CA potentiel, coûts engagés (pièces + dépenses directes), marge potentielle (hors CA réalisé).
+- Les dépenses directes d'un dossier comptent avec le dossier (livraison → net ; payé en entier → net clôturé) ; une perte constatée compte au mois du constat. Les dépenses générales sont réparties selon le choix « modifier la répartition » (prorata du CA, parts égales ou % fixes).
 - « Primes et commissions » = commissions des réparateurs + primes sur bénéfice de la période.
 - « Bénéfice final » = bénéfice net − primes et commissions ; « Final clôturé » = la même chose sur le clôturé. C'est sur ce montant que se calcule une nouvelle prime sur bénéfice.
 Les colonnes « Taux » donnent le % du CA. Le bouton « Colonnes » permet de cacher les colonnes inutiles.` },

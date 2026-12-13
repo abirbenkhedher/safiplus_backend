@@ -547,6 +547,23 @@ async function main() {
     r = await api('GET', `/remuneration/primes-benefice/apercu?cible=occasion&du=${du}&au=${au}`, o());
     check('Prime : « Vente occasion » (toute) reste disponible', r.status === 200 && r.body.data?.source?.nom === 'Vente occasion'
       && mil(r.body.data?.benefice) === mil(g2.famille_occasion?.benefice_final_cloture), r.body.data);
+    // ---------- ✅ Annulation d'une vente déjà comptée dans une prime : alerte (cahier complémentaire §3.6) ----------
+    {
+      const primeGsm = await db.collection('ecritureremunerations').findOne({ type: 'prime', 'sourceBenefice.categorie': { $ne: null } });
+      const vente = async (categorie, extra = {}) => (await api('POST', '/ventes-occasion', o({ body: { client: S.cli._id, categorie, objet: S.obj._id, marque: S.mar._id, etat: 'Bon état', prix: 300, acompte: 300, modePaiement: 'VIREMENT', statut: 'vendu', prixAchat: 100, ...extra } }))).body.data;
+      const vG = await vente(catGsm);
+      r = await api('POST', `/ventes-occasion/${vG?._id}/annuler`, o({ body: { motif: 'retour client' } }));
+      const aG = r.body.alertePrimes || [];
+      check('Annulation : alerte sur les primes qui comptaient la vente (GSM + vente occasion), prime annulée exclue',
+        r.status === 200 && r.body.data?.statut === 'annule' && aG.some((x) => x.id === String(primeGsm?._id)) && aG.some((x) => /Vente occasion/.test(x.libelle))
+        && !aG.some((x) => x.id === String(pTot?._id)) && (r.body.message || '').includes('prime(s) sur bénéfice'), { g: String(primeGsm?._id), ids: aG.map((x) => [x.id, x.montant]), tot: String(pTot?._id), m: (r.body.message || '').slice(0, 60) });
+      const vP = await vente(catPc);
+      r = await api('POST', `/ventes-occasion/${vP?._id}/annuler`, o({ body: { motif: 'retour client' } }));
+      check('Annulation PC : la prime GSM n’est pas concernée', r.status === 200 && !(r.body.alertePrimes || []).some((x) => x.id === String(primeGsm?._id)), r.body.alertePrimes);
+      const vR = await vente(catGsm, { statut: 'reserve', acompte: 50, echeances: [{ date: jour(5), montant: 250 }] });
+      r = await api('POST', `/ventes-occasion/${vR?._id}/annuler`, o({ body: { motif: 'client renonce' } }));
+      check('Annulation d’une réservation (jamais comptée) : aucune alerte', r.status === 200 && (r.body.alertePrimes || []).length === 0 && r.body.message === 'Vente annulée', r.body);
+    }
     const sansAchat = (await api('GET', `/statistiques/ventes-occasion?from=${du}&to=${au}`, o())).body.benefice;
     check("Vente sans prix d'achat : comptée avec un coût 0", sansAchat?.nb_sans_cout >= 1 && sansAchat.nb_avec_cout === sansAchat.nb_vendues, sansAchat && { ...sansAchat, ventes: undefined });
 

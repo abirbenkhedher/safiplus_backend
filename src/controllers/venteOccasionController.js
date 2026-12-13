@@ -76,7 +76,11 @@ exports.encaisser = async (req, res) => {
 exports.annuler = async (req, res) => {
   const v = await sansConflit(() => svc.annuler(req.params.id, req.body, req.user._id));
   await log(req, v, 'CANCEL', `Vente occasion ${v.numero} annulée : ${v.annulation?.motif} (remboursé ${v.annulation?.rembourse || 0} DT)`);
-  res.json({ success: true, message: 'Vente annulée', data: v });
+  const primes = v.alertePrimes || [];
+  const message = primes.length
+    ? `Vente annulée. ⚠️ ${primes.length} prime(s) sur bénéfice comptaient cette vente : ${primes.map((p) => `${p.collaborateur} ${p.montant} DT (${p.libelle})`).join(' ; ')}. Elles ne changent pas seules : dans Rémunérations → Historique, annulez la prime et recalculez-la si besoin.`
+    : 'Vente annulée';
+  res.json({ success: true, message, data: v, alertePrimes: primes });
 };
 
 exports.supprimer = async (req, res) => {

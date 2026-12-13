@@ -30,6 +30,12 @@ const organisationSchema = new mongoose.Schema({
     actif: { type: Boolean, default: false },
     niveaux: { type: [String], default: () => ['Famille', 'Catégorie', 'Sous-catégorie', 'Gamme'] },
   },
+  // ✅ Répartition des dépenses GÉNÉRALES (sans famille) entre les familles, dans les statistiques :
+  //    ca = au prorata du CA (défaut) ; egal = parts égales entre familles actives ; fixe = % par famille
+  repartitionDepenses: {
+    mode: { type: String, enum: ['ca', 'egal', 'fixe'], default: 'ca' },
+    parts: [{ _id: false, famille: { type: mongoose.Schema.Types.ObjectId, ref: 'Famille' }, pct: { type: Number, min: 0, max: 100 } }],
+  },
   // ✅ Nombre maximum d'utilisateurs actifs (0 = illimité)
   maxUtilisateurs: { type: Number, default: 0, min: 0 },
   // ✅ Abonnement (géré par le super admin). dateFin null = sans échéance (organisations existantes).

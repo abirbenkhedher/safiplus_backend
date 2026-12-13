@@ -49,7 +49,10 @@ const reparation = async (repOrId) => {
     });
   }
   const coutPieces = money.sum(lignes.map((l) => l.coutTotal));
-  const autresCouts = 0; // les dépenses ne sont pas rattachées à un dossier dans l'existant
+  // ✅ Dépenses directes rattachées au dossier (main-d'œuvre externe…), montants payés
+  const depenses = await Depense.find({ reparation: rep._id, isDeleted: false, statut: { $ne: 'annulee' } })
+    .select('numero montant designation fournisseur dateDepense perte').sort({ dateDepense: 1 }).lean();
+  const autresCouts = money.sum(depenses.map((d) => d.montant));
 
   const coms = await Commission.find({ reparation: rep._id, statut: { $in: ['calculee', 'validee'] } })
     .select('montant statut reparateur sourceType').populate('reparateur', 'firstName lastName').lean();
@@ -70,6 +73,7 @@ const reparation = async (repOrId) => {
     ttc: true,
     coutEstime: estime,
     lignes,
+    depensesDossier: depenses,
     detailCommissions: coms,
   };
 };
@@ -77,7 +81,7 @@ const reparation = async (repOrId) => {
 /** Rentabilité globale de la (des) boutique(s) visible(s) sur une période. */
 const boutique = async ({ from, to }) => {
   const reps = await Reparation.find({ isDeleted: { $ne: true }, dateCloture: { $gte: from, $lte: to } })
-    .select('prix diagnosticImprevus boutique piecesStock').lean();
+    .select('_id prix diagnosticImprevus boutique piecesStock').lean();
   const paramsCache = new Map();
   const params = async (b) => {
     if (!paramsCache.has(sid(b))) paramsCache.set(sid(b), await getParametres(b));
@@ -98,10 +102,20 @@ const boutique = async ({ from, to }) => {
   const coutPieces = money.round3(piecesAgg?.c || 0);
 
   const depAgg = await Depense.aggregate([
-    { $match: { isDeleted: false, statut: { $nin: ['annulee', 'brouillon'] }, dateDepense: { $gte: from, $lte: to } } },
+    // ✅ les dépenses d'un dossier suivent le dossier (ci-dessous), pas leur date de paiement
+    { $match: { isDeleted: false, statut: { $nin: ['annulee', 'brouillon'] }, dateDepense: { $gte: from, $lte: to }, reparation: null } },
     { $group: { _id: '$type', total: { $sum: '$montant' } } },
   ]);
-  const dep = (t) => depAgg.find((d) => d._id === t)?.total || 0;
+  const [dosAgg] = reps.length ? await Depense.aggregate([
+    { $match: { isDeleted: false, statut: { $ne: 'annulee' }, reparation: { $in: reps.map((r) => r._id) }, 'perte.date': null } },
+    { $group: { _id: null, t: { $sum: '$montant' } } },
+  ]) : [];
+  // ✅ Pertes constatées (réparations abandonnées) : au mois du constat
+  const [perteAgg] = await Depense.aggregate([
+    { $match: { isDeleted: false, statut: { $ne: 'annulee' }, reparation: { $ne: null }, 'perte.date': { $gte: from, $lte: to } } },
+    { $group: { _id: null, t: { $sum: '$montant' } } },
+  ]);
+  const dep = (t) => (depAgg.find((d) => d._id === t)?.total || 0) + (t === 'REPARATION' ? (dosAgg?.t || 0) + (perteAgg?.t || 0) : 0);
 
   const [comAgg] = await Commission.aggregate([
     { $match: { statut: 'validee', dateSource: { $gte: from, $lte: to } } },

@@ -469,20 +469,30 @@ const beneficeMois = async (f, boutique, mois, userId) => {
 
   const souhaits = [];
   // ✅ Deux bases : bénéfice net CLÔTURÉ (réparations clôturées dans le mois : réalisées,
-  //    livrées, payées) et bénéfice net (réparations REÇUES dans le mois)
+  //    livrées, payées) et bénéfice net (réparations RÉALISÉES dans le mois : sorties réparées,
+  //    payées ou non — même règle que le CA réalisé des statistiques)
   for (const base of BASES_BENEFICE) {
     const regles = toutes.filter((r) => r.base === base);
     if (!regles.length) continue;
     const filtreReps = base === 'benefice_net'
       ? { dateCloture: { $gte: from, $lte: to } }
-      : { $or: [{ dateReception: { $gte: from, $lte: to } }, { dateReception: null, createdAt: { $gte: from, $lte: to } }] };
+      : await require('./reparationsRealisees').filtreRealise(from, to);
     const reps = await Reparation.find({ boutique, isDeleted: { $ne: true }, ...filtreReps })
       .select('numero boutique categorie prix diagnosticImprevus piecesStock repartitionCommission reparateur reparateurSAV isSAV').lean();
     const catIds = [...new Set(reps.map((r) => sid(r.categorie)).filter(Boolean))];
     const cats = await Categorie.find({ _id: { $in: catIds } }).select('famille nom').lean();
     const familleDe = new Map(cats.map((c) => [sid(c._id), sid(c.famille)]));
 
-    // Marge TTC de chaque réparation
+    // ✅ Dépenses directes des dossiers (main-d'œuvre externe…) : coût du dossier, comme ses
+    //    pièces — elles suivent le dossier (réalisé / clôturé), pas leur date de paiement
+    const depDossierM = new Map();
+    if (reps.length) {
+      const dd = await Depense.find({ reparation: { $in: reps.map((r) => r._id) }, statut: { $ne: 'annulee' }, isDeleted: { $ne: true }, 'perte.date': null })
+        .select('reparation montant').lean();
+      for (const d of dd) depDossierM.set(sid(d.reparation), (depDossierM.get(sid(d.reparation)) || 0) + money.toM(d.montant));
+    }
+
+    // Marge TTC de chaque réparation (prix − pièces − dépenses directes du dossier)
     const lignes = [];
     for (const rep of reps) {
       if (rep.isSAV && !ctx.params.commissionSurSAV) continue;
@@ -492,7 +502,8 @@ const beneficeMois = async (f, boutique, mois, userId) => {
         coutTTCMRep += coutTTCM(p.coutTotal ?? money.mul(st ? coutReference(st).cout : 0, p.quantite), st, ctx.params);
       }
       const prixTTCM = money.toM(ttcDe(ctx.params, prixTotalReparation(rep)));
-      lignes.push({ rep, famille: familleDe.get(sid(rep.categorie)) || null, margeM: prixTTCM - coutTTCMRep, parts: repartition(rep) });
+      const depDosM = depDossierM.get(sid(rep._id)) || 0;
+      lignes.push({ rep, famille: familleDe.get(sid(rep.categorie)) || null, margeM: prixTTCM - coutTTCMRep - depDosM, parts: repartition(rep) });
     }
 
     // Marge totale par famille (tous réparateurs) : clé de répartition des dépenses
@@ -501,9 +512,31 @@ const beneficeMois = async (f, boutique, mois, userId) => {
     const deps = await Depense.find({
       boutique, type: { $ne: 'ACHAT' }, statut: { $ne: 'annulee' }, isDeleted: { $ne: true },
       famille: { $ne: null }, dateDepense: { $gte: from, $lte: to },
+      reparation: null, // les dépenses d'un dossier sont dans la marge du dossier (ci-dessus)
     }).select('famille montant').lean();
     const depFamilleM = new Map();
     for (const d of deps) depFamilleM.set(sid(d.famille), (depFamilleM.get(sid(d.famille)) || 0) + money.toM(d.montant));
+    // ✅ Net CLÔTURÉ : seules les dépenses imputables (même règle que les statistiques) :
+    //    dépenses de la famille × CA clôturé / CA réalisé du mois (plafonné à 1)
+    if (base === 'benefice_net') {
+      const realisees = await Reparation.find({ boutique, isDeleted: { $ne: true }, ...(await require('./reparationsRealisees').filtreRealise(from, to)) })
+        .select('categorie prix diagnosticImprevus').lean();
+      const catsR = await Categorie.find({ _id: { $in: [...new Set(realisees.map((r) => sid(r.categorie)).filter(Boolean))] } }).select('famille').lean();
+      const famR = new Map(catsR.map((c) => [sid(c._id), sid(c.famille)]));
+      const caFam = (liste, fam) => liste.reduce((s, r) => s + (fam(r) ? prixTotalReparation(r) : 0), 0);
+      for (const [fam, m] of depFamilleM) {
+        const caClo = caFam(reps, (r) => familleDe.get(sid(r.categorie)) === fam);
+        const caRea = caFam(realisees, (r) => famR.get(sid(r.categorie)) === fam);
+        const ratio = caRea > 0 ? Math.min(1, caClo / caRea) : caClo > 0 ? 1 : 0;
+        depFamilleM.set(fam, Math.round(m * ratio));
+      }
+    }
+
+    // ✅ Pertes constatées dans le mois (réparations abandonnées) : charge entière de la famille
+    const pertes = await Depense.find({
+      boutique, statut: { $ne: 'annulee' }, isDeleted: { $ne: true }, reparation: { $ne: null }, 'perte.date': { $gte: from, $lte: to },
+    }).select('famille montant').lean();
+    for (const d of pertes) if (d.famille) depFamilleM.set(sid(d.famille), (depFamilleM.get(sid(d.famille)) || 0) + money.toM(d.montant));
 
     // Regroupement : (réparateur, règle la plus précise) → marge par famille
     const groupes = new Map();
@@ -630,11 +663,9 @@ const calculerBeneficeNet = async ({ from, to, userId }) => {
   const total = { crees: 0, recalculees: 0, annulees: 0, contrePassations: 0 };
   const boutiques = new Set([
     ...(await Reparation.distinct('boutique', { dateCloture: { $gte: debutMois(new Date(from)), $lte: finMois(new Date(to)) } })).map(String),
-    // ✅ base « bénéfice net » (réparations reçues dans le mois)
-    ...(await Reparation.distinct('boutique', { $or: [
-      { dateReception: { $gte: debutMois(new Date(from)), $lte: finMois(new Date(to)) } },
-      { dateReception: null, createdAt: { $gte: debutMois(new Date(from)), $lte: finMois(new Date(to)) } },
-    ] })).map(String),
+    // ✅ base « bénéfice net » (réparations réalisées dans le mois)
+    ...(await Reparation.distinct('boutique',
+      await require('./reparationsRealisees').filtreRealise(debutMois(new Date(from)), finMois(new Date(to))))).map(String),
     ...(await Commission.distinct('boutique', { sourceType: 'BENEFICE_NET', dateSource: { $gte: debutMois(new Date(from)), $lte: finMois(new Date(to)) } })).map(String),
   ]);
   for (let m = debutMois(new Date(from)); m <= new Date(to); m = new Date(m.getFullYear(), m.getMonth() + 1, 1)) {

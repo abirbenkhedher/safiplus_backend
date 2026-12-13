@@ -213,7 +213,7 @@ const apercu = async (q) => {
   const lignes = elements ? elements.map((e) => ({ e, l: ligneDe(e) })) : [{ e: { type: 'total' }, l: stats.totaux_avec_occasion || stats.totaux }];
 
   // ✅ Base : bénéfice net clôturé (réparations sorties réparées et payées ; occasion : appareils
-  //    remis au client) ou bénéfice net (réparations reçues) — après commissions et primes déjà données
+  //    remis au client) ou bénéfice net (réparations réalisées) — après commissions et primes déjà données
   const C = CHAMPS[source.base] || CHAMPS.cloture;
   const somme = (k) => Math.round(lignes.reduce((t, x) => t + (Number(x.l?.[k]) || 0), 0) * 1000) / 1000;
   const detail = {

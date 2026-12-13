@@ -534,6 +534,37 @@ exports.supprimerCommission = async (req, res) => {
   res.json({ success: true, message: 'Commission supprimée (elle sera recalculée au prochain « Calculer » si sa source est toujours valable)' });
 };
 
+/**
+ * ✅ Changer le mois d'une commission SUR BÉNÉFICE calculée par erreur (ex. décembre au lieu de
+ * novembre, cahier complémentaire §2.6) : le calcul erroné est retiré (journal) et le bon mois est
+ * calculé. Une commission d'un dossier suit la date de clôture du dossier : pas de changement de mois.
+ */
+exports.changerMoisCommission = async (req, res) => {
+  const motif = String(req.body.motif || '').trim();
+  if (!motif) throw new AppError('Motif obligatoire');
+  const mois = String(req.body.mois || '');
+  if (!isPeriode(mois)) throw new AppError('Mois invalide (AAAA-MM)');
+  const c = await commissionModifiable(req.params.id);
+  if (c.sourceType !== 'BENEFICE_NET') throw new AppError("Seule une commission sur bénéfice change de mois ; celle d'un dossier suit sa date de clôture", 409);
+  if (c.statut !== 'calculee' || c.annule) throw new AppError('Seule une commission calculée (non validée) change de mois ; une commission validée s’annule', 409);
+  const ancien = c.periode || periodeKey(c.dateSource);
+  if (ancien === mois) throw new AppError('La commission est déjà dans ce mois', 409);
+  const [from, to] = rangeFromQuery({ mois });
+  await assertMoisOuvert(c.boutique, to);
+  const avant = c.toObject();
+  await runAsSystem(() => Commission.deleteOne({ _id: c._id }));
+  const r = await commissionService.calculerBeneficeNet({ from, to, userId: req.user._id });
+  await logAction({
+    entityType: 'Commission', entityId: c._id, action: 'UPDATE', userId: req.user._id, comment: motif, req,
+    oldValue: { periode: ancien, montant: avant.montant, reparateur: avant.reparateur }, newValue: { periode: mois, recalcul: { crees: r.crees, recalculees: r.recalculees } },
+  });
+  res.json({
+    success: true,
+    message: `Calcul de ${ancien} retiré ; ${mois} calculé (${r.crees} créée(s), ${r.recalculees} recalculée(s)). Si vous relancez le calcul de ${ancien}, sa commission sera de nouveau calculée.`,
+    data: r,
+  });
+};
+
 /** Annuler une commission validée : contre-écriture dans son mois de référence ; plus jamais recalculée. */
 exports.annulerCommission = async (req, res) => {
   const motif = String(req.body.motif || '').trim();

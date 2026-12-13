@@ -415,6 +415,9 @@ reparationSchema.pre('save', async function () {
   const { etapeReparation } = require('../utils/etapeReparation');
   const st = await mongoose.model('Status').findById(this.status).select('label').lean();
   const etape = etapeReparation(st?.label);
+  // ✅ Plus livrée (statut corrigé, ex. « Sortie » choisi par erreur) : la date de livraison
+  //    sera celle de la vraie sortie (CA réalisé). Un retour en SAV garde la 1re livraison.
+  if (etape !== 'livree' && this.dateLivraison && !/SAV/i.test(st?.label || '')) this.dateLivraison = null;
   if (etape === 'en_cours') {
     // Réouverture : la réparation n'est plus terminée
     this.dateFinReelle = null;

@@ -29,6 +29,9 @@ const upload = multer({
 router.get('/', requireAuth, canRead, depensesController.getAll);
 router.get('/stats', requireAuth, canRead, depensesController.getStats);
 router.get('/categories-occasion', requireAuth, canRead, depensesController.categoriesOccasion);
+// ✅ Réparation abandonnée : perte des dépenses directes (validée par un responsable)
+router.post('/reparation/:id/perte', requireAuth, requirePermission('operations_annuler'), idempotent, depensesController.constaterPerte);
+router.post('/reparation/:id/perte/annuler', requireAuth, requirePermission('operations_annuler'), idempotent, depensesController.annulerPerte);
 router.get('/:id', requireAuth, canRead, depensesController.getOne);
 router.post('/', requireAuth, canWrite, depensesController.create);
 router.put('/:id', requireAuth, canWrite, depensesController.update);

@@ -33,8 +33,55 @@ const MODES_PRIME = {
 const commissionsSociete = (match) => {
   const org = getTenant()?.organisation;
   return org
-    ? runAsSystem(() => Commission.find({ organisation: new mongoose.Types.ObjectId(String(org)), ...match }).populate('reparation', 'numero').lean())
-    : Commission.find(match).populate('reparation', 'numero').lean();
+    ? runAsSystem(() => Commission.find({ organisation: new mongoose.Types.ObjectId(String(org)), ...match }).populate('reparation', 'numero categorie').lean())
+    : Commission.find(match).populate('reparation', 'numero categorie').lean();
+};
+
+/**
+ * ✅ Familles et catégories concernées (cahier complémentaire §2.5), en clair :
+ * commission sur bénéfice → familles / catégories de la règle ; commission d'un dossier →
+ * catégorie du dossier (et sa famille) ; prime sur bénéfice → sa cible.
+ */
+const ciblesLisibles = async (coms, ecrs) => {
+  const Famille = require('../models/Famille');
+  const Categorie = require('../models/Categorie');
+  const ok = (v) => v && mongoose.isValidObjectId(String(v));
+  const idsF = new Set(); const idsC = new Set();
+  const brut = new Map();
+  for (const c of coms) {
+    const d = c.details || {};
+    const fams = [...(d.familles || []), d.famille].filter(ok).map(String);
+    const cats = [...(d.categories || []), d.categorie].filter(ok).map(String);
+    if (!fams.length && !cats.length && ok(c.reparation?.categorie)) cats.push(String(c.reparation.categorie));
+    brut.set(sid(c._id), { fams: [...new Set(fams)], cats: [...new Set(cats)], occasion: false, total: false });
+  }
+  for (const e of ecrs) {
+    const sb = e.sourceBenefice;
+    if (!sb) continue;
+    const fams = [...(sb.familles || []), sb.famille].filter(ok).map(String);
+    const cats = [...(sb.categories || []), sb.categorie].filter(ok).map(String);
+    brut.set(sid(e._id), {
+      fams: [...new Set(fams)], cats: [...new Set(cats)], total: sb.cible === 'total',
+      occasion: (sb.cible === 'occasion' && !sb.categorie) || (sb.familles || []).includes('VENTE_OCCASION'),
+    });
+  }
+  for (const x of brut.values()) { x.fams.forEach((v) => idsF.add(v)); x.cats.forEach((v) => idsC.add(v)); }
+  const cats = idsC.size ? await Categorie.find({ _id: { $in: [...idsC] } }).select('nom famille').lean() : [];
+  cats.forEach((c) => c.famille && idsF.add(String(c.famille)));
+  const fams = idsF.size ? await Famille.find({ _id: { $in: [...idsF] } }).select('nom').lean() : [];
+  const nomF = new Map(fams.map((f) => [sid(f._id), f.nom]));
+  const cat = new Map(cats.map((c) => [sid(c._id), c]));
+  const out = new Map();
+  for (const [id, x] of brut) {
+    const parts = [
+      ...(x.total ? ['Bénéfice total'] : []),
+      ...x.fams.map((f) => nomF.get(f) || 'Famille supprimée'),
+      ...(x.occasion ? ['Vente occasion'] : []),
+      ...x.cats.map((c) => { const k = cat.get(c); if (!k) return 'Catégorie supprimée'; const f = nomF.get(sid(k.famille)); return f && !x.fams.includes(sid(k.famille)) ? `${f} › ${k.nom}` : k.nom; }),
+    ];
+    out.set(id, parts.join(', '));
+  }
+  return out;
 };
 
 /** Dates de paiement (FIFO) des lignes dues d'un collaborateur : Map(id → date). */
@@ -79,6 +126,7 @@ const historique = async ({ from, to, reparateur = null, statut = null }) => {
   for (const x of parRep.values()) for (const [id, d] of allouerPaiements(x.dus, x.pays)) datePaiement.set(id, d);
 
   const dans = (d) => { const t = new Date(d); return t >= from && t <= to; };
+  const cibles = await ciblesLisibles(coms.filter((c) => dans(c.dateSource)), ecrs.filter((e) => e.type !== 'salaire' && dans(dateImputation(e))));
   const lignes = [];
   for (const c of coms) {
     if (!dans(c.dateSource)) continue;
@@ -91,12 +139,13 @@ const historique = async ({ from, to, reparateur = null, statut = null }) => {
       id: sid(c._id), nature: 'commission', reparateur: sid(c.reparateur),
       moisReference: c.periode || periodeKey(c.dateSource), dateReference: c.dateSource, dateCalcul: c.createdAt,
       libelle: c.sourceType === 'BENEFICE_NET' ? 'Commission sur bénéfice' : c.reparation?.numero ? `Réparation ${c.reparation.numero}` : 'Commission',
+      cibles: cibles.get(sid(c._id)) || '',
       base: BASES[snap.base] || snap.base || '', calcul: CALCULS[snap.typeCalcul] || snap.typeCalcul || '',
       valeur: snap.typeCalcul === 'pourcentage' ? `${snap.taux} %` : snap.montantFixe ? `${snap.montantFixe} DT` : '',
       baseMontant: c.baseMontant, montant: c.montant,
       dateValidation: c.valideeLe || null, datePaiement: st === 'payee' ? paye : null, statut: st,
       motif: c.motif || c.corrige?.motif || '', corrige: c.corrige || null,
-      actions: { modifier: st === 'calculee', supprimer: st === 'calculee', annuler: st === 'validee' || st === 'payee' },
+      actions: { modifier: st === 'calculee', supprimer: st === 'calculee', annuler: st === 'validee' || st === 'payee', changerMois: st === 'calculee' && c.sourceType === 'BENEFICE_NET' },
     });
   }
   for (const e of ecrs) {
@@ -110,6 +159,7 @@ const historique = async ({ from, to, reparateur = null, statut = null }) => {
       id: sid(e._id), nature: e.type, reparateur: sid(e.reparateur),
       moisReference: e.periode || periodeKey(dateImputation(e)), dateReference: dateImputation(e), dateCalcul: e.createdAt || e.date,
       libelle: e.libelle,
+      cibles: cibles.get(sid(e._id)) || '',
       base: s ? `${s.base === 'net' ? 'Bénéfice net' : 'Bénéfice net clôturé'} — ${s.nom || ''}` : '',
       calcul: s ? MODES_PRIME[s.mode] || s.mode : e.type === 'prime' ? 'Prime' : 'Ajustement',
       valeur: s ? (s.taux ? `${s.taux} %` : s.montantUnite ? `${s.montantUnite} DT × ${s.unites}` : '') : '',

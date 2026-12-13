@@ -28,7 +28,7 @@ const ecritureSchema = new mongoose.Schema({
     type: new mongoose.Schema({
       // selection : plusieurs familles / catégories (réparations et vente occasion)
       cible: { type: String, enum: ['famille', 'occasion', 'total', 'selection'], required: true },
-      // ✅ Base : bénéfice net CLÔTURÉ (défaut, anciennes primes) ou bénéfice net (réparations reçues)
+      // ✅ Base : bénéfice net CLÔTURÉ (défaut, anciennes primes) ou bénéfice net (réparations réalisées = sorties réparées)
       base: { type: String, enum: ['cloture', 'net'], default: 'cloture' },
       familles: [{ type: String }],   // ids de familles + « VENTE_OCCASION »
       categories: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Categorie' }],

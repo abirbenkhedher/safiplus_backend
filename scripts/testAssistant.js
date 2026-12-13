@@ -137,7 +137,7 @@ async function main() {
       ASSISTANT_FOURNISSEUR: 'openai', ASSISTANT_API_URL: `http://127.0.0.1:${PORT_IA}/v1`, ASSISTANT_API_KEY: 'cle-test', ASSISTANT_MODELE: 'modele-test',
       ASSISTANT_QUOTA_UTILISATEUR: String(QUOTA), ASSISTANT_MODELES_SECOURS: 'secours-test',
     },
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['ignore', 'ignore', 'pipe'], // stdout non lu : un tube plein bloque le serveur (Windows)
   });
   let serverErr = '';
   server.stderr.on('data', (d) => { serverErr += d; });

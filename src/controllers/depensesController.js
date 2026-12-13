@@ -116,6 +116,8 @@ const populateDepense = (q) => q
   .populate('annuleePar', 'username firstName lastName')
   .populate('fournisseurRef', 'nom telephone adresse matriculeFiscal email') // ✅ impression de la facture d'achat
   .populate('famille', 'nom')
+  .populate('categorie', 'nom')
+  .populate('reparation', 'numero dateLivraison dateCloture')
   .populate('occasion.categorieVente', 'nom');
 
 // ============================================================
@@ -129,6 +131,35 @@ const checkCategorieOccasion = async (id) => {
   const c = await categorieOccasion(id);
   if (!c) throw new AppError('Catégorie occasion invalide');
   return c._id;
+};
+
+/**
+ * ✅ Dépense directe : dossier de réparation concerné (de la boutique courante, filtrée
+ * par le tenant). Renvoie { reparation, categorie, famille, boutique } repris du dossier.
+ */
+const checkReparation = async (id) => {
+  if (!mongoose.isValidObjectId(id)) throw new AppError('Dossier de réparation invalide');
+  const Reparation = require('../models/Reparation');
+  const r = await Reparation.findOne({ _id: id, isDeleted: { $ne: true } })
+    .select('numero categorie boutique')
+    .populate('categorie', 'famille')
+    .lean();
+  if (!r) throw new AppError('Dossier de réparation introuvable dans cette boutique', 404);
+  return { reparation: r._id, categorie: r.categorie?._id || null, famille: r.categorie?.famille || null, boutique: r.boutique };
+};
+
+/** Applique (ou retire) le rattachement d'une dépense REPARATION à un dossier. */
+const appliquerReparation = async (cible, id) => {
+  if (!id) { cible.reparation = null; cible.categorie = null; return; }
+  const l = await checkReparation(id);
+  // La dépense reste dans sa boutique (caisse) : le dossier doit être de la même boutique
+  if (cible.boutique && l.boutique && String(cible.boutique) !== String(l.boutique)) {
+    throw new AppError("Ce dossier appartient à une autre boutique que la dépense", 409);
+  }
+  cible.reparation = l.reparation;
+  cible.categorie = l.categorie;
+  cible.famille = l.famille;
+  cible.boutique = l.boutique;
 };
 
 const checkFamille = async (id) => {
@@ -155,6 +186,10 @@ exports.getAll = async (req, res) => {
     if (fournisseurRef) query.fournisseurRef = fournisseurRef;
     if (req.query.famille === 'generale') query.famille = null;
     else if (req.query.famille && mongoose.isValidObjectId(req.query.famille)) query.famille = req.query.famille;
+    // ✅ Directes / générales, ou les dépenses d'un dossier
+    if (req.query.reparation && mongoose.isValidObjectId(req.query.reparation)) query.reparation = req.query.reparation;
+    else if (req.query.nature === 'directe') query.reparation = { $ne: null };
+    else if (req.query.nature === 'generale') query.reparation = null;
 
     const dates = buildDateFilter(dateDebut, dateFin);
     if (dates) query.dateDepense = dates;
@@ -306,6 +341,12 @@ exports.create = async (req, res) => {
   }
   // Boutique choisie dans le formulaire (vue globale) — contrôlée par le plugin tenant
   if (!administrative && req.body.boutique) doc.boutique = req.body.boutique;
+  // ✅ Dépense directe : rattachée à un dossier (famille, catégorie et boutique du dossier)
+  if (req.body.reparation) {
+    if (type !== 'REPARATION') throw new AppError('Seule une dépense « Réparation » se rattache à un dossier');
+    if (administrative) throw new AppError("Une dépense directe se saisit dans la boutique du dossier, pas en dépense administrative");
+    await appliquerReparation(doc, req.body.reparation);
+  }
 
   const depense = new Depense(doc);
   if (administrative) depense.$locals.tenantGlobal = true;
@@ -334,6 +375,14 @@ exports.update = async (req, res) => {
     'factureNumero', 'designation', 'dateDepense', 'modePaiement', 'observation',
   ];
   if (req.body.famille !== undefined) depense.famille = await checkFamille(req.body.famille);
+  // ✅ Rattachement à un dossier (dépense directe) : la famille suit le dossier
+  if (req.body.reparation !== undefined) {
+    if (req.body.reparation && depense.type !== 'REPARATION') throw new AppError('Seule une dépense « Réparation » se rattache à un dossier');
+    if (req.body.reparation && !depense.boutique) throw new AppError('Dépense administrative : elle ne se rattache pas à un dossier');
+    await appliquerReparation(depense, req.body.reparation || null);
+  } else if (depense.reparation && req.body.famille !== undefined) {
+    await appliquerReparation(depense, depense.reparation);
+  }
   if (depense.type !== 'ACHAT') allowed.push('montant');
   if (depense.type === 'OCCASION' && req.body.categorieVente !== undefined) {
     depense.set('occasion.categorieVente', await checkCategorieOccasion(req.body.categorieVente));
@@ -500,4 +549,17 @@ exports.getPieceJointe = async (req, res) => {
   res.setHeader('Content-Type', pj.mimetype || 'application/octet-stream');
   res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(pj.nom)}"`);
   fs.createReadStream(file).pipe(res);
+};
+
+// ============================================================
+// ✅ Réparation abandonnée : constater (ou annuler) la perte des dépenses directes du dossier
+// ============================================================
+const perteDossier = require('../services/perteDossierService');
+exports.constaterPerte = async (req, res) => {
+  const r = await perteDossier.constater(req.params.id, req.body, req);
+  res.json({ success: true, message: `Perte constatée : ${r.total} DT (${r.nb} dépense(s)) comptés dans le bénéfice de ce mois`, data: r });
+};
+exports.annulerPerte = async (req, res) => {
+  const r = await perteDossier.annuler(req.params.id, req.body, req);
+  res.json({ success: true, message: `Perte annulée : ${r.total} DT suivent à nouveau le dossier ${r.numero}`, data: r });
 };

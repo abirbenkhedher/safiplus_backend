@@ -130,6 +130,19 @@ const depenseSchema = new mongoose.Schema({
   // ✅ Famille concernée (GSM, Informatique…) : la dépense lui est imputée dans les
   //    statistiques Bénéfice. null = dépense générale (répartie au prorata du CA).
   famille: { type: mongoose.Schema.Types.ObjectId, ref: 'Famille', default: null, index: true },
+  // ✅ Dépense DIRECTE (type REPARATION) : rattachée à un dossier de réparation précis
+  //    (main-d'œuvre externe, pièce achetée pour ce dossier…). Famille et catégorie sont
+  //    reprises du dossier. null = dépense générale (de sa famille ou de toutes).
+  //    La trésorerie la compte à sa date (dateDepense) ; le bénéfice la suit le dossier.
+  reparation: { type: mongoose.Schema.Types.ObjectId, ref: 'Reparation', default: null, index: true },
+  categorie: { type: mongoose.Schema.Types.ObjectId, ref: 'Categorie', default: null },
+  // ✅ Réparation abandonnée (jamais livrée) : le responsable constate la perte → la dépense
+  //    compte dans le bénéfice (net ET net clôturé) au mois de cette date, plus avec le dossier.
+  perte: {
+    date: { type: Date, default: null },
+    par: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    motif: { type: String, trim: true, default: '' },
+  },
 
   createdBy: {
     type: mongoose.Schema.Types.ObjectId,

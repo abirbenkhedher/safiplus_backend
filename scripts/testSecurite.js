@@ -82,7 +82,7 @@ async function main() {
       ...process.env, MONGODB_URI: URI, PORT: String(PORT), NODE_ENV: 'test',
       JWT_SECRET: SECRET, JWT_REFRESH_SECRET: SECRET_R, JWT_EXPIRES_IN: '3s', BACKUP_AUTO: 'false',
     },
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['ignore', 'ignore', 'pipe'], // stdout non lu : un tube plein bloque le serveur (Windows)
   });
   let serverErr = '';
   server.stderr.on('data', (d) => { serverErr += d; });

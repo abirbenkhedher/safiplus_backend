@@ -12,7 +12,7 @@ const CALC_TYPES = ['pourcentage', 'fixe_unite', 'forfait_intervention', 'palier
 //                        (réalisés, livrés, payés) − coût des pièces − part des dépenses
 //                        imputées à la famille (nom historique : les règles existantes gardent ce calcul)
 // benefice_net_periode : % du bénéfice net du mois (TTC) : mêmes calculs sur les réparations
-//                        REÇUES dans le mois (clôturées ou non)
+//                        RÉALISÉES dans le mois (« Sortie réparée », payées ou non ; date de livraison)
 const BASES = ['prix_vente', 'main_oeuvre', 'marge', 'cout_achat', 'benefice_net', 'benefice_net_periode'];
 const BASES_BENEFICE = ['benefice_net', 'benefice_net_periode'];
 
