@@ -26,7 +26,9 @@ const PAGES = [
   { path: '/statistiques', nom: 'Statistiques', perms: ['statistiques', 'rapports', 'rapport_commercial'] },
   { path: '/catalogue', nom: 'Catalogue', perms: ['familles', 'categories', 'objets', 'marques', 'modeles'] },
   { path: '/catalogue?onglet=types', nom: "Types d'article & qualités", perms: ['stock'] },
-  { path: '/catalogue?onglet=articles', nom: "Catalogue d'articles", perms: ['stock'] },
+  { path: '/catalogue?onglet=articles', nom: "Rayons & familles d'articles", perms: ['stock'] },
+  { path: '/statistiques?onglet=resultat', nom: 'Résultat par activité', perms: ['statistiques'] },
+  { path: '/statistiques?onglet=analyses', nom: 'Analyses des ventes', perms: ['rapport_commercial', 'rapports', 'statistiques', 'stock'] },
   { path: '/zones', nom: 'Zones', perms: ['zones', 'clients'] },
   { path: '/users', nom: 'Utilisateurs', perms: ['users'] },
   { path: '/boutiques', nom: 'Mes boutiques', owner: true },
@@ -135,8 +137,14 @@ Un article de même référence dans plusieurs boutiques est le même produit (c
 Achats → onglet « Que commander ? » : l'application regarde les ventes récentes (« Ventes analysées »), le stock et ce qui est déjà en commande, puis propose une quantité par article (« Calculer »). Un article en « Surstock » est à ne pas racheter. Cocher les lignes, choisir le fournisseur, puis « Créer les bons de commande » : ils sont créés en brouillon dans l'onglet « Bons de commande ».` },
   { module: 'commercial', titre: 'Facturer des tickets de caisse', texte: `
 Caisse → onglet « Facturation des tickets » : regrouper des tickets de comptoir dans une facture, soit « Une facture par client sur la période », soit « Une facture par journée et boutique (client passager) », ou « Une facture pour les tickets cochés ». La facture prend le même numéro de série que les factures, mais n'est pas ajoutée au chiffre d'affaires (les tickets y sont déjà). Annuler cette facture remet les tickets « non facturés ».` },
-  { titre: "Catalogue d'articles (classement facultatif pour les statistiques)", texte: `
-Configuration → Catalogue → onglet « Catalogue d'articles » : arbre libre (rayons, sous-rayons…) pour classer les articles. Dans la liste du stock : cocher des articles → « Classer dans… », ou champ « Catalogue » dans la fiche. Les chiffres par niveau sont dans Statistiques → onglet « Par catalogue ». Facultatif : sans catalogue, tout fonctionne.` },
+  { titre: "Rayons et familles d'articles", texte: `
+Catalogue → onglet « Rayons & familles d'articles » : classement facultatif sur 4 niveaux (par défaut Rayon › Famille › Catégorie › Sous-catégorie ; noms modifiables avec « Régler », ex. « Famille centralisatrice » comme Sage). Indépendant des familles de l'atelier.
+Regrouper des familles existantes : créer le rayon (ex. SILICONE), cocher les familles (Silicone Samsung, iPhone…), « Rattacher la sélection » ; même bouton avec « premier niveau » pour les retirer. Une famille est dans un seul rayon (pas de double comptage). Archiver : plus proposé dans les fiches, ventes et statistiques gardées. Classer les articles : fiche (champ « Catalogue ») ou liste du stock → cocher → « Classer dans… ». Rien n'est perdu (référence, code-barres, stock, CMUP, historique) ; les anciennes ventes suivent le nouveau classement.` },
+  { module: 'commercial', titre: 'Analyses des ventes', texte: `
+Statistiques → onglet « Analyses ». Palmarès : par article, rayon, famille, catégorie, sous-catégorie, client, vendeur ou boutique ; tri par quantité, CA, marge ou taux ; clic sur un rayon → ses familles → ses articles (« Voir tous les articles »). Filtres : période (jour, semaine, mois, trimestre, année), Seulement / Sauf des rayons ou familles, factures ou tickets, recherche. Quantités nettes des retours.
+Santé des articles (90 jours par défaut) : plus / moins vendus, plus / moins rentables, vendus à perte, stock dormant (aucune vente), faible rotation (> 90 jours de stock), à réapprovisionner (< 7 jours).
+Comparer deux périodes : écarts et évolution % = (B − A) / A, par rayon, article, client… et le résultat (CA, marge, dépenses, bénéfice).
+Graphiques, Excel (mêmes lignes que l'écran), Imprimer / PDF. Coûts, marges et valeur du stock : seulement administrateur, droits statistiques / rapports ou « Voir les marges ».` },
   { titre: 'Choisir les colonnes affichées dans un tableau', texte: `
 Au-dessus des tableaux (Réparations, Stock, Clients, Vente occasion, Dépenses, Utilisateurs, Ventes, Achats, Caisse, Paiements…) : bouton « Colonnes » → cocher les colonnes à afficher, décocher celles à cacher ; le tableau change tout de suite. Les colonnes avec un cadenas (identifiant, actions) restent toujours affichées.
 Le réglage est personnel (chaque employé a le sien) et gardé sur le compte : on le retrouve sur tous ses appareils. « Tout afficher (réinitialiser) » revient à l'affichage d'origine. Le bouton indique combien de colonnes sont affichées (ex. 5/9). L'export Excel garde toujours toutes les colonnes.` },
@@ -172,7 +180,7 @@ Le reste dû apparaît ensuite dans Clients → « Qui me doit » et dans Paieme
 - Devis : suivre avec « Accepté » / « Refusé », puis « Créer la facture » en un clic.
 - La page a un onglet par type de document (factures, devis, tickets, retours) et des filtres (période, statut, paiement, recherche).
 - Une facture validée ne se modifie plus : on la corrige par un retour / avoir.`, videos: ['page-ventes'] },
-  { module: 'commercial', titre: 'Facture : en-tête, matricule fiscal, timbre, bons de livraison', texte: `
+  { module: 'commercial', titre: 'Facture : en-tête, matricule, timbre, BL', texte: `
 Configuration → Paramètres → onglet « Atelier & stock », carte « Identité de la boutique » : nom affiché (raison sociale), adresse, téléphone, email et logo (imprimés sur les tickets de réparation et les factures). Onglet « Ventes & documents » : matricule fiscal, registre de commerce, RIB, pied de page, timbre fiscal, validité des devis, délai de paiement. « Mode complet » ajoute les bons de commande et bons de livraison. Le matricule fiscal du client se saisit dans sa fiche client.` },
   { module: 'commercial', titre: 'Caisse : ouvrir, entrée/sortie, fermer', texte: `
 - Ouvrir : Caisse → onglet « 1. Caisse » → « Ouvrir la caisse » (avec le fond de caisse). Aussi proposé au comptoir.
@@ -272,7 +280,7 @@ Annuler : motif obligatoire et montant rendu au client (0 = acompte gardé). Imp
 L'achat d'un téléphone ou PC d'occasion se fait dans « Pièces & stock » → onglet « 📱 Appareils d'occasion » → bouton « Acheter un appareil d'occasion » (aussi : bouton « Nouveau » → « Achat appareil occasion »). On saisit catégorie, marque, modèle, IMEI, état, prix d'achat, vendeur et mode de paiement.
 Le crayon d'une ligne ouvre la fiche de l'appareil : modifier les infos, ajouter un frais (pièce du stock montée ou réparation payée) qui s'ajoute à son coût, ou annuler l'achat.
 Pour le vendre : « Vente occasion » → Nouvelle vente → choisir l'appareil dans « Appareil en stock » : la vente prend son coût exact (achat + frais) et la vraie marge apparaît dans les statistiques. En stock « détaillé », une vente occasion doit obligatoirement prendre un appareil du stock.`, videos: ['vente-occasion'] },
-  { module: 'atelier', titre: 'Vente occasion : liste, filtres, dates, anciennes ventes', texte: `
+  { module: 'atelier', titre: 'Vente occasion : liste, filtres, dates', texte: `
 La page « Vente occasion » fonctionne comme la liste des réparations :
 - Cartes en haut : Total affiché, Réservés, Vendus, Reste à encaisser, Échéances dépassées.
 - Filtres, section « Périodes » : « Créée — Du / Au » (date de création de la vente) et « Remise — Du / Au » (date où le client a pris l'appareil) ; bouton « Effacer les dates ».
@@ -297,7 +305,7 @@ Menu « Rémunérations » (section Argent), onglets :
 - « Avances & paiements » : « Avance / paiement » = argent remis au réparateur (espèces, chèque, virement, carte). Le paiement est daté du jour où on paie ; il ne change pas le bénéfice des statistiques (la prime / commission est déjà déduite de son mois) et n'est pas enregistré dans la caisse.
 - « Historique » : toutes les commissions et primes, filtrées par année, mois de référence, collaborateur et statut (Calculée, Validée, Payée, Annulée).
 Un employé voit la sienne dans « Ma rémunération » et ses chiffres dans « Mon tableau de bord ».`, videos: ['remuneration-contrats', 'remuneration-regles', 'remuneration-benefice'] },
-  { module: 'atelier', titre: 'Annuler une prime, un ajustement ou un salaire (contre-écriture)', texte: `
+  { module: 'atelier', titre: 'Annuler une prime, un ajustement ou un salaire', texte: `
 Supprimer une PRIME (erreur, prime en double) : bouton rouge 🗑️ « Supprimer la prime » (onglet « Primes / ajustements » ou « Historique ») → confirmer → motif. La prime et son annulation éventuelle disparaissent des primes, des soldes et des statistiques ; la suppression est gardée dans le journal. Impossible sur une ligne « Contre-écriture » seule (supprimer la prime d'origine) ou si le mois est clôturé. Une prime déjà payée supprimée → le montant est à retenir sur le prochain paiement.
 Un ajustement ou un salaire ne se supprime pas. Pour annuler une prime, un ajustement ou un salaire en gardant la trace : Rémunérations → onglet « Primes / ajustements » → bouton rouge « Contre-écriture » (⊘) sur la ligne → écrire le motif (ex. « Date incorrecte », « Erreur de montant ») → valider.
 Cela crée une 2e ligne du même montant en NÉGATIF (libellé « Contre-écriture : motif », badge gris « Contre-écriture »), saisie aujourd'hui mais rattachée au MÊME mois de référence que la prime. Les deux lignes s'annulent : le total du réparateur revient à 0 pour cette prime, et le bénéfice de ce mois est rétabli dans les statistiques.
@@ -308,7 +316,7 @@ Exemple : prime +195 DT le 10/12, contre-écriture −195 DT le 11/12 → total 
 - La contre-écriture tombe dans le mois de référence de la prime (ex. prime de novembre annulée en décembre → corrigée dans novembre). Si ce mois est clôturé, il faut d'abord le rouvrir (Caisse → Clôtures → Rouvrir).
 - Si la prime était déjà payée, le réparateur doit ce montant : son « Solde dû » baisse (à retenir sur le prochain paiement).
 - Pour corriger une prime : contre-écriture, puis nouvelle prime correcte. On peut aussi annuler depuis l'onglet « Historique ».` },
-  { module: 'atelier', titre: 'Prime sur bénéfice (clôturé ou net, familles, Commerce)', texte: `
+  { module: 'atelier', titre: 'Prime sur bénéfice (familles, Commerce)', texte: `
 À quoi ça sert : donner à n'importe quelle date une prime calculée sur le bénéfice réellement gagné, sans attendre la fin du mois.
 Où : Rémunérations → onglet « Primes / ajustements » → bouton vert « Prime sur bénéfice » (permission « valider les commissions »).
 Étapes :
@@ -322,7 +330,7 @@ Où : Rémunérations → onglet « Primes / ajustements » → bouton vert « P
 Exemple : bénéfice VENTE PC OCCASION 780 DT, 25 % pour chacun, Rayen et Atef → 195 DT chacun, total 390 DT, il reste 390 DT.
 Règles : bénéfice nul ou négatif → prime impossible (« Pas de bénéfice sur cette période : prime impossible »). Primes plus grandes que le bénéfice → avertissement, mais possible. Une ligne de prime par personne, saisie aujourd'hui, rattachée au mois de la date « Au » et validée tout de suite. Une erreur → bouton rouge « Contre-écriture » puis refaire la prime.
 Statistiques : les primes sont retirées du bénéfice de leur source (colonne « Primes et commissions » de Bénéfice détaillé ; prime sur le total ou prime ordinaire → ligne « Primes sur bénéfice total »). Les salaires ne sont pas retirés. Une prime annulée par contre-écriture n'est plus retirée.`, videos: ['primes-benefice-cloture'] },
-  { module: 'atelier', titre: 'Commissions et primes : mois de référence, historique, corrections', texte: `
+  { module: 'atelier', titre: 'Commissions et primes : mois, historique, corrections', texte: `
 Mois de référence : une commission ou une prime appartient au mois qu'elle concerne, pas au jour du calcul.
 Exemple : le 5 décembre, on calcule les commissions de NOVEMBRE (Rémunérations → « Commissions » → Mois de référence = novembre 2026 → « Calculer novembre 2026 »). Bénéfice net clôturé de novembre 4 000 DT, commission 25 % = 1 000 DT. Dans les statistiques de NOVEMBRE : bénéfice net clôturé 4 000, primes et commissions 1 000, bénéfice final clôturé 3 000. Décembre ne change pas. Le paiement fait en décembre est seulement un mouvement d'argent (Avances & paiements).
 Une prime sur bénéfice compte dans le mois de sa date « Au » ; une prime manuelle dans son « Mois de référence ».
@@ -351,7 +359,7 @@ Sur les listes (Réparations, Vente occasion, Stock, Dépenses, Statistiques…)
 Menu « Achats » : onglet « Commandes & factures d'achat » (« Nouvelle facture » : fournisseur, n° de sa facture, mode de paiement, lignes avec article, quantité, prix, remise ; les factures en brouillon sont à valider ; pièces jointes possibles) et onglet « Fournisseurs ». Les bons de commande fournisseur sont dans la même page.`, videos: ['facture-achat'] },
 
   // ---------------- Messages d'erreur (bouton « Pourquoi ? ») ----------------
-  { erreurs: true, titre: "Messages d'erreur fréquents : cause et solution", texte: `
+  { erreurs: true, titre: "Messages d'erreur fréquents", texte: `
 - « Une caisse est déjà ouverte » : une seule caisse ouverte par boutique ; continuer avec elle, ou la fermer dans Caisse → « 1. Caisse ».
 - « Caisse fermée : ouvrez la caisse… » : le paramètre « Caisse obligatoire » est activé ; ouvrir la caisse (Caisse → « 1. Caisse » → « Ouvrir la caisse », aussi proposé au comptoir).
 - « La caisse … est encore ouverte : fermez-la avant de clôturer la journée » : d'abord « Fermer la caisse » (comptage), ensuite « Clôturer ».

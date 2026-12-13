@@ -63,6 +63,8 @@ async function seed() {
     await mk({ username: 'vend_v', role: 'COMMERCIAL', organisation: org._id, boutiques: [A._id], permissions: ['ventes', 'reglements'] });
     await mk({ username: 'other_v', role: 'ADMIN', isOwner: true, organisation: org2._id });
     await mk({ username: 'caisse_v', role: 'COMMERCIAL', organisation: org._id, boutiques: [A._id], permissions: ['comptoir'] });
+    // Magasinier : stock seulement (analyses sans coûts ni marges)
+    await mk({ username: 'mag_v', role: 'COMMERCIAL', organisation: org._id, boutiques: [A._id], permissions: ['stock'] });
     const fam = await Famille.create({ organisation: org._id, nom: 'Téléphonie' });
     const cat = await Categorie.create({ organisation: org._id, nom: 'Smartphone', famille: fam._id });
     const obj = await Objet.create({ organisation: org._id, nom: 'Téléphone' });
@@ -1529,6 +1531,141 @@ async function main() {
       } else check('Retour rapide (route)', false, r.body);
 
       await api('PUT', '/statistiques/repartition-activites', o({ body: { mode: 'aucune', depuis: '2000-01' } }));
+    }
+
+    // ---------- Cahier Commerce déc. 2026 — lots 3, 4, 5 : rayons, palmarès, santé, comparaison ----------
+    {
+      const near = (a, b, tol = 0.011) => Math.abs((Number(a) || 0) - (Number(b) || 0)) <= tol;
+      const pad = (n) => String(n).padStart(2, '0');
+      const now = new Date();
+      const jour = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+      const debutMois = `${jour.slice(0, 7)}-01`;
+      const prec = new Date(Date.UTC(now.getFullYear(), now.getMonth() - 1, 1));
+      const precDebut = prec.toISOString().slice(0, 10);
+      const precFin = new Date(Date.UTC(now.getFullYear(), now.getMonth(), 0)).toISOString().slice(0, 10);
+      const per = { from: debutMois, to: jour };
+      const tMag = (await api('POST', '/auth/login', { body: { username: 'mag_v', password: 'secret123' } })).body;
+      const TM = tMag.accessToken || tMag.token || tMag.data?.accessToken;
+      const qs = (p) => '?' + new URLSearchParams(p);
+
+      // ---- Lot 3 : rayons au-dessus des familles ----
+      let r = await api('GET', '/catalogue/parametres', { token: tOther });
+      check('Lot 3 : noms par défaut Rayon / Famille / Catégorie / Sous-catégorie (société sans classement)', r.body.data?.niveaux?.join('|') === 'Rayon|Famille|Catégorie|Sous-catégorie', r.body);
+      await api('PUT', '/catalogue/parametres', o({ body: { actif: true } }));
+      const noeud = async (nom, parent = null) => (await api('POST', '/catalogue', o({ body: { nom, parent } }))).body.data;
+      const famS = await noeud('Silicone Samsung T');
+      const famI = await noeud('Silicone iPhone T');
+      const rayonSil = await noeud('SILICONE T');
+      const rayonGl = await noeud('GLASS T');
+      const profond = await noeud('Profond T');
+      const p2 = await noeud('P2', profond._id); const p3 = await noeud('P3', p2._id); await noeud('P4', p3._id);
+      const art = async (designation, quantite, coutUnitaire, prixVente) => (await api('POST', '/stock', o({ body: { designation, typeArticle: S.ta2._id, usage: 'vente', prixVente, quantite, coutUnitaire } }))).body.data;
+      const a1 = await art('Coque Samsung A15 T', 10, 4, 11.9);
+      const a2 = await art('Coque iPhone 13 T', 10, 5, 11.9);
+      const a3 = await art('Glass Nano A15 T', 10, 2, 5.95);
+      const a4 = await art('Support X2 T', 5, 6, 23.8);
+      const a5 = await art('Écouteurs perte T', 4, 30, 23.8);
+      await api('POST', '/catalogue/classer', o({ body: { ids: [a1._id, a4._id], noeud: famS._id } }));
+      await api('POST', '/catalogue/classer', o({ body: { ids: [a2._id, a5._id], noeud: famI._id } }));
+      await api('POST', '/catalogue/classer', o({ body: { ids: [a3._id], noeud: rayonGl._id } }));
+      r = await api('POST', '/catalogue/rattacher', o({ body: { ids: [famS._id, famI._id, profond._id], parent: rayonSil._id } }));
+      const arbre = (await api('GET', '/catalogue/arbre', o())).body.data;
+      const cheminDe = (id) => arbre.find((n) => String(n._id) === String(id))?.chemin;
+      check('Lot 3 : 2 familles rattachées d\'un coup au rayon SILICONE ; famille à 4 niveaux refusée sans bloquer les autres',
+        r.status === 200 && r.body.data.deplaces === 2 && r.body.data.refus.length === 1 && /4 niveaux/.test(r.body.data.refus[0].message)
+        && cheminDe(famS._id) === 'SILICONE T › Silicone Samsung T' && cheminDe(famI._id) === 'SILICONE T › Silicone iPhone T', { r: r.body, s: cheminDe(famS._id) });
+      const fiche = await mongoose.connection.db.collection('stocks').findOne({ _id: new mongoose.Types.ObjectId(String(a1._id)) });
+      check('Lot 3 : articles, stock et coût conservés (même fiche, même classement)', String(fiche?.catalogue?._id || fiche?.catalogue) === String(famS._id) && fiche.quantite === 10, fiche && { c: fiche.catalogue, q: fiche.quantite });
+      r = await api('POST', '/catalogue/rattacher', { token: tVend, boutique: A, body: { ids: [famS._id], parent: null } });
+      check('Lot 3 : rattacher réservé au droit stock (403)', r.status === 403, r.status);
+
+      // Ventes : a1 ×3 (1 retourné), a2 ×2, a3 ×4, a5 ×1 à perte ; a4 jamais vendu
+      r = await api('POST', '/ventes/comptoir', o({ body: { prixSaisis: 'TTC', lignes: [{ stock: a1._id, quantite: 3, prixUnitaire: 11.9 }, { stock: a2._id, quantite: 2, prixUnitaire: 11.9 }, { stock: a3._id, quantite: 4, prixUnitaire: 5.95 }, { stock: a5._id, quantite: 1, prixUnitaire: 23.8 }], paiements: [{ mode: 'ESPECES', montant: 1000 }] } }));
+      const tkA = r.body.data?.ticket;
+      check('Ventes du test analyses', r.status === 201, r.body);
+      r = await api('POST', '/ventes/retour', o({ body: { nature: 'retour', numero: tkA.numero, lignes: [{ stock: a1._id, quantite: 1 }], remboursement: { mode: 'ESPECES' } } }));
+      check('Retour d\'une coque Samsung', [200, 201].includes(r.status), r.body);
+      const ht = (st) => tkA.lignes.filter((l) => String(l.stock?._id || l.stock) === String(st._id)).reduce((t, l) => t + l.montantHT, 0);
+
+      // ---- Lot 4 : palmarès ----
+      const pal = async (p, t = T) => (await api('GET', '/analyses/palmares' + qs({ ...per, ...p }), { token: t, boutique: A })).body.data;
+      const pRayon = await pal({ axe: 'niveau1', inclure: rayonSil._id });
+      const lSil = pRayon.lignes.find((x) => x.noeud === String(rayonSil._id));
+      check('Palmarès par rayon : SILICONE = 3 − 1 retour + 2 + 1 = 5 vendus, CA et coût nets du retour, stock actuel',
+        lSil && lSil.qte === 5 && near(lSil.ca_ht, ht(a1) * 2 / 3 + ht(a2) + ht(a5)) && near(lSil.cout, 2 * 4 + 2 * 5 + 30) && lSil.stock === (10 - 2) + (10 - 2) + 5 + (4 - 1), lSil);
+      const pFam = await pal({ axe: 'niveau2', inclure: rayonSil._id });
+      const somme = (k) => pFam.lignes.reduce((t, x) => t + (x[k] || 0), 0);
+      check('Clic sur le rayon → ses familles ; total du rayon = somme des familles', pFam.lignes.length === 2 && near(somme('ca_ht'), lSil.ca_ht) && somme('qte') === 5 && near(somme('marge'), lSil.marge), pFam.lignes);
+      const pArt = await pal({ axe: 'article', inclure: rayonSil._id });
+      const ida = (x) => pArt.lignes.find((l) => l.nom === x.designation);
+      check('Articles d\'un rayon directement (sans passer par les familles), invendus compris avec leur stock',
+        pArt.lignes.length === 4 && ida(a4)?.qte === 0 && ida(a4)?.stock === 5 && ida(a1)?.classement?.join(' › ') === 'SILICONE T › Silicone Samsung T', pArt.lignes.map((l) => [l.nom, l.qte, l.stock]));
+      const pExc = await pal({ axe: 'article', exclure: [rayonSil._id, rayonGl._id].join(',') });
+      check('Exclusion de 2 rayons : aucun de leurs articles', !pExc.lignes.some((l) => [a1, a2, a3, a4, a5].some((x) => x.designation === l.nom)) && pExc.lignes.length > 0, pExc.lignes.length);
+      const pAsc = await pal({ axe: 'article', inclure: rayonSil._id, tri: 'qte', ordre: 'asc' });
+      check('Tri croissant par quantité (moins vendus d\'abord)', pAsc.lignes[0].nom === a4.designation, pAsc.lignes.map((l) => l.nom));
+      const pMarge = await pal({ axe: 'article', inclure: rayonSil._id, tri: 'marge' });
+      check('Tri par marge : l\'article vendu à perte en dernier', pMarge.lignes[pMarge.lignes.length - 1].nom === a5.designation && pMarge.lignes[pMarge.lignes.length - 1].marge < 0, pMarge.lignes.map((l) => [l.nom, l.marge]));
+      const pCli = await pal({ axe: 'client' }); const pVen = await pal({ axe: 'vendeur' }); const pBou = await pal({ axe: 'boutique' }); const pTout = await pal({ axe: 'article' });
+      check('Palmarès clients / vendeurs / boutiques : même total que les articles', [pCli, pVen, pBou].every((p) => near(p.total.ca_ht, pTout.total.ca_ht)) && pVen.lignes.some((l) => /owner_v/.test(l.nom)), [pCli.total.ca_ht, pVen.total.ca_ht, pBou.total.ca_ht, pTout.total.ca_ht]);
+      const pRech = await pal({ axe: 'article', recherche: 'iphone 13 t' });
+      check('Recherche rapide', pRech.lignes.length === 1 && pRech.lignes[0].nom === a2.designation, pRech.lignes.map((l) => l.nom));
+      const pMag = await pal({ axe: 'article', inclure: rayonSil._id, tri: 'marge' }, TM);
+      check('Droits : sans autorisation, ni coût ni marge ni valeur du stock (tri par marge ignoré)', pMag && pMag.marges === false && pMag.tri === 'ca' && pMag.lignes.every((l) => !('marge' in l) && !('cout' in l) && !('valeur_stock' in l)) && !('marge' in pMag.total), pMag);
+      r = await api('GET', '/catalogue/statistiques' + qs(per), { token: TM, boutique: A });
+      check('Droits : statistiques par catalogue sans marge pour le magasinier', r.status === 200 && r.body.data.marges === false && !('marge' in r.body.data.total), r.body.data?.total);
+      r = await api('GET', '/analyses/palmares' + qs(per), { token: tVend, boutique: A });
+      check('Droits : un vendeur n\'a pas accès aux analyses (403)', r.status === 403, r.status);
+
+      // Excel = données affichées
+      const ExcelJS = req('node_modules/exceljs');
+      const xl = async (url) => {
+        const res = await fetch(BASE + url, { headers: { Authorization: `Bearer ${T}`, 'X-Boutique-Id': String(A) } });
+        const wb = new ExcelJS.Workbook(); await wb.xlsx.load(Buffer.from(await res.arrayBuffer()));
+        return { ct: res.headers.get('content-type'), wb };
+      };
+      const xp = await xl('/analyses/palmares' + qs({ ...per, axe: 'article', inclure: rayonSil._id, format: 'xlsx' }));
+      const ws = xp.wb.worksheets[0];
+      const caCol = ws.getRow(1).values.indexOf('CA HT');
+      let caXl = 0; for (let i = 2; i < ws.rowCount; i++) caXl += Number(ws.getRow(i).getCell(caCol).value) || 0;
+      check('Export Excel du palmarès : mêmes lignes et même CA que l\'écran', /spreadsheet/.test(xp.ct) && ws.rowCount === pArt.lignes.length + 2 && near(caXl, pArt.total.ca_ht) && ws.getRow(ws.rowCount).getCell(1).value === 'Total', { rows: ws.rowCount, caXl, ca: pArt.total.ca_ht });
+
+      // ---- Lot 4 : santé des articles ----
+      const sa = (await api('GET', '/analyses/sante' + qs({ ...per, inclure: [rayonSil._id, rayonGl._id].join(',') }), o())).body.data;
+      const so = (x) => sa.articles.find((l) => l.nom === x.designation);
+      check('Santé : support jamais vendu = stock dormant ; écouteurs vendus à perte',
+        so(a4)?.observation === 'dormant' && so(a4)?.vendus === 0 && so(a5)?.a_perte === true && sa.resume.dormant >= 1 && sa.resume.a_perte >= 1, sa.articles.map((l) => [l.nom, l.observation, l.a_perte]));
+      check('Santé : jours de stock = stock ÷ ventes par jour', near(so(a3).couverture_jours, Math.round((6 / (4 / sa.periode.jours)) * 10) / 10, 0.11), [so(a3), sa.periode.jours]);
+      const xs = await xl('/analyses/sante' + qs({ ...per, inclure: rayonSil._id, observation: 'dormant', format: 'xlsx' }));
+      check('Export Excel santé : seulement la vue choisie (dormants)', xs.wb.worksheets[0].rowCount === 1 + sa.articles.filter((a) => a.observation === 'dormant' && a.classement[0] === 'SILICONE T').length, xs.wb.worksheets[0].rowCount);
+
+      // ---- Lot 5 : évolution et comparaison ----
+      const ev = (await api('GET', '/analyses/evolution' + qs({ ...per, inclure: rayonSil._id, pas: 'jour' }), o())).body.data;
+      check('Évolution : somme des points = total du palmarès', near(ev.points.reduce((t, p) => t + p.ca_ht, 0), lSil.ca_ht) && ev.points.length >= 1, ev);
+      const cp = (await api('GET', '/analyses/comparaison' + qs({ from: precDebut, to: precFin, from2: debutMois, to2: jour, axe: 'niveau2', inclure: rayonSil._id, activite: 'commerce' }), o())).body.data;
+      const lS = cp.lignes.find((l) => l.noeud === String(famS._id));
+      check('Comparaison mois précédent / mois en cours : A = 0, B = ventes ; écart juste',
+        cp && near(cp.total.b.ca_ht, lSil.ca_ht) && cp.total.a.ca_ht === 0 && lS && lS.a.qte === 0 && lS.b.qte === 2 && near(lS.ecart.ca_ht, lS.b.ca_ht), cp && { t: cp.total, lS });
+      const fin2 = (await api('GET', '/statistiques/financier' + qs({ from: debutMois, to: jour }), o())).body.data;
+      const iCa = cp.indicateurs?.find((x) => x.cle === 'ca');
+      const iBn = cp.indicateurs?.find((x) => x.cle === 'benefice_net');
+      check('Comparaison : indicateurs financiers (CA, marge, dépenses, bénéfice) = onglet Résultat',
+        iCa && near(iCa.b, fin2.commerce.ca) && near(iBn.b, fin2.commerce.benefice_net) && cp.indicateurs.length === 5, cp.indicateurs);
+      const ex = (x, y) => (x ? Math.round(((y - x) / Math.abs(x)) * 1000) / 10 : null);
+      check('Comparaison : évolution % = (B − A) / A', cp.indicateurs.every((x) => x.evolution === ex(x.a, x.b) || (x.a === 0 && x.evolution === (x.b ? null : 0))), cp.indicateurs);
+      const cpMag = (await api('GET', '/analyses/comparaison' + qs({ from: precDebut, to: precFin, from2: debutMois, to2: jour, axe: 'article' }), { token: TM, boutique: A })).body.data;
+      check('Comparaison sans droits : ni indicateurs financiers ni marges', cpMag && cpMag.indicateurs === null && cpMag.lignes.every((l) => !('marge' in l.b)), cpMag && cpMag.indicateurs);
+      const xc = await xl('/analyses/comparaison' + qs({ from: precDebut, to: precFin, from2: debutMois, to2: jour, axe: 'niveau2', inclure: rayonSil._id, format: 'xlsx' }));
+      check('Export Excel de la comparaison (indicateurs + détail)', xc.wb.worksheets.length === 2 && xc.wb.worksheets[1].rowCount === cp.lignes.length + 1, xc.wb.worksheets.map((w) => [w.name, w.rowCount]));
+
+      // ---- Lot 3 : archivage ----
+      r = await api('PUT', `/catalogue/${rayonGl._id}`, o({ body: { isActive: false } }));
+      const r2 = await api('POST', '/catalogue/classer', o({ body: { ids: [a3._id], noeud: rayonGl._id } }));
+      const pGl = await pal({ axe: 'niveau1', inclure: rayonGl._id });
+      check('Archiver un rayon : plus de classement dedans, mais ses ventes et ses articles restent dans les statistiques',
+        r.status === 200 && r2.status === 400 && /archivé/.test(r2.body.message || '') && pGl.lignes[0]?.qte === 4 && pGl.lignes[0]?.archive === true, { r2: r2.body, l: pGl.lignes[0] });
+      r = await api('POST', '/catalogue/rattacher', o({ body: { ids: [famI._id], parent: null } }));
+      check('Retirer une famille de son rayon (retour au premier niveau)', r.status === 200 && r.body.data.deplaces === 1, r.body);
     }
   } finally {
     server.kill();

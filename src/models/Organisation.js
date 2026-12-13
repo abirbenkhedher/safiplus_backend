@@ -28,7 +28,7 @@ const organisationSchema = new mongoose.Schema({
   //    FACULTATIF, pour les statistiques détaillées. Noms des niveaux au choix de la société.
   catalogue: {
     actif: { type: Boolean, default: false },
-    niveaux: { type: [String], default: () => ['Famille', 'Catégorie', 'Sous-catégorie', 'Gamme'] },
+    niveaux: { type: [String], default: () => ['Rayon', 'Famille', 'Catégorie', 'Sous-catégorie'] },
   },
   // ✅ Répartition des dépenses GÉNÉRALES (sans famille) entre les familles, dans les statistiques :
   //    ca = au prorata du CA (défaut) ; egal = parts égales entre familles actives ; fixe = % par famille

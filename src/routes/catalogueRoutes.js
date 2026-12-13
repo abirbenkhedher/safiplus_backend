@@ -24,6 +24,12 @@ router.get('/statistiques', requireAuth, requireAnyPermission(['rapport_commerci
   const { rangeFromQuery } = require('../utils/appError');
   const [from, to] = rangeFromQuery(req.query);
   const r = await statsCatalogue({ from, to });
+  // ✅ Coûts et marges : seulement pour les personnes autorisées (même règle que les analyses)
+  if (!require('../services/analysesVentesService').voitMarges(req.user)) {
+    const sans = (x) => { if (x) { delete x.cout; delete x.marge; delete x.tauxMarge; } return x; };
+    r.noeuds.forEach(sans); r.articles.forEach(sans); sans(r.total); sans(r.nonClasses);
+    r.marges = false;
+  } else r.marges = true;
   if (req.query.format === 'xlsx') {
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', 'attachment; filename="ventes-par-catalogue.xlsx"');
@@ -58,6 +64,12 @@ router.post('/classer', requireAuth, requirePermission('stock'), async (req, res
     message: `${r.modifies} article(s) classé(s) dans ${cible}${r.autresBoutiques ? ` + ${r.autresBoutiques} fiche(s) dans les autres boutiques` : ''}`,
     data: { modifies: r.modifies, autresBoutiques: r.autresBoutiques, cible: r.cible },
   });
+});
+// ✅ Rattacher plusieurs niveaux (familles…) sous un même rayon, ou les en retirer (parent null)
+router.post('/rattacher', requireAuth, requirePermission('stock'), async (req, res) => {
+  const r = await svc.rattacher(req.body || {});
+  const ou = r.cible ? `sous « ${r.cible.chemin} »` : 'au premier niveau';
+  res.json({ success: true, message: `${r.deplaces} rattaché(s) ${ou}${r.refus.length ? ` · ${r.refus.length} refusé(s)` : ''}`, data: r });
 });
 router.put('/:id', requireAuth, requirePermission('stock'), async (req, res) => {
   const n = await svc.modifier(req.params.id, req.body || {});

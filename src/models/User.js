@@ -53,6 +53,7 @@ const AVAILABLE_MODULES = [
   'comptoir',                // vente comptoir (ticket + encaissement immédiat)
   'caisse',                  // ouverture / mouvements / fermeture de la caisse
   'rapport_commercial',      // rapport commercial (CA, TVA, encaissements) + export Excel
+  'voir_marges',             // voir coûts d'achat, marges et valeur du stock dans les analyses
 ];
 
 // ============================================================

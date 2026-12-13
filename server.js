@@ -29,6 +29,7 @@ const depensesRoutes = require('./src/routes/depensesRoutes');
 const commandeFournisseurRoutes = require('./src/routes/commandeFournisseurRoutes');
 const achatRoutes = require('./src/routes/achatRoutes');
 const catalogueRoutes = require('./src/routes/catalogueRoutes');
+const analysesRoutes = require('./src/routes/analysesRoutes');
 const stockRoutes = require('./src/routes/stockRoutes');
 const typeArticleRoutes = require('./src/routes/typeArticlesRoutes');
 const organisationRoutes = require('./src/routes/organisationRoutes');
@@ -117,6 +118,7 @@ app.use('/api/depenses', depensesRoutes);
 app.use('/api/commandes-fournisseurs', commandeFournisseurRoutes); // ✅ bons de commande fournisseur
 app.use('/api/achats', achatRoutes); // ✅ réceptions, dette et règlements fournisseur, retours
 app.use('/api/catalogue', catalogueRoutes); // ✅ §2.3 catalogue d'articles (arbre facultatif)
+app.use('/api/analyses', analysesRoutes); // ✅ palmarès, santé des articles, comparaison (cahier déc. 2026)
 app.use('/api/stock', stockRoutes);
 app.use('/api/typearticles',typeArticleRoutes);
 app.use('/api/organisations', organisationRoutes);

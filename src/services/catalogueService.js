@@ -21,10 +21,16 @@ const orgId = () => {
 };
 
 // ---------- Paramètres (par société) ----------
-const NIVEAUX_DEFAUT = ['Famille', 'Catégorie', 'Sous-catégorie', 'Gamme'];
+// ✅ Cahier Commerce déc. 2026 (Partie III) : Rayon › Famille › Catégorie › Sous-catégorie.
+//    (« Rayon » plutôt que « Catalogue » : la page du menu s'appelle déjà Catalogue.)
+const NIVEAUX_DEFAUT = ['Rayon', 'Famille', 'Catégorie', 'Sous-catégorie'];
+const ANCIENS_NIVEAUX = ['Famille', 'Catégorie', 'Sous-catégorie', 'Gamme'];
 const parametres = async () => {
   const org = await Organisation.findById(orgId()).select('catalogue').lean();
-  const niveaux = (org?.catalogue?.niveaux?.length === MAX ? org.catalogue.niveaux : NIVEAUX_DEFAUT);
+  let niveaux = (org?.catalogue?.niveaux?.length === MAX ? org.catalogue.niveaux : NIVEAUX_DEFAUT);
+  // Anciens noms par défaut jamais utilisés (aucun niveau créé) : nouveaux noms. Une société qui
+  // a déjà un arbre garde ses noms (son 1er niveau est peut-être déjà une « Famille »).
+  if (niveaux.join('|') === ANCIENS_NIVEAUX.join('|') && !(await NoeudCatalogue.exists({}))) niveaux = NIVEAUX_DEFAUT;
   return { actif: !!org?.catalogue?.actif, niveaux };
 };
 
@@ -149,7 +155,7 @@ const supprimer = async (id) => {
   if (!n) throw new AppError('Nœud introuvable', 404);
   if (await NoeudCatalogue.exists({ parent: _id })) throw new AppError('Ce niveau contient des sous-niveaux : supprimez-les ou déplacez-les d\'abord', 409);
   const nb = await Stock.collection.countDocuments({ organisation: orgId(), catalogue: _id });
-  if (nb) throw new AppError(`${nb} article(s) sont classés ici : reclassez-les d'abord, ou désactivez ce niveau`, 409);
+  if (nb) throw new AppError(`${nb} article(s) sont classés ici : reclassez-les d'abord, ou archivez ce niveau`, 409);
   await NoeudCatalogue.deleteOne({ _id });
   return n;
 };
@@ -166,7 +172,7 @@ const classer = async ({ ids, noeud, toutesBoutiques = false }) => {
   if (noeud) {
     const n = await NoeudCatalogue.findById(oid(noeud, 'Nœud du catalogue')).lean();
     if (!n) throw new AppError('Nœud introuvable', 404);
-    if (!n.isActive) throw new AppError('Ce niveau du catalogue est désactivé');
+    if (!n.isActive) throw new AppError('Ce niveau est archivé : réactivez-le pour y classer des articles');
     cible = n;
   }
   const nouveau = cible?._id || null;
@@ -195,4 +201,26 @@ const classer = async ({ ids, noeud, toutesBoutiques = false }) => {
   return { modifies: detail.length - autres, autresBoutiques: autres, cible, detail };
 };
 
-module.exports = { parametres, majParametres, arbre, sousArbre, creer, modifier, supprimer, classer, NIVEAUX_DEFAUT };
+/**
+ * ✅ Rattacher plusieurs niveaux d'un coup sous un même parent (null = premier niveau) :
+ * ex. cocher Silicone Samsung, iPhone, Huawei, Xiaomi → les mettre sous le rayon « SILICONE ».
+ * Chaque niveau garde ses sous-niveaux et ses articles. Les refus (profondeur, doublon…) sont
+ * listés sans bloquer les autres.
+ */
+const rattacher = async ({ ids, parent }) => {
+  const liste = [...new Set((Array.isArray(ids) ? ids : []).map(String))].filter((x) => mongoose.isValidObjectId(x)).slice(0, 500);
+  if (!liste.length) throw new AppError('Cochez au moins un niveau à rattacher');
+  const cible = parent ? await chargerParent(parent) : null;
+  if (cible && cible.isActive === false) throw new AppError("Ce niveau est archivé : réactivez-le d'abord");
+  let deplaces = 0; let deja = 0;
+  const refus = [];
+  for (const id of liste) {
+    const n = await NoeudCatalogue.findById(id).select('nom chemin parent').lean();
+    if (!n) { refus.push({ _id: id, nom: '?', message: 'Introuvable' }); continue; }
+    if (String(n.parent || '') === String(cible?._id || '')) { deja += 1; continue; }
+    try { await modifier(id, { parent: cible?._id || null }); deplaces += 1; } catch (e) { refus.push({ _id: id, nom: n.chemin, message: e.message }); }
+  }
+  return { deplaces, deja, refus, cible: cible ? { _id: cible._id, chemin: cible.chemin } : null };
+};
+
+module.exports = { parametres, majParametres, arbre, sousArbre, creer, modifier, supprimer, classer, rattacher, NIVEAUX_DEFAUT };
