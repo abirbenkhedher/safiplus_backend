@@ -35,6 +35,8 @@ router.post('/reparation/:id/perte/annuler', requireAuth, requirePermission('ope
 router.get('/:id', requireAuth, canRead, depensesController.getOne);
 router.post('/', requireAuth, canWrite, depensesController.create);
 router.put('/:id', requireAuth, canWrite, depensesController.update);
+// ✅ Activité de la dépense (Atelier / Commerce / Charges communes), même après validation
+router.put('/:id/affectation', requireAuth, canWrite, depensesController.changerAffectation);
 router.delete('/:id', requireAuth, canWrite, depensesController.delete);
 
 // ✅ Facture d'achat : validation / annulation

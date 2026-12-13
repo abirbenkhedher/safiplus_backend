@@ -36,6 +36,17 @@ const organisationSchema = new mongoose.Schema({
     mode: { type: String, enum: ['ca', 'egal', 'fixe'], default: 'ca' },
     parts: [{ _id: false, famille: { type: mongoose.Schema.Types.ObjectId, ref: 'Famille' }, pct: { type: Number, min: 0, max: 100 } }],
   },
+  // ✅ Répartition des CHARGES COMMUNES entre Atelier et Commerce (services/resultatActivitesService.js),
+  //    par mois de départ : la règle d'un mois reste celle qui était en vigueur (historique).
+  //    Vide = « aucune » (déduites seulement du résultat global).
+  repartitionActivites: [{
+    _id: false,
+    depuis: { type: String, required: true },           // AAAA-MM
+    mode: { type: String, enum: ['aucune', 'fixe', 'ca', 'marge'], required: true },
+    pctAtelier: { type: Number, default: null, min: 0, max: 100 }, // mode fixe
+    le: { type: Date, default: Date.now },
+    par: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  }],
   // ✅ Nombre maximum d'utilisateurs actifs (0 = illimité)
   maxUtilisateurs: { type: Number, default: 0, min: 0 },
   // ✅ Abonnement (géré par le super admin). dateFin null = sans échéance (organisations existantes).

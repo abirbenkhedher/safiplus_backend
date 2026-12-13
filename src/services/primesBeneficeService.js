@@ -71,6 +71,7 @@ const primesParSource = async (from, to, filtre = {}) => {
   const occasionCats = new Map();
   let occasionM = 0;
   let totalM = 0;
+  let commerceM = 0; // ✅ primes sur bénéfice du Commerce : hors bénéfice de l'atelier
   const ajouter = (map, k, m) => map.set(k, (map.get(k) || 0) + m);
   for (const p of primes) {
     const m = toM(p.montant);
@@ -94,9 +95,10 @@ const primesParSource = async (from, to, filtre = {}) => {
     } else if (s?.cible === 'occasion' && s.categorie) {
       ajouter(occasionCats, String(s.categorie), m);
     } else if (s?.cible === 'occasion') occasionM += m;
+    else if (s?.cible === 'commerce') commerceM += m;
     else totalM += m;
   }
-  return { familles, categoriesRep, occasionM, occasionCats, totalM, nb: primes.length };
+  return { familles, categoriesRep, occasionM, occasionCats, totalM, commerceM, nb: primes.length };
 };
 
 /** Primes des familles de réparation (familles + catégories). */
@@ -106,9 +108,10 @@ const sommeFamillesM = (p) => [...p.familles.values()].reduce((t, m) => t + m, 0
 // ------------------------------------------------------------
 // Aperçu : bénéfice réel d'une source sur [du, au] (commissions et primes déjà données déduites)
 // ------------------------------------------------------------
-const CIBLES = ['famille', 'occasion', 'total', 'selection'];
+const CIBLES = ['famille', 'occasion', 'total', 'selection', 'commerce'];
 const BASES = ['cloture', 'net'];
 const OCC = 'VENTE_OCCASION';
+const r3c = (n) => Math.round((Number(n) || 0) * 1000) / 1000;
 const isJour = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
 const liste = (v) => (Array.isArray(v) ? v : v === undefined || v === null || v === '' ? [] : String(v).split(',')).map(String).filter(Boolean);
 
@@ -154,7 +157,7 @@ const lireSource = async ({ cible, famille, categorie, familles, categories, bas
     if (!c) throw new AppError('Catégorie occasion introuvable', 404);
     return { cible, base: b, famille: null, categorie: c._id, nom: c.nom };
   }
-  if (cible !== 'famille') return { cible, base: b, famille: null, categorie: null, nom: cible === 'occasion' ? 'Vente occasion' : 'Bénéfice total' };
+  if (cible !== 'famille') return { cible, base: b, famille: null, categorie: null, nom: cible === 'occasion' ? 'Vente occasion' : cible === 'commerce' ? 'Commerce' : 'Bénéfice total' };
   if (!mongoose.isValidObjectId(famille)) throw new AppError('Famille invalide');
   const f = await Famille.findById(famille).select('nom').lean();
   if (!f) throw new AppError('Famille introuvable', 404);
@@ -192,6 +195,19 @@ const apercu = async (q) => {
   }
   if (du > au) throw new AppError('La date « du » doit précéder la date « au »');
 
+  // ✅ Commerce : bénéfice du Commerce (ventes d'articles − coût − dépenses − part des charges
+  //    communes − primes déjà données) ; une vente est acquise à sa date : clôturé = net
+  if (source.cible === 'commerce') {
+    const f = await require('./resultatActivitesService').financier(du, au);
+    const c = f.commerce;
+    return {
+      source, du, au, base: source.base, nb: c.nb_documents || 0, ca: c.ca, marge_directe: c.marge_brute,
+      depenses: r3c(c.depenses_affectees + c.charges_communes), benefice_net: c.benefice_net,
+      primes_deja: c.primes_commissions, benefice: c.benefice_final,
+      elements: [{ type: 'commerce', id: 'COMMERCE', benefice: c.benefice_final, nb: c.nb_documents || 0 }],
+      derniere_fin: fin ? fin.toISOString().slice(0, 10) : null, du_conseille: lendemain,
+    };
+  }
   const stats = await require('./statistiquesService').getBeneficeFamilles(du, au);
   // Lignes du Bénéfice détaillé concernées
   const ligneDe = (e) => {

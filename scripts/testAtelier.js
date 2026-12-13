@@ -1111,6 +1111,79 @@ async function main() {
       await api('PUT', '/atelier/parametres', o({ body: { prixTTC: prixTTCAvant !== false } }));
     }
 
+    // ---------- Affectation des dépenses : Atelier / Commerce / Charges communes (cahier Commerce déc. 2026, lot 1) ----------
+    {
+      const near = (a, b, tol = 0.02) => Math.abs((Number(a) || 0) - (Number(b) || 0)) <= tol;
+      const qs = '?' + new URLSearchParams(range);
+      const ben = async () => (await api('GET', '/statistiques/benefice' + qs, o())).body;
+      const dStats = async () => (await api('GET', '/depenses/stats?' + new URLSearchParams({ dateDebut: range.from, dateFin: range.to }), o())).body.data;
+      const avant = await ben();
+      const sAvant = await dStats();
+      const fams = (await api('GET', '/familles', o())).body.data;
+      const tel = fams.find((x) => x.nom === 'Téléphonie');
+
+      const dAt = await api('POST', '/depenses', o({ body: { type: 'DIVERSE', categorieDiverse: 'Fourniture', montant: 11, dateDepense: jour } }));
+      check('Affectation par défaut : Atelier', dAt.status === 201 && dAt.body.data.affectation === 'ATELIER', dAt.body);
+      const dCo = await api('POST', '/depenses', o({ body: { type: 'DIVERSE', categorieDiverse: 'Autre', montant: 200, affectation: 'COMMERCE', famille: tel._id, dateDepense: jour } }));
+      check('Dépense Commerce : famille de l\'atelier retirée', dCo.status === 201 && dCo.body.data.affectation === 'COMMERCE' && dCo.body.data.famille === null, dCo.body);
+      const dCm = await api('POST', '/depenses', o({ body: { type: 'DIVERSE', categorieDiverse: 'Loyer', montant: 300, affectation: 'COMMUNE', dateDepense: jour } }));
+      check('Dépense commune enregistrée', dCm.status === 201 && dCm.body.data.affectation === 'COMMUNE', dCm.body);
+      r = await api('POST', '/depenses', o({ body: { type: 'REPARATION', montant: 5, affectation: 'COMMERCE' } }));
+      check('Dépense Réparation affectée au Commerce refusée (400)', r.status === 400, r.body);
+      r = await api('POST', '/depenses', o({ body: { type: 'DIVERSE', categorieDiverse: 'Autre', montant: 5, affectation: 'XYZ' } }));
+      check('Affectation inconnue refusée (400)', r.status === 400, r.body);
+      // Facture d'achat Commerce : ligne hors stock (emballages 20) + ligne stock (marchandise)
+      const art = ((await api('GET', '/stock?limit=1', o())).body.data || [])[0];
+      const faC = (await api('POST', '/depenses', o({ body: {
+        type: 'ACHAT', affectation: 'COMMERCE', dateDepense: jour,
+        lignes: [{ designation: 'Emballages', quantite: 4, prixUnitaire: 5 }, ...(art ? [{ stock: art._id, quantite: 1, prixUnitaire: 9 }] : [])],
+      } }))).body.data;
+      r = await api('POST', `/depenses/${faC._id}/validate`, o());
+      check('Facture d\'achat Commerce validée', r.status === 200 && r.body.data.affectation === 'COMMERCE', r.body);
+
+      const apres = await ben();
+      check('Statistiques Atelier : la dépense Commerce (200) et l\'achat hors stock Commerce (20) et charge commune non répartie (300) non déduits ; Atelier 11 déduite',
+        near(apres.depenses_diverse - avant.depenses_diverse, 11) && near(apres.achats_hors_stock - avant.achats_hors_stock, 0)
+        && near(apres.benefice_net - avant.benefice_net, -11), [avant.depenses_diverse, apres.depenses_diverse, avant.achats_hors_stock, apres.achats_hors_stock]);
+      const sApres = await dStats();
+      const dif = (a) => (sApres.parAffectation?.[a]?.total || 0) - (sAvant.parAffectation?.[a]?.total || 0);
+      check('Dépenses par activité : Atelier +11, Commerce +220 (200 + emballages, marchandise exclue), Communes +300',
+        near(dif('ATELIER'), 11) && near(dif('COMMERCE'), 220) && near(dif('COMMUNE'), 300), sApres.parAffectation);
+
+      // Filtres
+      const ids = async (p) => ((await api('GET', '/depenses?' + new URLSearchParams({ limit: 'all', ...p }), o())).body.data || []).map((x) => String(x._id));
+      const lCo = await ids({ affectation: 'COMMERCE' });
+      const lAt = await ids({ affectation: 'ATELIER' });
+      const lLoyer = await ids({ categorieDiverse: 'Loyer', affectation: 'COMMUNE' });
+      check('Filtres activité / catégorie (anciennes dépenses = Atelier)',
+        lCo.includes(dCo.body.data._id) && lCo.includes(String(faC._id)) && !lCo.includes(dAt.body.data._id)
+        && lAt.includes(dAt.body.data._id) && !lAt.includes(dCm.body.data._id) && lAt.length > 1 && lLoyer.includes(dCm.body.data._id) && !lLoyer.includes(dAt.body.data._id),
+        { lCo: lCo.length, lAt: lAt.length, lLoyer });
+
+      // Changer l'affectation (même sur une facture validée) + historique
+      r = await api('PUT', `/depenses/${faC._id}/affectation`, o({ body: { affectation: 'COMMUNE' } }));
+      check('Affectation d\'une facture d\'achat validée modifiable', r.status === 200 && r.body.data.affectation === 'COMMUNE' && r.body.data.statut === 'validee', r.body);
+      r = await api('PUT', `/depenses/${dCo.body.data._id}`, o({ body: { affectation: 'ATELIER', famille: tel._id } }));
+      check('Dépense Commerce repassée à l\'Atelier avec une famille', r.status === 200 && r.body.data.affectation === 'ATELIER' && String(r.body.data.famille) === String(tel._id), r.body);
+      const h = (await api('GET', `/history/entity/Depense/${dCo.body.data._id}`, o())).body.data || [];
+      const hAff = h.find((x) => x.changes?.affectation);
+      check('Historique : ancienne et nouvelle affectation, auteur',
+        hAff && hAff.changes.affectation.old === 'COMMERCE' && hAff.changes.affectation.new === 'ATELIER' && !!hAff.user && /Commerce → Atelier/.test(hAff.comment || ''), h);
+      const fin = await ben();
+      check('Après reclassement : la dépense de 200 est déduite de l\'Atelier',
+        near(fin.depenses_diverse - avant.depenses_diverse, 211), [avant.depenses_diverse, fin.depenses_diverse]);
+
+      // Société sans module Commerce : tout va à l'Atelier, quel que soit le choix
+      const orgId = (await mongoose.connection.db.collection('depenses').findOne({ _id: new mongoose.Types.ObjectId(String(dAt.body.data._id)) })).organisation;
+      await mongoose.connection.db.collection('organisations').updateOne({ _id: orgId }, { $set: { 'modules.commercial': false } });
+      r = await api('POST', '/depenses', o({ body: { type: 'DIVERSE', categorieDiverse: 'Autre', montant: 1, affectation: 'COMMERCE' } }));
+      check('Société sans Commerce : dépense forcée en Atelier', r.status === 201 && r.body.data.affectation === 'ATELIER', r.body);
+      await mongoose.connection.db.collection('organisations').updateOne({ _id: orgId }, { $set: { 'modules.commercial': true } });
+      const nettoyer = [dAt, dCo, dCm, r].map((x) => x.body.data._id);
+      for (const id of nettoyer) await api('DELETE', `/depenses/${id}`, o());
+      await api('POST', `/depenses/${faC._id}/annuler`, o({ body: { motif: 'fin du test' } }));
+    }
+
     // ---------- Rapports ----------
     r = await api('GET', '/rapports/consommations?' + new URLSearchParams({ ...range, groupBy: 'reparateur' }), o());
     check('Rapport consommations par réparateur', r.status === 200 && r.body.data.lignes.length > 0, r.body);

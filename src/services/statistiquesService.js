@@ -1063,7 +1063,7 @@ const dayExpr = (field) => ({ $dateToString: { format: "%Y-%m-%d", date: field }
 //                           → CA potentiel, jamais ajouté au CA réalisé
 // Coûts des pièces et commissions : ceux des réparations retenues ; dépenses : celles de la période
 // (identiques dans les deux modes).
-const baseBenefice = async (from, to, mode = "realise") => {
+const baseBenefice = async (from, to, mode = "realise", opts = {}) => {
   const Commission = require("../models/Commission");
   const { filtreRealise, filtreReparesNonLivres, DATE_REALISATION } = require("./reparationsRealisees");
   const start = new Date(from);
@@ -1162,6 +1162,8 @@ const baseBenefice = async (from, to, mode = "realise") => {
       $match: {
         isDeleted: false, statut: { $ne: "annulee" },
         type: { $in: ["REPARATION", "DIVERSE"] }, dateDepense: { $gte: start, $lte: end },
+        // ✅ Commerce : jamais sur l'Atelier ; charges communes : seulement leur quote-part (ci-dessous)
+        affectation: { $nin: ["COMMERCE", "COMMUNE"] },
         reparation: null, // ✅ les dépenses d'un dossier suivent le dossier (2b), pas leur date
       },
     },
@@ -1174,7 +1176,10 @@ const baseBenefice = async (from, to, mode = "realise") => {
     { $unwind: "$lignes" },
     {
       $group: {
-        _id: { famille: "$famille", jour: dayExpr("$dateDepense"), stock: { $ne: [{ $ifNull: ["$lignes.stock", null] }, null] } },
+        _id: {
+          famille: "$famille", jour: dayExpr("$dateDepense"), stock: { $ne: [{ $ifNull: ["$lignes.stock", null] }, null] },
+          horsAtelier: { $in: ["$affectation", ["COMMERCE", "COMMUNE"]] },
+        },
         // coût HT (anciennes factures sans TVA : montant de la ligne)
         total: { $sum: { $ifNull: ["$lignes.coutHT", { $ifNull: ["$lignes.montant", 0] }] } },
         count: { $sum: 1 },
@@ -1194,9 +1199,16 @@ const baseBenefice = async (from, to, mode = "realise") => {
       perte: true, categorie: catMap.get(String(d._id.categorie))?.nom || "Sans catégorie",
     })),
     ...depAgg.map((d) => ({ cle: d._id.famille ? String(d._id.famille) : null, type: d._id.type, jour: d._id.jour, total: d.total, count: d.count })),
-    ...achAgg.filter((a) => !a._id.stock)
+    ...achAgg.filter((a) => !a._id.stock && !a._id.horsAtelier)
       .map((a) => ({ cle: a._id.famille ? String(a._id.famille) : null, type: "ACHAT_HORS_STOCK", jour: a._id.jour, total: a.total, count: a.count })),
   ];
+  // ✅ Charges communes : quote-part de l'Atelier selon la règle de la société (rien si « aucune »)
+  //    → dépenses générales (réparties entre familles comme les autres)
+  let communes = null;
+  if (!opts.sansCommunes) {
+    communes = await require("./resultatActivitesService").quotePart(from, to);
+    for (const l of communes.lignesAtelier) depenses.push({ cle: null, type: l.type, jour: l.jour, total: l.total, count: l.count, commune: true });
+  }
   const achatsStock = achAgg.filter((a) => a._id.stock).reduce((s, a) => s + a.total, 0);
 
   // Noms des familles citées par des dépenses (même sans réparation sur la période)
@@ -1211,8 +1223,9 @@ const baseBenefice = async (from, to, mode = "realise") => {
     fams.forEach((f) => nomsFamilles.set(String(f._id), f.nom));
   }
 
-  return { reps, depenses, achatsStock, nomsFamilles, repartition };
+  return { reps, depenses, achatsStock, nomsFamilles, repartition, communes };
 };
+exports._baseBenefice = baseBenefice;
 
 /** Totaux d'une base (période complète). */
 const totauxBenefice = ({ reps, depenses }) => {
@@ -1381,7 +1394,7 @@ exports.getBenefice = async (from, to) => {
   const start = new Date(from);
   const end = new Date(to + "T23:59:59.999Z");
   const topDepenses = await Depense.aggregate([
-    { $match: { isDeleted: false, statut: { $ne: "annulee" }, type: { $in: ["REPARATION", "DIVERSE"] }, dateDepense: { $gte: start, $lte: end } } },
+    { $match: { isDeleted: false, statut: { $ne: "annulee" }, type: { $in: ["REPARATION", "DIVERSE"] }, affectation: { $ne: "COMMERCE" }, dateDepense: { $gte: start, $lte: end } } },
     { $lookup: { from: "familles", localField: "famille", foreignField: "_id", as: "fam" } },
     { $unwind: { path: "$fam", preserveNullAndEmptyArrays: true } },
     {
@@ -1731,6 +1744,8 @@ exports.getBeneficeFamilles = async (from, to) => {
   }
   return {
     periode: { from, to }, ...R, totaux, familles,
+    // ✅ Charges communes Atelier / Commerce : quote-part comprise dans les dépenses générales
+    charges_communes: rec.communes ? { total: rec.communes.total, atelier: rec.communes.atelier, commerce: rec.communes.commerce, non_reparti: rec.communes.non_reparti, mois: rec.communes.mois } : null,
     famille_occasion: familleOccasion,
     totaux_avec_occasion: totauxAvecOccasion,
     primes: { familles: primesFamilles, occasion: familleOccasion?.primes || 0, total: primesTotal, nb: pr.nb },

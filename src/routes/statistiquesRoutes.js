@@ -46,6 +46,31 @@ router.put("/repartition-depenses", require("../middleware/auth").requireAdmin, 
   res.json({ success: true, message: "Répartition des dépenses générales enregistrée", data });
 });
 
+// ✅ Résultat par activité : Atelier / Commerce / Global (cahier Commerce déc. 2026)
+const resultat = require("../services/resultatActivitesService");
+const periode = (req) => {
+  const jourValide = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ""));
+  const to = jourValide(req.query.to) ? req.query.to : new Date().toISOString().slice(0, 10);
+  const from = jourValide(req.query.from) ? req.query.from : `${to.slice(0, 7)}-01`;
+  return { from, to };
+};
+router.get("/financier", async (req, res) => {
+  const { from, to } = periode(req);
+  res.json({ success: true, data: await resultat.financier(from, to) });
+});
+router.get("/financier/detail", async (req, res) => {
+  const { from, to } = periode(req);
+  res.json({ success: true, data: await resultat.detail(String(req.query.indicateur || ""), from, to) });
+});
+// Règle de répartition des charges communes (historique par mois) — modification : administrateur
+router.get("/repartition-activites", async (req, res) => res.json({ success: true, data: await resultat.lire() }));
+router.put("/repartition-activites", require("../middleware/auth").requireAdmin, async (req, res) => {
+  const avant = await resultat.lire();
+  const data = await resultat.enregistrer(req.body, req.user._id);
+  await require("../services/historyService").logAction({ entityType: "Organisation", entityId: req.user.organisation, action: "UPDATE", userId: req.user._id, req, changes: { repartitionActivites: { old: avant.historique, new: data.historique } } });
+  res.json({ success: true, message: "Répartition des charges communes enregistrée", data });
+});
+
 // ✅ Vente occasion (ventes, encaissements, échéances dépassées)
 router.get("/ventes-occasion", statistiquesController.getVentesOccasion);
 

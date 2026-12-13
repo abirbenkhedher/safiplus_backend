@@ -32,6 +32,11 @@ const RAPPORTS = {
     const groupBy = q.groupBy || 'type';
     const key = {
       type: '$type',
+      // ✅ Activité : Atelier (anciennes dépenses comprises) / Commerce / Charges communes
+      affectation: { $cond: [{ $eq: ['$type', 'OCCASION'] }, 'Vente occasion', { $switch: { branches: [
+        { case: { $eq: ['$affectation', 'COMMERCE'] }, then: 'Commerce' },
+        { case: { $eq: ['$affectation', 'COMMUNE'] }, then: 'Charges communes' },
+      ], default: 'Atelier' } }] },
       categorie: { $ifNull: [{ $cond: [{ $eq: ['$categorieDiverse', ''] }, null, '$categorieDiverse'] }, '$type'] },
       fournisseur: { $ifNull: ['$fournisseurRef', '$fournisseur'] },
       mois: { $dateToString: { format: '%Y-%m', date: '$dateDepense' } },

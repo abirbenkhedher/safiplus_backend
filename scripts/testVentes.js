@@ -1409,6 +1409,127 @@ async function main() {
       r = await api('GET', '/ventes/facturation-tickets/rapprochement?format=xlsx', o());
       check('§2.5 : export comptable Excel', r.status === 200 && /spreadsheetml/.test(r.headers.get('content-type') || ''), r.status);
     }
+
+    // ---------- Cahier Commerce déc. 2026 — lot 2 : bénéfice Commerce, charges communes, vue globale ----------
+    {
+      const near = (a, b, tol = 0.011) => Math.abs((Number(a) || 0) - (Number(b) || 0)) <= tol;
+      const pad = (n) => String(n).padStart(2, '0');
+      const now = new Date();
+      const jour = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+      const moisCourant = jour.slice(0, 7);
+      const p = new Date(Date.UTC(now.getFullYear(), now.getMonth() - 1, 15));
+      const jourPrec = p.toISOString().slice(0, 10);
+      const moisPrec = jourPrec.slice(0, 7);
+      const per = { from: `${moisPrec}-01`, to: jour };
+      const fin = async () => (await api('GET', '/statistiques/financier?' + new URLSearchParams(per), o())).body.data;
+      const bfam = async () => (await api('GET', '/statistiques/benefice-familles?' + new URLSearchParams(per), o())).body;
+
+      await api('PUT', '/statistiques/repartition-activites', o({ body: { mode: 'aucune', depuis: '2000-01' } }));
+      const f0 = await fin();
+      check('Lot 2 : tableau financier Atelier / Commerce / Global', f0 && f0.atelier && f0.commerce && f0.global && f0.regle?.mode === 'aucune', f0);
+      check('Lot 2 : colonne Atelier = Bénéfice détaillé (bénéfice final)', near(f0.atelier.ecart_benefice_detaille, 0), f0.atelier);
+
+      // Article acheté 30 (HT, TVA 0) puis vendu au comptoir ; un retour en stock
+      let r = await api('POST', '/stock', o({ body: { designation: 'Chargeur résultat', typeArticle: S.ta2._id, usage: 'vente', prixVente: 119, quantite: 4, coutUnitaire: 30 } }));
+      const art = r.body.data?._id;
+      const fa = (await api('POST', '/depenses', o({ body: { type: 'ACHAT', dateDepense: jour, lignes: [{ stock: art, quantite: 1, prixUnitaire: 30, tauxTVA: 0 }] } }))).body.data;
+      await api('POST', `/depenses/${fa._id}/validate`, o());
+      r = await api('POST', '/ventes/comptoir', o({ body: { lignes: [{ stock: art, quantite: 2 }], paiements: [{ mode: 'ESPECES', montant: 1000 }] } }));
+      const tk = r.body.data?.ticket;
+      const lt = tk?.lignes?.[0];
+      check('Lot 2 : vente comptoir de 2 articles (coût figé 30)', r.status === 201 && lt?.coutUnitaire === 30, r.body);
+      const f1 = await fin();
+      check('Lot 2 : Commerce CA HT / TTC / coût / marge de la vente ; achat de marchandise non compté en dépense',
+        near(f1.commerce.ca - f0.commerce.ca, lt.montantHT) && near(f1.commerce.ca_ttc - f0.commerce.ca_ttc, lt.montantTTC)
+        && near(f1.commerce.couts_directs - f0.commerce.couts_directs, 60) && near(f1.commerce.marge_brute - f0.commerce.marge_brute, lt.montantHT - 60)
+        && near(f1.commerce.depenses_affectees, f0.commerce.depenses_affectees) && near(f1.atelier.benefice_final, f0.atelier.benefice_final),
+        { f0: f0.commerce, f1: f1.commerce, lt });
+
+      // Dépenses : Commerce 50, commune 100 (mois en cours) et 200 (mois précédent)
+      const dCo = (await api('POST', '/depenses', o({ body: { type: 'DIVERSE', categorieDiverse: 'Autre', designation: 'Publicité', montant: 50, affectation: 'COMMERCE', dateDepense: jour } }))).body.data;
+      const dC1 = (await api('POST', '/depenses', o({ body: { type: 'DIVERSE', categorieDiverse: 'Loyer', montant: 100, affectation: 'COMMUNE', dateDepense: jour } }))).body.data;
+      const dC2 = await api('POST', '/depenses', o({ body: { type: 'DIVERSE', categorieDiverse: 'Loyer', montant: 200, affectation: 'COMMUNE', dateDepense: jourPrec } }));
+      check('Lot 2 : dépenses Commerce et communes créées', dCo?.affectation === 'COMMERCE' && dC1?.affectation === 'COMMUNE' && dC2.status === 201, dC2.body);
+
+      const f2 = await fin();
+      const bf2 = await bfam();
+      check('Sans répartition : dépense Commerce déduite du Commerce seulement ; communes seulement du global',
+        near(f2.commerce.depenses_affectees - f1.commerce.depenses_affectees, 50) && near(f2.commerce.charges_communes, 0) && near(f2.atelier.charges_communes, 0)
+        && near(f2.atelier.benefice_final, f1.atelier.benefice_final) && near(f2.global.charges_communes_non_reparties - f1.global.charges_communes_non_reparties, 300)
+        && near(f2.global.benefice_final - f1.global.benefice_final, -350), { f1: f1.global, f2: f2.global });
+      check('Global = Atelier + Commerce − communes non réparties (aucun double comptage)',
+        near(f2.global.benefice_final, f2.atelier.benefice_final + f2.commerce.benefice_final - f2.global.charges_communes_non_reparties)
+        && near(f2.global.ca, f2.atelier.ca + f2.commerce.ca), f2.global);
+      check('Bénéfice détaillé : charges communes non réparties absentes', near(bf2.charges_communes?.atelier, 0) && near(bf2.charges_communes?.non_reparti, f2.communes.non_reparti), bf2.charges_communes);
+
+      // % fixes 60 / 40 pour toute la période
+      r = await api('PUT', '/statistiques/repartition-activites', { token: tVend, boutique: A, body: { mode: 'fixe', pctAtelier: 60, depuis: '2000-01' } });
+      check('Répartition des charges communes : réservée à l\'administrateur', r.status === 403, r.status);
+      r = await api('PUT', '/statistiques/repartition-activites', o({ body: { mode: 'fixe', pctAtelier: 160, depuis: '2000-01' } }));
+      check('% Atelier hors 0-100 refusé', r.status === 400, r.body);
+      r = await api('PUT', '/statistiques/repartition-activites', o({ body: { mode: 'fixe', pctAtelier: 60, depuis: '2000-01' } }));
+      const f3 = await fin();
+      check('% fixes : 60 % des communes à l\'Atelier, 40 % au Commerce, total inchangé',
+        r.status === 200 && near(f3.atelier.charges_communes - f2.atelier.charges_communes, 180) && near(f3.commerce.charges_communes - f2.commerce.charges_communes, 120)
+        && near(f3.global.charges_communes_non_reparties, f2.global.charges_communes_non_reparties - 300) && near(f3.global.benefice_final, f2.global.benefice_final)
+        && near(f3.atelier.ecart_benefice_detaille, 0), { a: f3.atelier, c: f3.commerce, g: f3.global });
+      check('Bénéfice détaillé : la part Atelier (180) s\'ajoute aux dépenses générales',
+        near((await bfam()).totaux.benefice_final, f2.atelier.benefice_final - 180), null);
+
+      // Historique : % fixes jusqu'au mois précédent, « aucune » à partir du mois en cours
+      r = await api('PUT', '/statistiques/repartition-activites', o({ body: { mode: 'aucune', depuis: moisCourant } }));
+      const f4 = await fin();
+      const mPrec = f4.communes.mois.find((x) => x.mois === moisPrec);
+      const mCour = f4.communes.mois.find((x) => x.mois === moisCourant);
+      check('Règle par mois : mois précédent réparti (60 %), mois en cours non réparti ; historique conservé',
+        r.body.data?.mode === 'aucune' && r.body.data.historique.length >= 2 && mPrec?.mode === 'fixe' && near(mPrec.atelier, 120 + (mPrec.total - 200) * 0.6)
+        && mCour?.mode === 'aucune' && near(f4.global.benefice_final, f2.global.benefice_final), { mois: f4.communes.mois, h: r.body.data?.historique });
+
+      // Au prorata du CA, puis de la marge
+      await api('PUT', '/statistiques/repartition-activites', o({ body: { mode: 'ca', depuis: moisCourant } }));
+      await api('PUT', '/statistiques/repartition-activites', o({ body: { mode: 'ca', depuis: moisPrec } }));
+      const f5 = await fin();
+      const rCa = f5.communes.ratios?.ca;
+      check('Au prorata du CA : part Atelier = CA Atelier / CA total', rCa !== undefined
+        && near(rCa, f5.communes.ratios.ca_atelier / (f5.communes.ratios.ca_atelier + f5.communes.ratios.ca_commerce), 0.0001)
+        && near(f5.atelier.charges_communes + f5.commerce.charges_communes, f5.communes.total) && near(f5.global.charges_communes_non_reparties, 0), f5.communes);
+      await api('PUT', '/statistiques/repartition-activites', o({ body: { mode: 'marge', depuis: moisPrec } }));
+      await api('PUT', '/statistiques/repartition-activites', o({ body: { mode: 'marge', depuis: moisCourant } }));
+      const f6 = await fin();
+      const R6 = f6.communes.ratios;
+      const attendu = Math.max(0, R6.marge_atelier) + Math.max(0, R6.marge_commerce) > 0
+        ? Math.max(0, R6.marge_atelier) / (Math.max(0, R6.marge_atelier) + Math.max(0, R6.marge_commerce)) : R6.ca;
+      check('Au prorata de la marge brute', near(R6.marge, attendu, 0.0001) && near(f6.atelier.charges_communes + f6.commerce.charges_communes, f6.communes.total), R6);
+      check('Mode choisi sans effet sur le bénéfice global', near(f6.global.benefice_final, f2.global.benefice_final) && near(f5.global.benefice_final, f2.global.benefice_final), [f2.global.benefice_final, f5.global.benefice_final, f6.global.benefice_final]);
+
+      // Détail des indicateurs
+      const det = async (i) => (await api('GET', '/statistiques/financier/detail?' + new URLSearchParams({ ...per, indicateur: i }), o())).body.data;
+      const dv = await det('ventes');
+      check('Détail du CA Commerce : la vente est listée, total = CA', dv.lignes.some((x) => String(x._id) === String(tk._id)) && near(dv.total, f6.commerce.ca), { total: dv.total, ca: f6.commerce.ca });
+      const dd = await det('depenses_commerce');
+      check('Détail des dépenses Commerce (sans l\'achat de marchandises)', dd.lignes.some((x) => String(x._id) === String(dCo._id)) && !dd.lignes.some((x) => String(x._id) === String(fa._id)) && near(dd.total, f6.commerce.depenses_affectees), dd);
+      const dc = await det('communes');
+      const l1 = dc.lignes.find((x) => String(x._id) === String(dC1._id));
+      check('Détail des charges communes : part Atelier + part Commerce = montant', l1 && near(l1.part_atelier + l1.part_commerce, 100), l1);
+      r = await api('GET', '/statistiques/financier/detail?indicateur=xyz', o());
+      check('Indicateur inconnu refusé (400)', r.status === 400, r.status);
+      r = await api('GET', '/statistiques/financier', { token: tVend, boutique: A });
+      check('Résultat financier : réservé aux statistiques (403)', r.status === 403, r.status);
+
+      // Prime sur bénéfice du Commerce : aperçu
+      r = await api('GET', '/remuneration/primes-benefice/apercu?' + new URLSearchParams({ cible: 'commerce', du: per.from, au: per.to }), o());
+      check('Prime sur bénéfice « Commerce » : aperçu = bénéfice final du Commerce', r.status === 200 && near(r.body.data?.benefice, f6.commerce.benefice_final) && r.body.data?.source?.nom === 'Commerce', r.body);
+
+      // Retour d'un article en stock : CA, coût et marge corrigés
+      r = await api('POST', '/ventes/retour', o({ body: { nature: 'retour', numero: tk.numero, lignes: [{ stock: art, quantite: 1 }], remboursement: { mode: 'ESPECES' } } }));
+      if (r.status === 201 || r.status === 200) {
+        const f7 = await fin();
+        check('Retour d\'un article : CA et coût du Commerce diminués d\'une unité',
+          near(f6.commerce.ca - f7.commerce.ca, lt.montantHT / 2, 0.02) && near(f6.commerce.couts_directs - f7.commerce.couts_directs, 30), { f6: f6.commerce, f7: f7.commerce });
+      } else check('Retour rapide (route)', false, r.body);
+
+      await api('PUT', '/statistiques/repartition-activites', o({ body: { mode: 'aucune', depuis: '2000-01' } }));
+    }
   } finally {
     server.kill();
     await mongoose.disconnect();

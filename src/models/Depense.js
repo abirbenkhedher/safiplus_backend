@@ -130,6 +130,10 @@ const depenseSchema = new mongoose.Schema({
   // ✅ Famille concernée (GSM, Informatique…) : la dépense lui est imputée dans les
   //    statistiques Bénéfice. null = dépense générale (répartie au prorata du CA).
   famille: { type: mongoose.Schema.Types.ObjectId, ref: 'Famille', default: null, index: true },
+  // ✅ Affectation : activité qui supporte la dépense (utils/affectationDepense.js).
+  //    ATELIER | COMMERCE | COMMUNE (les deux) ; null = vente occasion. Les anciennes
+  //    dépenses sans champ comptent comme ATELIER. Famille seulement pour l'Atelier.
+  affectation: { type: String, enum: ['ATELIER', 'COMMERCE', 'COMMUNE', null], default: null, index: true },
   // ✅ Dépense DIRECTE (type REPARATION) : rattachée à un dossier de réparation précis
   //    (main-d'œuvre externe, pièce achetée pour ce dossier…). Famille et catégorie sont
   //    reprises du dossier. null = dépense générale (de sa famille ou de toutes).
@@ -157,6 +161,20 @@ const depenseSchema = new mongoose.Schema({
 // boutique = null → dépense ADMINISTRATIVE (globale à l'organisation),
 // visible uniquement par l'admin en vue « Toutes les boutiques »
 depenseSchema.plugin(tenantPlugin, { scope: 'boutique', globalDocs: true });
+
+// ✅ Affectation toujours renseignée sur une nouvelle dépense (sortie de caisse, import…) :
+//    règles de utils/affectationDepense.js selon les modules de la société
+depenseSchema.pre('validate', async function () {
+  if (!this.isNew && !this.isModified('affectation') && !this.isModified('type')) return;
+  const { normaliser } = require('../utils/affectationDepense');
+  let modules = {};
+  if (this.organisation) {
+    const org = await mongoose.model('Organisation').findById(this.organisation).select('modules').lean();
+    modules = org?.modules || {};
+  }
+  this.affectation = normaliser(this.type, this.affectation, modules);
+  if (this.affectation && this.affectation !== 'ATELIER') { this.famille = null; this.reparation = null; this.categorie = null; }
+});
 
 // Index
 depenseSchema.index({ type: 1, dateDepense: -1 });

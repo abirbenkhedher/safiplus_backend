@@ -115,7 +115,7 @@ Avec facture du fournisseur (module Achats) : Achats → « Nouvelle facture » 
 Chaque produit a un « Seuil d'alerte ». Sous ce seuil, il apparaît dans la carte « En alerte » de la page Produits et dans l'alerte de stock en haut de l'écran. Pour réapprovisionner : faire une entrée en stock ou une facture d'achat.` },
   { titre: 'Changer le prix de vente', texte: `
 Page Produits / Pièces & stock → modifier le produit (bouton Modifier sur la ligne) → changer « Prix de vente TTC » → enregistrer. Le prix d'achat moyen, lui, n'est pas saisi à la main : il est mis à jour par les entrées en stock et les factures d'achat.` },
-  { titre: 'Qualité des pièces (LCD Original / OLED / TFT, batterie Original / Adaptable)', texte: `
+  { titre: 'Qualité des pièces (LCD, OLED, batterie…)', texte: `
 Une même pièce peut exister en plusieurs qualités, chacune avec son stock et son prix (ex. « LCD Apple iPhone 11 — OLED » et « … — TFT » sont deux articles).
 1. Créer les qualités d'un type de pièce : Configuration → Catalogue → onglet « Types d'article » → colonne « Qualités » → bouton + → écrire le nom (OLED, TFT, Original, Adaptable…) → ✓. La croix d'une qualité la supprime (refusé si des articles l'utilisent).
    Ou directement dans la fiche de la pièce : champ « Qualité » (après « Modèle ») → bouton + « Créer une qualité pour ce type ».
@@ -218,6 +218,14 @@ Le responsable décide : fiche réparation → bloc « Dépenses directes du dos
 Effet : ces dépenses comptent dans le bénéfice net ET le net clôturé du MOIS DU CONSTAT (et dans les commissions sur bénéfice de ce mois) ; elles sortent des « dépenses engagées ». La ligne affiche « Perte du jj/mm/aaaa ».
 Erreur de saisie ou client revenu : « Annuler la perte » (motif obligatoire) → les dépenses suivent à nouveau le dossier. Constat et annulation sont notés dans l'historique du dossier.
 Refus : dossier déjà livré (« Sortie réparée » : ses dépenses comptent déjà) ; aucune dépense engagée ; mois clôturé (le rouvrir d'abord).` },
+  { module: 'commercial', titre: 'Résultat par activité', texte: `
+Statistiques → onglet « Résultat » : Atelier, Commerce et Global (tableau comparé ou une seule activité). Lignes : CA HT, coût des ventes, marge brute = CA HT − coût, dépenses affectées, charges communes, bénéfice net = marge − dépenses − charges communes, primes et commissions, bénéfice final = net − primes, taux de rentabilité = final / CA HT.
+Atelier = réparations réalisées + vente occasion (même chiffre que le Bénéfice détaillé). Commerce = factures et tickets hors réparations moins les avoirs ; coût = CMUP figé à la vente, les retours en stock le rendent ; une vente à crédit compte tout de suite ; les achats de marchandises ne sont jamais des dépenses. Clic sur un montant du Commerce ou des charges communes = liste des opérations.
+Charges communes (bouton « Charges communes », administrateur) : sans répartition (déduites seulement du global : seul le global est le bénéfice final), % fixe Atelier/Commerce, au prorata du CA ou de la marge brute. Chaque règle part d'un mois ; les mois d'avant gardent la leur (historique). Prime sur bénéfice : source « Commerce » possible.` },
+  { module: 'commercial', titre: "Activité d'une dépense", texte: `
+Une dépense diverse ou une facture d'achat indique l'activité qui la supporte : Atelier (consommables, sous-traitance…), Commerce (publicité, emballages, livraison, vitrine…) ou Charges communes (loyer, électricité, internet, salaires communs). Une dépense Réparation est toujours Atelier ; la vente occasion a ses propres dépenses. Le choix n'apparaît que si la société a les deux modules ; sinon tout va à l'activité unique.
+La dépense est saisie une seule fois. Les dépenses Commerce ne sont pas déduites du bénéfice de l'atelier ; les charges communes le sont encore tant qu'aucune répartition entre activités n'est réglée. Les anciennes dépenses sont « Atelier ».
+Changer : Dépenses → ouvrir la dépense → Activité → « Changer » (aussi sur une facture d'achat validée : stock et caisse inchangés). Chaque changement est gardé dans l'historique de la dépense (qui, quand, ancien → nouveau). Filtres de la liste : activité, catégorie, période ; le cadre « Dépenses par activité » exclut les achats de marchandises pour le stock.` },
   { module: 'atelier', titre: 'Répartition des dépenses générales', texte: `
 Les dépenses sans famille ni dossier (loyer, électricité, internet…) sont réparties entre les familles dans « Bénéfice détaillé ». Trois choix pour toute la société (administrateur) : Statistiques → « Bénéfice détaillé » → note sous le tableau → lien « modifier la répartition » :
 - « Au prorata du CA » (par défaut) : chaque famille porte sa part du CA réalisé ;
@@ -300,7 +308,7 @@ Exemple : prime +195 DT le 10/12, contre-écriture −195 DT le 11/12 → total 
 - La contre-écriture tombe dans le mois de référence de la prime (ex. prime de novembre annulée en décembre → corrigée dans novembre). Si ce mois est clôturé, il faut d'abord le rouvrir (Caisse → Clôtures → Rouvrir).
 - Si la prime était déjà payée, le réparateur doit ce montant : son « Solde dû » baisse (à retenir sur le prochain paiement).
 - Pour corriger une prime : contre-écriture, puis nouvelle prime correcte. On peut aussi annuler depuis l'onglet « Historique ».` },
-  { module: 'atelier', titre: 'Prime sur bénéfice (bénéfice clôturé ou net, une ou plusieurs familles)', texte: `
+  { module: 'atelier', titre: 'Prime sur bénéfice (clôturé ou net, familles, Commerce)', texte: `
 À quoi ça sert : donner à n'importe quelle date une prime calculée sur le bénéfice réellement gagné, sans attendre la fin du mois.
 Où : Rémunérations → onglet « Primes / ajustements » → bouton vert « Prime sur bénéfice » (permission « valider les commissions »).
 Étapes :

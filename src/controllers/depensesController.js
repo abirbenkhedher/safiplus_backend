@@ -13,6 +13,7 @@ const { getParametres } = require('../services/atelierService');
 const valorisation = require('../services/valorisationService');
 const { AppError } = require('../utils/appError');
 const achats = require('../services/achatService');
+const { filtreAffectation, affectationDe, LIBELLES } = require('../utils/affectationDepense');
 
 const TYPES = ['REPARATION', 'DIVERSE', 'ACHAT', 'OCCASION'];
 // ✅ Dépenses créées par la vente occasion (achat / frais d'un appareil) : gérées là-bas
@@ -191,6 +192,16 @@ exports.getAll = async (req, res) => {
     else if (req.query.nature === 'directe') query.reparation = { $ne: null };
     else if (req.query.nature === 'generale') query.reparation = null;
 
+    // ✅ Activité (Atelier / Commerce / Charges communes), catégorie, boutique
+    if (['ATELIER', 'COMMERCE', 'COMMUNE'].includes(req.query.affectation)) {
+      const fa = filtreAffectation(req.query.affectation);
+      query.affectation = fa.affectation;
+      if (fa.type && !query.type) query.type = fa.type;
+      else if (fa.type && query.type === 'OCCASION') query.type = '__aucun__';
+    }
+    if (req.query.categorieDiverse) query.categorieDiverse = String(req.query.categorieDiverse);
+    if (req.query.boutique && mongoose.isValidObjectId(req.query.boutique)) query.boutique = new mongoose.Types.ObjectId(String(req.query.boutique));
+
     const dates = buildDateFilter(dateDebut, dateFin);
     if (dates) query.dateDepense = dates;
     // ✅ Vente occasion : une catégorie (GSM / PC occasion)
@@ -273,9 +284,33 @@ exports.getStats = async (req, res) => {
       .map((x) => ({ categorie: x._id || null, nom: x._id ? noms.get(String(x._id)) || 'Catégorie supprimée' : 'Non précisée', total: Math.round(x.total * 1000) / 1000, count: x.count }))
       .sort((a, b) => b.total - a.total);
 
+    // ✅ Par activité : dépenses d'exploitation seulement. Factures d'achat : lignes HORS stock
+    //    (les marchandises entrent en stock et comptent au coût des articles vendus).
+    const r3 = (n) => Math.round(n * 1000) / 1000;
+    const [simples, achatsHS] = await Promise.all([
+      Depense.aggregate([
+        { $match: { ...match, type: { $in: ['REPARATION', 'DIVERSE'] } } },
+        { $group: { _id: { $ifNull: ['$affectation', 'ATELIER'] }, total: { $sum: '$montant' }, count: { $sum: 1 } } },
+      ]),
+      Depense.aggregate([
+        { $match: { ...match, type: 'ACHAT', statut: 'validee' } },
+        { $unwind: '$lignes' },
+        { $match: { 'lignes.stock': null } },
+        { $group: { _id: { a: { $ifNull: ['$affectation', 'ATELIER'] }, d: '$_id' }, total: { $sum: { $ifNull: ['$lignes.coutHT', { $ifNull: ['$lignes.montant', 0] }] } } } },
+        { $group: { _id: '$_id.a', total: { $sum: '$total' }, count: { $sum: 1 } } },
+      ]),
+    ]);
+    const parAffectation = {};
+    for (const a of ['ATELIER', 'COMMERCE', 'COMMUNE']) {
+      const x = simples.find((y) => y._id === a) || { total: 0, count: 0 };
+      const y = achatsHS.find((z) => z._id === a) || { total: 0, count: 0 };
+      parAffectation[a] = { libelle: LIBELLES[a], total: r3(x.total + y.total), count: x.count + y.count };
+    }
+
     res.json({
       success: true,
       data: {
+        parAffectation,
         total: Math.round((reparation.total + diverse.total + achat.total + occasion.total) * 1000) / 1000,
         count: reparation.count + diverse.count + achat.count + occasion.count,
         reparation,
@@ -325,6 +360,8 @@ exports.create = async (req, res) => {
     modePaiement: modePaiement || 'ESPECES',
     observation: observation || '',
     famille: await checkFamille(famille),
+    // ✅ Activité ; règles et défaut appliqués par le modèle (une dépense Réparation = Atelier)
+    affectation: req.body.affectation || null,
     createdBy: req.user.id,
   };
   if (type === 'OCCASION') {
@@ -370,6 +407,8 @@ exports.update = async (req, res) => {
     throw new AppError("Facture d'achat validée : utilisez l'annulation (contre-écriture)", 409);
   }
 
+  const affectationAvant = affectationDe(depense);
+  const familleAvant = depense.famille || null;
   const allowed = [
     'categorieDiverse', 'motifDiverse', 'fournisseur', 'fournisseurRef',
     'factureNumero', 'designation', 'dateDepense', 'modePaiement', 'observation',
@@ -384,10 +423,11 @@ exports.update = async (req, res) => {
     await appliquerReparation(depense, depense.reparation);
   }
   if (depense.type !== 'ACHAT') allowed.push('montant');
+  if (req.body.affectation !== undefined) depense.affectation = req.body.affectation || null;
   if (depense.type === 'OCCASION' && req.body.categorieVente !== undefined) {
     depense.set('occasion.categorieVente', await checkCategorieOccasion(req.body.categorieVente));
   }
-  const before = depense.toObject();
+  const before = { ...depense.toObject(), affectation: affectationAvant, famille: familleAvant };
   allowed.forEach((k) => { if (req.body[k] !== undefined) depense[k] = req.body[k]; });
   if (depense.type === 'ACHAT' && req.body.lignes !== undefined) {
     // ✅ Lignes d'un bon de réception : lien et quantité conservés (stock déjà entré)
@@ -403,8 +443,52 @@ exports.update = async (req, res) => {
   await logAction({
     entityType: 'Depense', entityId: depense._id, action: 'UPDATE', userId: req.user._id, req,
     oldValue: { montant: before.montant }, newValue: { montant: depense.montant },
+    changes: changementsDepense(before, depense),
+    comment: commentaireAffectation(before.affectation, affectationDe(depense)),
   });
   res.json({ success: true, message: 'Dépense modifiée', data: depense });
+};
+
+// ✅ Champs suivis dans l'historique d'une dépense (qui a changé quoi, ancien → nouveau)
+const CHAMPS_SUIVIS = ['montant', 'affectation', 'famille', 'reparation', 'dateDepense', 'categorieDiverse', 'designation', 'modePaiement'];
+const changementsDepense = (avant, apres) => {
+  const out = {};
+  for (const k of CHAMPS_SUIVIS) {
+    const a = k === 'affectation' ? avant.affectation : avant[k];
+    const b = k === 'affectation' ? affectationDe(apres) : apres[k];
+    const sa = a instanceof Date ? a.toISOString() : a == null || a === '' ? null : String(a);
+    const sb = b instanceof Date ? b.toISOString() : b == null || b === '' ? null : String(b);
+    if (sa !== sb) out[k] = { old: a ?? null, new: b ?? null };
+  }
+  return Object.keys(out).length ? out : null;
+};
+const commentaireAffectation = (a, b) => (a !== b
+  ? `Affectation : ${LIBELLES[a] || 'aucune'} → ${LIBELLES[b] || 'aucune'}`
+  : null);
+
+// ============================================================
+// PUT - Changer seulement l'affectation (Atelier / Commerce / Charges communes)
+// Possible aussi sur une facture d'achat validée : rien ne change dans le stock ni
+// dans la caisse, seulement l'activité qui supporte la dépense. Tracé à l'historique.
+// ============================================================
+exports.changerAffectation = async (req, res) => {
+  const depense = await Depense.findById(req.params.id);
+  if (!depense || depense.isDeleted) throw new AppError('Dépense non trouvée', 404);
+  assertTypePermission(req, depense.type);
+  if (depense.type === 'OCCASION') throw new AppError('Les dépenses de la vente occasion n\'ont pas d\'affectation', 409);
+  if (depense.statut === 'annulee') throw new AppError('Dépense annulée : modification impossible', 409);
+  const before = { ...depense.toObject(), affectation: affectationDe(depense), famille: depense.famille || null };
+  depense.affectation = req.body.affectation || null;
+  if (req.body.famille !== undefined) depense.famille = await checkFamille(req.body.famille);
+  await depense.save();
+  const changes = changementsDepense(before, depense);
+  if (changes) {
+    await logAction({
+      entityType: 'Depense', entityId: depense._id, action: 'UPDATE', userId: req.user._id, req,
+      changes, comment: commentaireAffectation(before.affectation, affectationDe(depense)) || 'Famille modifiée',
+    });
+  }
+  res.json({ success: true, message: 'Affectation modifiée', data: depense });
 };
 
 // ============================================================

@@ -12,6 +12,7 @@ const historySchema = new mongoose.Schema({
       'PaiementReparateur', 'Cloture',
       'DocumentVente', 'Reglement', 'SessionCaisse', 'MouvementCaisse',
       'VenteOccasion',
+      'Organisation', // réglages de la société (répartition des dépenses / charges communes)
     ],
     required: true
   },

@@ -103,7 +103,7 @@ const boutique = async ({ from, to }) => {
 
   const depAgg = await Depense.aggregate([
     // ✅ les dépenses d'un dossier suivent le dossier (ci-dessous), pas leur date de paiement
-    { $match: { isDeleted: false, statut: { $nin: ['annulee', 'brouillon'] }, dateDepense: { $gte: from, $lte: to }, reparation: null } },
+    { $match: { isDeleted: false, statut: { $nin: ['annulee', 'brouillon'] }, dateDepense: { $gte: from, $lte: to }, reparation: null, affectation: { $nin: ['COMMERCE', 'COMMUNE'] } } },
     { $group: { _id: '$type', total: { $sum: '$montant' } } },
   ]);
   const [dosAgg] = reps.length ? await Depense.aggregate([
@@ -132,7 +132,9 @@ const boutique = async ({ from, to }) => {
   const coutsDirects = money.sum([coutPieces, dep('REPARATION')]);
   const margeBrute = money.sub(caHT, coutsDirects);
   const remunerations = money.sum([commissions, salaires, primes]);
-  const chargesGenerales = money.round3(dep('DIVERSE'));
+  // ✅ + quote-part de l'Atelier dans les charges communes (règle de la société)
+  const communes = await require('./resultatActivitesService').quotePart(from, to);
+  const chargesGenerales = money.round3(dep('DIVERSE') + (communes.atelier || 0));
   const resultatNet = money.sub(margeBrute, money.sum([remunerations, chargesGenerales]));
 
   return {
