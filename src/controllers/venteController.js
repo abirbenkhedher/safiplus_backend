@@ -282,8 +282,8 @@ exports.favorisComptoir = async (req, res) => {
   const rang = new Map(top.map((t, i) => [String(t._id), i]));
 
   // ✅ Grille choisie par la boutique : ses articles, dans son ordre (même sans stock : on voit « Stock 0 »)
-  const { grilleComptoir = [] } = await getParametres(boutique);
-  const perso = grilleComptoir.length > 0;
+  const { grilleComptoir = [], grilleComptoirPerso } = await getParametres(boutique);
+  const perso = !!grilleComptoirPerso || grilleComptoir.length > 0;
   let liste;
   if (perso) {
     const choisis = await Stock.find({ ...base, _id: { $in: grilleComptoir } }).select(champs).populate(ref, 'nom').lean();
@@ -307,7 +307,8 @@ exports.favorisComptoir = async (req, res) => {
   res.json({ success: true, data, perso });
 };
 
-// PUT /api/ventes/comptoir/grille  { articles: [stockId…] } → grille personnalisée (ordre conservé) ; [] = automatique
+// PUT /api/ventes/comptoir/grille  { articles: [stockId…], automatique? }
+//   → grille personnalisée (ordre conservé, vide permis) ; automatique: true = plus vendus
 exports.grilleComptoir = async (req, res) => {
   const Stock = require('../models/Stock');
   const ParametresAtelier = require('../models/ParametresAtelier');
@@ -320,18 +321,24 @@ exports.grilleComptoir = async (req, res) => {
   // Seuls les articles vendables de la boutique sont gardés (ordre demandé conservé)
   const valides = new Set((await Stock.find({ boutique, isActive: { $ne: false }, ...Stock.filtreUsage('vente'), _id: { $in: ids } })
     .select('_id').lean()).map((a) => String(a._id)));
-  const grille = ids.filter((id) => valides.has(id));
+  const automatique = req.body?.automatique === true;
+  const grille = automatique ? [] : ids.filter((id) => valides.has(id));
 
   let doc = await ParametresAtelier.findOne({ boutique });
   if (!doc) doc = new ParametresAtelier({ boutique });
   doc.grilleComptoir = grille;
+  doc.grilleComptoirPerso = !automatique;
   doc.updatedBy = req.user._id;
   await doc.save();
   await logAction({
     entityType: 'ParametresAtelier', entityId: doc._id, action: 'UPDATE', userId: req.user._id, req,
-    changes: { grilleComptoir: grille.length ? `${grille.length} produit(s) choisis` : 'automatique' },
+    changes: { grilleComptoir: automatique ? 'automatique' : `${grille.length} produit(s) choisis` },
   });
-  res.json({ success: true, message: grille.length ? 'Grille de la caisse enregistrée' : 'Grille automatique rétablie', data: { articles: grille } });
+  res.json({
+    success: true,
+    message: automatique ? 'Grille automatique rétablie' : grille.length ? 'Grille de la caisse enregistrée' : 'Grille vidée : aucun produit affiché',
+    data: { articles: grille, perso: !automatique },
+  });
 };
 
 // POST /api/ventes/comptoir  { client?, lignes, paiements: [{ mode, montant, reference }] }

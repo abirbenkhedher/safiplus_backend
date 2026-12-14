@@ -461,6 +461,9 @@ async function main() {
     check('Grille : seuls les produits choisis sont affichés', r.body.perso === true && r.body.data?.length === 1 && String(r.body.data[0]._id) === String(coque), r.body);
     r = await api('PUT', '/ventes/comptoir/grille', o({ body: { articles: [] } }));
     r = await api('GET', '/ventes/comptoir/favoris', c());
+    check('Grille : tout retiré = aucun produit (pas les plus vendus)', r.body.perso === true && (r.body.data || []).length === 0, r.body);
+    r = await api('PUT', '/ventes/comptoir/grille', o({ body: { articles: [], automatique: true } }));
+    r = await api('GET', '/ventes/comptoir/favoris', c());
     check('Grille : retour à l\'automatique', r.body.perso === false && (r.body.data || []).length >= 1, r.body);
     r = await api('POST', '/ventes/comptoir', c({ body: { lignes: [{ stock: coque, quantite: 1 }], paiements: [{ mode: 'ESPECES', montant: 50 }] } }));
     check('Sans client : paiement incomplet refusé, stock inchangé', r.status === 400 && (await qte()).quantite === stock0 - 2, r.body);

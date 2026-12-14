@@ -72,6 +72,9 @@ const parametresSchema = new mongoose.Schema({
 
   // ✅ Grille de la vente comptoir choisie par la boutique (ordre = affichage). Vide = automatique (plus vendus)
   grilleComptoir: [{ type: mongoose.Schema.Types.ObjectId, ref: "Stock" }],
+  // ✅ Grille fixée par la boutique, même vide (tout retiré = aucun produit, pas les plus vendus).
+  //    false = automatique. Anciennes boutiques : grille non vide = personnalisée.
+  grilleComptoirPerso: { type: Boolean, default: false },
 
   // ✅ Raccourcis clavier de la boutique : { document: { valider: "F2", ... }, comptoir: { ... } }
   //    Seules les touches modifiées sont enregistrées (le reste = valeurs par défaut, utils/raccourcis.js)
