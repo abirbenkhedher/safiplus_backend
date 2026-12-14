@@ -894,14 +894,24 @@ exports.transfert = async (req, res) => {
   const src = await Stock.findById(stockId).lean();
   if (!src) throw new AppError('Article introuvable', 404);
   if (String(src.boutique) === String(boutiqueDestination)) throw new AppError('Boutique de destination identique');
+  // ✅ Appareil d'occasion : sa fiche (n° de série, vendeur, frais) ne suit pas le transfert
+  if (src.usage === 'occasion') throw new AppError("Les appareils d'occasion ne se transfèrent pas entre boutiques", 409);
+
+  // Noms des boutiques (historique lisible)
+  const Boutique = require('../models/Boutique');
+  const noms = await Boutique.find({ _id: { $in: [src.boutique, boutiqueDestination] } }).select('nom').lean();
+  const nomDe = (id) => noms.find((b) => String(b._id) === String(id))?.nom || 'autre boutique';
 
   // Contexte élargi aux deux boutiques pour la durée de l'opération
   const wide = { ...ctx, boutiques: [src.boutique, boutiqueDestination].map((b) => new mongoose.Types.ObjectId(String(b))) };
   const result = await runWithTenant(wide, () => withTransaction(async (session) => {
-    const [pSrc, pDst] = await Promise.all([
-      getParametres(src.boutique, session), getParametres(boutiqueDestination, session),
-    ]);
+    // ⚠️ Lectures l'une après l'autre : deux opérations en parallèle sur la même session
+    //    de transaction font échouer MongoDB (« Only servers in a sharded cluster… »)
+    const pSrc = await getParametres(src.boutique, session);
+    const pDst = await getParametres(boutiqueDestination, session);
     if (pSrc.modeStock !== 'detaille') throw new AppError('Les transferts nécessitent le mode de stock détaillé (boutique source)', 409);
+    // ✅ Destination en stock désactivé : la quantité n'y serait pas ajoutée (stock perdu)
+    if (pDst.modeStock === 'desactive') throw new AppError(`La boutique « ${nomDe(boutiqueDestination)} » a le stock désactivé : transfert impossible`, 409);
     await assertPeriodeOuverte(src.boutique, new Date(), session);
     await assertPeriodeOuverte(boutiqueDestination, new Date(), session);
 
@@ -922,17 +932,17 @@ exports.transfert = async (req, res) => {
 
     const out = await valorisation.sortie({
       stockId: src._id, quantite: qte, params: pSrc, session, userId, type: 'TRANSFERT_SORTIE',
-      motif: `Transfert vers boutique ${boutiqueDestination} ${motif}`.trim(), sourceType: 'Transfert', sourceId: dst._id,
+      motif: `Transfert vers ${nomDe(boutiqueDestination)} ${motif}`.trim(), sourceType: 'Transfert', sourceId: dst._id,
     });
     const inn = await valorisation.entree({
       stockId: dst._id, quantite: qte, coutUnitaire: out.coutUnitaire, params: pDst, session, userId,
-      type: 'TRANSFERT_ENTREE', motif: `Transfert depuis boutique ${src.boutique} ${motif}`.trim(),
+      type: 'TRANSFERT_ENTREE', motif: `Transfert depuis ${nomDe(src.boutique)} ${motif}`.trim(),
       sourceType: 'Transfert', sourceId: src._id, lotSource: `TRANSFERT:${src._id}:${Date.now()}`,
     });
     return { out, inn, destination: dst._id };
   }));
 
-  await logAction({ entityType: 'Stock', entityId: src._id, action: 'TRANSFER', userId, req, comment: `${qte} → ${boutiqueDestination}`, newValue: { coutUnitaire: result.out.coutUnitaire } });
+  await logAction({ entityType: 'Stock', entityId: src._id, action: 'TRANSFER', userId, req, comment: `${qte} → ${nomDe(boutiqueDestination)}`, newValue: { coutUnitaire: result.out.coutUnitaire } });
   res.json({ success: true, message: `Transfert de ${qte} unité(s) effectué`, data: { destinationStock: result.destination, coutUnitaire: result.out.coutUnitaire } });
 };
 
