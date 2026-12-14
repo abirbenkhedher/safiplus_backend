@@ -54,6 +54,7 @@ const AVAILABLE_MODULES = [
   'caisse',                  // ouverture / mouvements / fermeture de la caisse
   'rapport_commercial',      // rapport commercial (CA, TVA, encaissements) + export Excel
   'voir_marges',             // voir coûts d'achat, marges et valeur du stock dans les analyses
+  'voir_stock_boutiques',    // consulter le stock (quantités, prix de vente) des autres boutiques
 ];
 
 // ============================================================

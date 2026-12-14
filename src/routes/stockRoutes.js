@@ -33,6 +33,15 @@ router.post('/occasion/:id/frais', requireAuth, atelier, canWrite, idempotent, o
 router.delete('/occasion/:id/frais/:fraisId', requireAuth, atelier, canWrite, occ.retirerFraisAppareil);
 router.post('/occasion/:id/annuler', requireAuth, atelier, canWrite, idempotent, occ.annulerAchatAppareil);
 
+// ✅ Stock des autres boutiques (consultation seule : quantité et prix de vente, jamais de coût)
+const voirBoutiques = require('../middleware/permissions').requireAnyPermission(['voir_stock_boutiques']);
+const stockBoutiques = require('../services/stockBoutiquesService');
+router.get('/boutiques/disponibilite', requireAuth, voirBoutiques, async (req, res, next) => {
+  try { res.json({ success: true, data: await stockBoutiques.rechercher(req.query.search) }); } catch (e) { next(e); }
+});
+router.get('/:id/autres-boutiques', requireAuth, voirBoutiques, async (req, res, next) => {
+  try { res.json({ success: true, data: await stockBoutiques.parArticle(req.params.id) }); } catch (e) { next(e); }
+});
 router.get('/', requireAuth, canRead, stockController.getAll);
 router.get('/stats', requireAuth, canRead, stockController.getStats);
 router.get('/referentiels', requireAuth, canRead, stockController.getReferentiels); // ✅ NOUVEAU

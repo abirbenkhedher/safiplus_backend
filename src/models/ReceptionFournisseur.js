@@ -4,7 +4,9 @@ const tenantPlugin = require('./plugins/tenantPlugin');
 // ============================================================
 // ✅ BON DE RÉCEPTION FOURNISSEUR (BRF-AAAA-0001)
 // Créé depuis un bon de commande fournisseur validé, éventuellement partiel
-// (on reçoit 60 sur 100). Validé dès sa création : c'est LUI qui fait l'entrée
+// (on reçoit 60 sur 100), ou directement (livraison sans bon de commande : les
+// livraisons du mois sont regroupées en une facture d'achat à la fin du mois).
+// Validé dès sa création : c'est LUI qui fait l'entrée
 // en stock, au prix HT du bon de commande. La facture d'achat qui le reprend
 // ne refait pas l'entrée : elle corrige seulement le coût si le prix diffère.
 //   valide → facture (repris par une facture d'achat) | annule
@@ -25,7 +27,9 @@ const receptionSchema = new mongoose.Schema({
   numero: { type: String, trim: true, required: true },
   statut: { type: String, enum: STATUTS, default: 'valide', index: true },
   date: { type: Date, default: Date.now, index: true },
-  commande: { type: mongoose.Schema.Types.ObjectId, ref: 'CommandeFournisseur', required: true, index: true },
+  // null = réception directe (livraison sans bon de commande, facturée plus tard avec les autres)
+  commande: { type: mongoose.Schema.Types.ObjectId, ref: 'CommandeFournisseur', default: null, index: true },
+  referenceFournisseur: { type: String, trim: true, default: '' }, // n° du bon de livraison du fournisseur
   fournisseurRef: { type: mongoose.Schema.Types.ObjectId, ref: 'Fournisseur', default: null },
   fournisseur: { type: String, trim: true, default: '' },
   lignes: { type: [ligneSchema], default: [] },

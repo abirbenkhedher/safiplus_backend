@@ -125,6 +125,9 @@ const annulerReception = async (id, motif, userId) => {
   if (!pre) throw new AppError('Bon de réception introuvable', 404);
   if (pre.statut === 'facture') throw new AppError("Bon de réception déjà repris par une facture d'achat : supprimez ou annulez d'abord la facture", 409);
   if (pre.statut !== 'valide') throw new AppError('Bon de réception déjà annulé', 409);
+  if ((await avancesLibres([pre._id])).get(String(pre._id))) {
+    throw new AppError("Une avance est payée sur ce bon de livraison : annulez-la d'abord (« Ce que je dois » → paiements)", 409);
+  }
   return withTransaction(async (session) => {
     const rec = await ReceptionFournisseur.findOneAndUpdate(
       { _id: pre._id, statut: 'valide' },
@@ -147,14 +150,180 @@ const annulerReception = async (id, motif, userId) => {
   });
 };
 
-/** Facture d'achat BROUILLON reprenant les bons de réception non facturés d'un bon de commande. */
-const facturerReceptions = async (cmd, userId) => withTransaction(async (session) => {
-  const recs = await ws(ReceptionFournisseur.find({ commande: cmd._id, statut: 'valide', facture: null }).sort({ date: 1 }), session);
-  if (!recs.length) throw new AppError("Toutes les réceptions de ce bon de commande sont déjà facturées", 409);
+/**
+ * ✅ Réception directe, sans bon de commande : le fournisseur livre à crédit au fil du mois,
+ * la marchandise entre en stock tout de suite (prix HT saisi) ; la facture d'achat du mois
+ * reprendra plus tard toutes ses réceptions (facturerReceptionsListe).
+ * body = { fournisseurRef, date?, referenceFournisseur?, observation?, lignes: [{ stock?, designation?, quantite, prixUnitaire (HT), tauxTVA? }] }
+ */
+const receptionDirecte = async (body, userId) => {
+  const boutique = requireBoutiqueId();
+  if (!body.fournisseurRef || !mongoose.isValidObjectId(body.fournisseurRef)) {
+    throw new AppError('Choisissez le fournisseur dans la liste (ce que vous lui devez est suivi sur sa fiche)');
+  }
+  const four = await Fournisseur.findById(body.fournisseurRef).select('nom').lean();
+  if (!four) throw new AppError('Fournisseur introuvable', 404);
+  const lignes = await parseLignesReception(boutique, body.lignes);
+  return withTransaction(async (session) => {
+    const params = await getParametres(boutique, session);
+    const rec = new ReceptionFournisseur({
+      numero: await numero('BRF', 'receptionFournisseur', boutique, session),
+      boutique, commande: null, fournisseurRef: four._id, fournisseur: four.nom,
+      date: body.date ? new Date(body.date) : new Date(),
+      referenceFournisseur: String(body.referenceFournisseur || '').trim(),
+      lignes, observation: String(body.observation || '').trim(), createdBy: userId, modeStockApplique: params.modeStock,
+    });
+    await entrerLignesReception(rec, rec.lignes, params, session, userId);
+    await rec.save(so(session));
+    return rec;
+  });
+};
+
+/**
+ * ✅ Ajouter des articles à un bon de livraison fournisseur pas encore facturé (livraison
+ * complétée, article oublié) : seules les nouvelles lignes entrent en stock.
+ */
+const ajouterLignesReception = async (id, body, userId) => {
+  const pre = await ReceptionFournisseur.findById(oid(id, 'Bon de livraison')).lean();
+  if (!pre) throw new AppError('Bon de livraison introuvable', 404);
+  if (pre.statut === 'annule') throw new AppError('Bon de livraison annulé : créez-en un nouveau', 409);
+  if (pre.statut === 'facture' || pre.facture) {
+    throw new AppError("Bon de livraison déjà facturé : créez un nouveau bon de livraison pour les articles en plus", 409);
+  }
+  const nouvelles = await parseLignesReception(pre.boutique, body.lignes);
+  return withTransaction(async (session) => {
+    // Verrou : toujours à facturer au moment de l'ajout (sinon la facture ne verrait pas ces lignes)
+    const rec = await ReceptionFournisseur.findOneAndUpdate(
+      { _id: pre._id, statut: 'valide', facture: null }, { $currentDate: { updatedAt: true } }, so(session, { new: true })
+    );
+    if (!rec) throw new AppError('Bon de livraison facturé ou annulé entre-temps', 409);
+    const params = await getParametres(rec.boutique, session);
+    const debut = rec.lignes.length;
+    nouvelles.forEach((l) => rec.lignes.push(l));
+    await entrerLignesReception(rec, rec.lignes.slice(debut), params, session, userId);
+    await rec.save(so(session));
+    return { reception: rec, ajoutees: nouvelles.length };
+  });
+};
+
+/** Lignes saisies d'un bon de livraison : article du stock (désignation, TVA du produit) ou ligne libre ; prix HT. */
+async function parseLignesReception(boutique, brut) {
+  const lignes = [];
+  for (const l of Array.isArray(brut) ? brut : []) {
+    let designation = String(l.designation || '').trim();
+    if (!l.stock && !designation) continue; // ligne de saisie restée vide
+    const quantite = Number(l.quantite);
+    const pu = Number(l.prixUnitaire);
+    let t = l.tauxTVA === undefined || l.tauxTVA === null || l.tauxTVA === '' ? null : Number(l.tauxTVA);
+    let stock = null;
+    if (l.stock) {
+      const st = await Stock.findById(oid(l.stock, 'Article')).populate('typeArticle marque modele qualite', 'nom').lean();
+      if (!st || String(st.boutique) !== String(boutique)) throw new AppError(`« ${designation || 'Article'} » : article introuvable ou d'une autre boutique`);
+      stock = st._id;
+      if (!designation) designation = Stock.nomDe(st);
+      if (st.tauxTVA !== undefined && st.tauxTVA !== null) t = Number(st.tauxTVA); // TVA du produit
+    }
+    if (t === null) t = 19;
+    if (!(quantite > 0)) throw new AppError(`« ${designation} » : quantité invalide`);
+    if (!(pu >= 0) || l.prixUnitaire === '' || l.prixUnitaire === null || l.prixUnitaire === undefined) throw new AppError(`« ${designation} » : prix d'achat invalide`);
+    if (!(t >= 0 && t <= 100)) throw new AppError(`« ${designation} » : taux de TVA invalide`);
+    lignes.push({ stock, designation, quantite, prixUnitaire: round3(pu), tauxTVA: t });
+  }
+  if (!lignes.length) throw new AppError('Ajoutez au moins un article reçu');
+  return lignes;
+}
+
+/** Entrée en stock des lignes (sous-documents déjà dans rec.lignes, donc avec leur _id). */
+async function entrerLignesReception(rec, lignes, params, session, userId) {
+  for (const l of lignes) {
+    if (!l.stock) continue;
+    const e = await valorisation.entree({
+      stockId: l.stock, quantite: l.quantite, coutUnitaire: l.prixUnitaire, params, session, userId,
+      type: 'ENTREE_ACHAT', motif: `Bon de livraison ${rec.numero} (${rec.fournisseur})`, sourceType: 'ReceptionFournisseur', sourceId: rec._id,
+      lotSource: `RECEP:${rec._id}:${l._id}`, majDernierCout: true,
+    });
+    l.mouvementStock = e.mouvementId;
+  }
+}
+
+/** ✅ Onglet « Retours & avoirs » des achats (comme « Retours & remboursements » des ventes). */
+const listeAvoirs = async (q = {}) => {
+  const f = {};
+  if (q.from || q.to) {
+    f.date = {};
+    if (q.from) f.date.$gte = new Date(q.from);
+    if (q.to) f.date.$lte = new Date(q.to);
+  }
+  if (q.fournisseur) f.fournisseurRef = oid(q.fournisseur, 'Fournisseur');
+  return AvoirFournisseur.find(f).populate('fournisseurRef', 'nom').populate('facture', 'numero factureNumero')
+    .sort({ date: -1 }).limit(500).lean();
+};
+
+/** ✅ Pastilles des onglets Achats : brouillons à finaliser, bons de livraison à facturer. */
+const compteurs = async () => {
+  const [factures, commandes, livraisons] = await Promise.all([
+    Depense.countDocuments({ type: 'ACHAT', statut: 'brouillon', isDeleted: false }),
+    CommandeFournisseur.countDocuments({ statut: 'brouillon', isDeleted: false }),
+    ReceptionFournisseur.countDocuments({ statut: 'valide', facture: null }),
+  ]);
+  return { factures, commandes, livraisons };
+};
+
+/** Liste des bons de réception (filtres : fournisseur, statut aFacturer|facture|annule, période). */
+const listeReceptions = async (q = {}) => {
+  const f = {};
+  if (q.fournisseur) f.fournisseurRef = oid(q.fournisseur, 'Fournisseur');
+  if (q.statut === 'aFacturer') { f.statut = 'valide'; f.facture = null; } else if (q.statut === 'facture') f.statut = 'facture';
+  else if (q.statut === 'annule') f.statut = 'annule';
+  if (q.from || q.to) {
+    f.date = {};
+    if (q.from) f.date.$gte = new Date(q.from);
+    if (q.to) f.date.$lte = new Date(q.to);
+  }
+  const recs = await ReceptionFournisseur.find(f)
+    .populate('fournisseurRef', 'nom').populate('commande', 'numero').populate('facture', 'numero statut')
+    .sort({ date: -1, numero: -1 }).limit(500).lean();
+  // ✅ Avances payées (pas encore reprises par une facture) et reste à payer de chaque bon
+  const av = await avancesLibres(recs.map((r) => r._id));
+  const avs = await ReglementFournisseur.find({ reception: { $in: recs.map((r) => r._id) }, sens: 'PAIEMENT' })
+    .select('reception numero date mode montant statut affectations reference').sort({ date: 1 }).lean();
+  return recs.map((r) => ({
+    ...r, totalTTC: fromM(ttcReceptionM(r)), avance: fromM(av.get(String(r._id)) || 0),
+    resteAPayer: fromM(ttcReceptionM(r) - (av.get(String(r._id)) || 0)),
+    avances: avs.filter((a) => String(a.reception) === String(r._id)),
+  }));
+};
+
+/** TTC d'une réception (estimation de la dette avant la facture). */
+const ttcReceptionM = (r) => (r.lignes || []).reduce((s, l) => {
+  const ht = Math.round(toM(l.prixUnitaire) * Number(l.quantite));
+  return s + ht + Math.round((ht * (Number(l.tauxTVA) || 0)) / 100);
+}, 0);
+
+/** Reçu pas encore facturé, par fournisseur : Map(fournisseurRef → { montantM, nb }). */
+const nonFactureParFournisseur = async (fournisseurRef = null) => {
+  const recs = await ReceptionFournisseur.find({ statut: 'valide', facture: null, fournisseurRef: fournisseurRef || { $ne: null } })
+    .select('fournisseurRef lignes.prixUnitaire lignes.quantite lignes.tauxTVA').lean();
+  const av = await avancesLibres(recs.map((r) => r._id));
+  const out = new Map();
+  for (const r of recs) {
+    const k = String(r.fournisseurRef);
+    const x = out.get(k) || { montantM: 0, nb: 0, avancesM: 0 };
+    x.montantM += ttcReceptionM(r); x.nb += 1; x.avancesM += av.get(String(r._id)) || 0;
+    out.set(k, x);
+  }
+  return out;
+};
+
+/**
+ * Facture d'achat BROUILLON reprenant des bons de réception (marchandise déjà en stock) :
+ * les lignes gardent leur lien, seule la correction du prix reste possible.
+ */
+const factureDepuisReceptions = async (recs, { boutique, fournisseurRef, fournisseur, observation }, userId, session) => {
   const dep = new Depense({
-    type: 'ACHAT', montant: 0, boutique: cmd.boutique, prixSaisis: 'HT',
-    fournisseurRef: cmd.fournisseurRef, fournisseur: cmd.fournisseur, dateDepense: new Date(),
-    observation: `Réception(s) ${recs.map((r) => r.numero).join(', ')} — ${cmd.numero}`,
+    type: 'ACHAT', montant: 0, boutique, prixSaisis: 'HT',
+    fournisseurRef, fournisseur, dateDepense: new Date(),
+    observation,
     receptions: recs.map((r) => r._id),
     lignes: recs.flatMap((r) => r.lignes.map((l) => ({
       stock: l.stock, designation: l.designation, quantite: l.quantite, prixUnitaire: l.prixUnitaire, tauxTVA: l.tauxTVA,
@@ -169,13 +338,115 @@ const facturerReceptions = async (cmd, userId) => withTransaction(async (session
     { $set: { statut: 'facture', facture: dep._id } }, so(session)
   );
   if (r.modifiedCount !== recs.length) throw new AppError('Réception facturée en parallèle : réessayez', 409);
-  return { depense: dep, receptions: recs };
+  // ✅ Avances payées sur ces bons de livraison : reprises par la facture (déjà payées) → à crédit
+  const avances = await ws(ReglementFournisseur.find({
+    reception: { $in: recs.map((x) => x._id) }, sens: 'PAIEMENT', statut: 'valide', 'affectations.0': { $exists: false },
+  }), session);
+  if (avances.length) {
+    let totalM = 0;
+    for (const a of avances) {
+      a.affectations.push({ depense: dep._id, montant: a.montant });
+      await a.save(so(session));
+      totalM += toM(a.montant);
+    }
+    dep.montantRegle = fromM(totalM);
+    dep.paiementDiffere = true;
+    await dep.save(so(session));
+  }
+  return dep;
+};
+
+/** ✅ Avances encore libres (pas reprises par une facture) par bon de livraison : Map(recId → millimes). */
+const avancesLibres = async (receptionIds, session = null) => {
+  const regs = await ws(ReglementFournisseur.find({
+    reception: { $in: receptionIds }, sens: 'PAIEMENT', statut: 'valide', 'affectations.0': { $exists: false },
+  }).select('reception montant').lean(), session);
+  const out = new Map();
+  regs.forEach((r) => out.set(String(r.reception), (out.get(String(r.reception)) || 0) + toM(r.montant)));
+  return out;
+};
+
+/**
+ * ✅ Avance au fournisseur sur un bon de livraison pas encore facturé (ex. 100 DT reçus, 20 DT payés) :
+ * règlement fournisseur rattaché au bon ; en espèces, il sort de la caisse. Jamais plus que le
+ * bon (TTC) moins les avances déjà payées. Reprise automatiquement par la facture du mois.
+ */
+const avanceReception = async (receptionId, body, userId) => {
+  if (!ReglementFournisseur.MODES.includes(body.mode)) throw new AppError('Mode de paiement invalide');
+  const montantM = toM(body.montant);
+  if (!(montantM > 0)) throw new AppError('Montant invalide');
+  return withTransaction(async (session) => {
+    const rec = await ws(ReceptionFournisseur.findById(oid(receptionId, 'Bon de livraison')), session);
+    if (!rec) throw new AppError('Bon de livraison introuvable', 404);
+    if (rec.statut !== 'valide' || rec.facture) throw new AppError('Bon de livraison déjà facturé ou annulé : payez la facture (« Marquer payée »)', 409);
+    if (!rec.fournisseurRef) throw new AppError('Fournisseur saisi à la main : choisissez-le dans la liste des fournisseurs pour suivre ce que vous lui devez', 409);
+    const deja = (await avancesLibres([rec._id], session)).get(String(rec._id)) || 0;
+    const maxM = ttcReceptionM(rec) - deja;
+    if (montantM > maxM) throw new AppError(`Avance supérieure à ce qui reste sur ce bon de livraison (${fromM(Math.max(0, maxM))})`);
+    const reg = new ReglementFournisseur({
+      numero: await numero('RF', 'reglementFournisseur', rec.boutique, session),
+      boutique: rec.boutique, sens: 'PAIEMENT', fournisseurRef: rec.fournisseurRef, mode: body.mode, montant: fromM(montantM),
+      date: body.date ? new Date(body.date) : new Date(),
+      reference: String(body.reference || '').trim(), dateEcheance: body.dateEcheance ? new Date(body.dateEcheance) : null,
+      observation: String(body.observation || '').trim() || `Avance sur le bon de livraison ${rec.numero}`,
+      reception: rec._id, createdBy: userId,
+    });
+    await reg.save(so(session));
+    return { reglement: reg, reception: rec };
+  });
+};
+
+/** Facture d'achat BROUILLON reprenant les bons de réception non facturés d'un bon de commande. */
+const facturerReceptions = async (cmd, userId) => withTransaction(async (session) => {
+  const recs = await ws(ReceptionFournisseur.find({ commande: cmd._id, statut: 'valide', facture: null }).sort({ date: 1 }), session);
+  if (!recs.length) throw new AppError("Toutes les réceptions de ce bon de commande sont déjà facturées", 409);
+  const depense = await factureDepuisReceptions(recs, {
+    boutique: cmd.boutique, fournisseurRef: cmd.fournisseurRef, fournisseur: cmd.fournisseur,
+    observation: `Réception(s) ${recs.map((x) => x.numero).join(', ')} — ${cmd.numero}`,
+  }, userId, session);
+  return { depense, receptions: recs };
 });
 
-/** Les bons de réception d'une facture d'achat redeviennent « à facturer » (brouillon supprimé, facture annulée). */
-const libererReceptions = (depenseId, session = null) => ReceptionFournisseur.updateMany(
-  { facture: depenseId, statut: 'facture' }, { $set: { statut: 'valide', facture: null } }, so(session)
-);
+/**
+ * ✅ Facture du mois : une facture d'achat BROUILLON reprenant les réceptions choisies
+ * d'UN fournisseur (directes ou venues de bons de commande), non encore facturées.
+ */
+const facturerReceptionsListe = async (ids, userId) => {
+  const liste = [...new Set((Array.isArray(ids) ? ids : []).map(String))];
+  if (!liste.length) throw new AppError('Cochez au moins une réception');
+  liste.forEach((id) => oid(id, 'Réception'));
+  return withTransaction(async (session) => {
+    const recs = await ws(ReceptionFournisseur.find({ _id: { $in: liste } }).sort({ date: 1, numero: 1 }), session);
+    if (recs.length !== liste.length) throw new AppError('Réception introuvable', 404);
+    const deja = recs.find((r) => r.statut !== 'valide' || r.facture);
+    if (deja) throw new AppError(`${deja.numero} est ${deja.statut === 'annule' ? 'annulée' : 'déjà facturée'}`, 409);
+    const cle = (r) => (r.fournisseurRef ? String(r.fournisseurRef) : `nom:${String(r.fournisseur || '').trim().toLowerCase()}`);
+    if (new Set(recs.map(cle)).size > 1) throw new AppError("Les réceptions cochées doivent venir du même fournisseur (une facture par fournisseur)", 409);
+    if (new Set(recs.map((r) => String(r.boutique))).size > 1) throw new AppError("Les réceptions cochées doivent être de la même boutique", 409);
+    const cmds = await ws(CommandeFournisseur.find({ _id: { $in: recs.map((r) => r.commande).filter(Boolean) } }).select('numero').lean(), session);
+    const refs = recs.map((r) => r.numero + (r.referenceFournisseur ? ` (BL ${r.referenceFournisseur})` : '')).join(', ');
+    const depense = await factureDepuisReceptions(recs, {
+      boutique: recs[0].boutique, fournisseurRef: recs[0].fournisseurRef, fournisseur: recs[0].fournisseur,
+      observation: `Réception(s) ${refs}${cmds.length ? ` — ${cmds.map((c) => c.numero).join(', ')}` : ''}`,
+    }, userId, session);
+    return { depense, receptions: recs };
+  });
+};
+
+/**
+ * Les bons de réception d'une facture d'achat redeviennent « à facturer » (brouillon supprimé,
+ * facture annulée) ; leurs avances redeviennent libres (rattachées au bon, plus à la facture).
+ */
+const libererReceptions = async (depenseId, session = null) => {
+  const r = await ReceptionFournisseur.updateMany(
+    { facture: depenseId, statut: 'facture' }, { $set: { statut: 'valide', facture: null } }, so(session)
+  );
+  await ReglementFournisseur.updateMany(
+    { reception: { $ne: null }, 'affectations.depense': depenseId },
+    { $pull: { affectations: { depense: depenseId } } }, so(session)
+  );
+  return r;
+};
 
 /**
  * Modification d'une facture d'achat brouillon : les lignes venues d'un bon de réception
@@ -229,31 +500,51 @@ const soldeFournisseur = async (fournisseurRef, session = null) => {
 /** « Ce que je dois aux fournisseurs » : un résumé par fournisseur (solde ≠ 0). */
 const dettes = async () => {
   const ids = await Depense.distinct('fournisseurRef', { type: 'ACHAT', statut: 'validee', isDeleted: false, fournisseurRef: { $ne: null } });
-  const fours = await Fournisseur.find({ _id: { $in: ids } }).select('nom telephone').lean();
+  // ✅ Livraisons reçues pas encore facturées (réceptions) : dette à venir, affichée à part
+  const nonFacture = await nonFactureParFournisseur();
+  const tous = [...new Set([...ids.map(String), ...nonFacture.keys()])];
+  const fours = await Fournisseur.find({ _id: { $in: tous } }).select('nom telephone').lean();
   const out = [];
   for (const f of fours) {
     const s = await soldeFournisseur(f._id);
     const impayees = s.factures.filter((x) => toM(infosFacture(x).reste) > 0);
-    if (toM(s.solde) === 0 && !impayees.length) continue;
+    const nf = nonFacture.get(String(f._id)) || { montantM: 0, nb: 0, avancesM: 0 };
+    if (toM(s.solde) === 0 && !impayees.length && !nf.nb) continue;
     const plusAncienne = impayees[0]?.dateDepense || null;
-    out.push({ fournisseur: f, solde: s.solde, aPayer: s.aPayer, credit: s.credit, nbImpayees: impayees.length, plusAncienne });
+    out.push({
+      fournisseur: f, solde: s.solde, aPayer: s.aPayer, credit: s.credit, nbImpayees: impayees.length, plusAncienne,
+      nonFacture: fromM(nf.montantM), nbNonFacturees: nf.nb,
+      avances: fromM(nf.avancesM), resteNonFacture: fromM(nf.montantM - nf.avancesM),
+    });
   }
-  out.sort((a, b) => toM(b.solde) - toM(a.solde));
-  return { fournisseurs: out, total: fromM(out.reduce((s, x) => s + Math.max(0, toM(x.solde)), 0)) };
+  out.sort((a, b) => (toM(b.solde) + toM(b.resteNonFacture)) - (toM(a.solde) + toM(a.resteNonFacture)));
+  return {
+    fournisseurs: out,
+    total: fromM(out.reduce((s, x) => s + Math.max(0, toM(x.solde)), 0)),
+    totalNonFacture: fromM(out.reduce((s, x) => s + toM(x.nonFacture), 0)),
+    totalAvances: fromM(out.reduce((s, x) => s + toM(x.avances), 0)),
+    totalResteNonFacture: fromM(out.reduce((s, x) => s + toM(x.resteNonFacture), 0)),
+  };
 };
 
 const detailFournisseur = async (fournisseurRef) => {
   const f = await Fournisseur.findById(oid(fournisseurRef, 'Fournisseur')).select('nom telephone email adresse').lean();
   if (!f) throw new AppError('Fournisseur introuvable', 404);
   const s = await soldeFournisseur(f._id);
-  const [reglements, avoirs] = await Promise.all([
-    ReglementFournisseur.find({ fournisseurRef: f._id }).populate('affectations.depense', 'numero').sort({ date: -1 }).limit(200).lean(),
+  const [reglements, avoirs, receptions] = await Promise.all([
+    ReglementFournisseur.find({ fournisseurRef: f._id }).populate('affectations.depense', 'numero').populate('reception', 'numero').sort({ date: -1 }).limit(200).lean(),
     AvoirFournisseur.find({ fournisseurRef: f._id }).populate('facture', 'numero').sort({ date: -1 }).limit(200).lean(),
+    // ✅ Reçu, pas encore facturé
+    ReceptionFournisseur.find({ fournisseurRef: f._id, statut: 'valide', facture: null }).populate('commande', 'numero').sort({ date: 1 }).lean(),
   ]);
+  const av = await avancesLibres(receptions.map((r) => r._id));
+  const recs = receptions.map((r) => ({ ...r, totalTTC: fromM(ttcReceptionM(r)), avance: fromM(av.get(String(r._id)) || 0) }));
   return {
     fournisseur: f, solde: s.solde, aPayer: s.aPayer, credit: s.credit,
     factures: s.factures.map((x) => ({ ...x, paiement: infosFacture(x) })).reverse(),
     reglements, avoirs,
+    receptionsNonFacturees: recs, nonFacture: fromM(recs.reduce((t, r) => t + toM(r.totalTTC), 0)),
+    avances: fromM(recs.reduce((t, r) => t + toM(r.avance), 0)),
   };
 };
 
@@ -443,6 +734,7 @@ const especesFournisseurs = async (boutique, from, to) => {
 
 module.exports = {
   restesCommande, receptionner, annulerReception, facturerReceptions, libererReceptions, preserverLignesReception,
+  receptionDirecte, ajouterLignesReception, avanceReception, listeReceptions, listeAvoirs, compteurs, facturerReceptionsListe, nonFactureParFournisseur,
   infosFacture, soldeFournisseur, dettes, detailFournisseur, creerReglement, annulerReglement,
   retourOuAvoir, suiviFacture, assertFactureAnnulable, especesFournisseurs,
 };

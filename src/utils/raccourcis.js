@@ -21,6 +21,7 @@ const ACTIONS = {
     valider: 'F2',
     article: 'F3',
     fournisseur: 'F4',
+    ligneLibre: 'F6', // ✅ comme les documents de vente
     supprimerLigne: 'Ctrl+Delete',
   },
   piece: {

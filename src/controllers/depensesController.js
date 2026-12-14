@@ -58,6 +58,19 @@ const prixSaisis = (v) => {
   return v;
 };
 
+/** ✅ Comme une facture de vente : timbre fiscal, échéance, conditions de paiement (seulement les champs reçus). */
+const champsFactureAchat = (body) => {
+  const out = {};
+  if (body.timbreFiscal !== undefined) {
+    const t = body.timbreFiscal === '' || body.timbreFiscal === null ? 0 : Number(body.timbreFiscal);
+    if (!(t >= 0) || t > 1000) throw new AppError('Timbre fiscal invalide');
+    out.timbreFiscal = Math.round(t * 1000) / 1000;
+  }
+  if (body.dateEcheance !== undefined) out.dateEcheance = body.dateEcheance ? new Date(body.dateEcheance) : null;
+  if (body.conditionsPaiement !== undefined) out.conditionsPaiement = String(body.conditionsPaiement || '').trim();
+  return out;
+};
+
 /** Remise globale d'une facture d'achat : { remiseGlobaleType, remiseGlobaleValeur } reçus. */
 const remiseGlobale = (body) => {
   const out = {};
@@ -375,6 +388,7 @@ exports.create = async (req, res) => {
     Object.assign(doc, remiseGlobale(req.body));
     // ✅ À crédit : payée plus tard par des règlements fournisseur (dette)
     doc.paiementDiffere = req.body.paiementDiffere === true || req.body.paiementDiffere === 'true';
+    Object.assign(doc, champsFactureAchat(req.body));
   }
   // Boutique choisie dans le formulaire (vue globale) — contrôlée par le plugin tenant
   if (!administrative && req.body.boutique) doc.boutique = req.body.boutique;
@@ -435,8 +449,13 @@ exports.update = async (req, res) => {
   }
   if (depense.type === 'ACHAT' && req.body.paiementDiffere !== undefined) {
     depense.paiementDiffere = req.body.paiementDiffere === true || req.body.paiementDiffere === 'true';
+    // ✅ Avances déjà payées sur les bons de livraison repris : la facture reste « à crédit »
+    if (!depense.paiementDiffere && Number(depense.montantRegle) > 0) {
+      throw new AppError(`Des avances (${depense.montantRegle} DT) sont déjà payées sur cette facture : gardez le mode « À crédit », le reste se paie avec « Marquer payée »`, 409);
+    }
   }
   if (depense.type === 'ACHAT' && req.body.prixSaisis !== undefined) depense.prixSaisis = prixSaisis(req.body.prixSaisis);
+  if (depense.type === 'ACHAT') depense.set(champsFactureAchat(req.body));
   if (depense.type === 'ACHAT') depense.set(remiseGlobale(req.body));
 
   await depense.save();
@@ -497,6 +516,11 @@ exports.changerAffectation = async (req, res) => {
 exports.validate = async (req, res) => {
   const userId = req.user._id;
   const result = await withTransaction(async (session) => {
+    // ✅ Avances déjà payées : une facture « comptant » les compterait deux fois
+    const pre = await Depense.findById(req.params.id).select('type paiementDiffere montantRegle').session(session || null).lean();
+    if (pre?.type === 'ACHAT' && !pre.paiementDiffere && Number(pre.montantRegle) > 0) {
+      throw new AppError(`Des avances (${pre.montantRegle} DT) sont déjà payées sur cette facture : choisissez le mode « À crédit »`, 409);
+    }
     const dep = await Depense.findOneAndUpdate(
       { _id: req.params.id, isDeleted: false, statut: 'brouillon' },
       { $set: { statut: 'validee', valideeLe: new Date(), valideePar: userId } },

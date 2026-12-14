@@ -25,7 +25,43 @@ router.post('/propositions/commandes', requireAuth, canUse, idempotent, h(async 
   res.status(201).json({ success: true, message: `${crees.length} bon(s) de commande créé(s) en brouillon`, data: crees });
 }));
 
+// ✅ Retours & avoirs fournisseur (onglet), pastilles des onglets
+router.get('/avoirs', requireAuth, canUse, h(async (req, res) => {
+  res.json({ success: true, data: await achats.listeAvoirs(req.query) });
+}));
+router.get('/compteurs', requireAuth, canUse, h(async (req, res) => {
+  res.json({ success: true, data: await achats.compteurs() });
+}));
+
 // Bons de réception
+// ✅ Livraisons du mois : réception directe (sans bon de commande), liste, facture regroupée par fournisseur
+router.get('/receptions', requireAuth, canUse, h(async (req, res) => {
+  res.json({ success: true, data: await achats.listeReceptions(req.query) });
+}));
+router.post('/receptions', requireAuth, canUse, idempotent, h(async (req, res) => {
+  const rec = await achats.receptionDirecte(req.body || {}, req.user._id);
+  await log(req, rec._id, 'CREATE', `Bon de réception ${rec.numero} (${rec.fournisseur}) : ${rec.lignes.length} ligne(s), ${rec.totalHT} DT HT`);
+  res.status(201).json({ success: true, message: `${rec.numero} : bon de livraison enregistré, marchandise entrée en stock (à facturer plus tard)`, data: rec });
+}));
+router.post('/receptions/facturer', requireAuth, canUse, idempotent, h(async (req, res) => {
+  const { depense, receptions } = await achats.facturerReceptionsListe(req.body?.receptions, req.user._id);
+  await log(req, depense._id, 'CREATE', `Facture d'achat (brouillon) créée depuis ${receptions.map((r) => r.numero).join(', ')}`);
+  res.status(201).json({
+    success: true,
+    message: `Facture d'achat créée en brouillon depuis ${receptions.length} bon(s) de livraison : vérifiez les prix, cochez « À payer plus tard » si besoin, puis validez-la`,
+    data: depense,
+  });
+}));
+router.post('/receptions/:id/avance', requireAuth, canUse, idempotent, h(async (req, res) => {
+  const { reglement, reception } = await achats.avanceReception(req.params.id, req.body || {}, req.user._id);
+  await log(req, reglement._id, 'PAYMENT', `Avance ${reglement.numero} de ${reglement.montant} DT sur le bon de livraison ${reception.numero}`);
+  res.status(201).json({ success: true, message: `${reglement.numero} : avance de ${reglement.montant} DT enregistrée sur ${reception.numero}`, data: reglement });
+}));
+router.post('/receptions/:id/lignes', requireAuth, canUse, idempotent, h(async (req, res) => {
+  const { reception, ajoutees } = await achats.ajouterLignesReception(req.params.id, req.body || {}, req.user._id);
+  await log(req, reception._id, 'UPDATE', `Bon de livraison ${reception.numero} : ${ajoutees} article(s) ajouté(s), total ${reception.totalHT} DT HT`);
+  res.json({ success: true, message: `${reception.numero} : ${ajoutees} article(s) ajouté(s) et entré(s) en stock`, data: reception });
+}));
 router.post('/receptions/:id/annuler', requireAuth, canUse, idempotent, h(async (req, res) => {
   const rec = await achats.annulerReception(req.params.id, req.body?.motif, req.user._id);
   await log(req, rec._id, 'CANCEL', `Bon de réception ${rec.numero} annulé : ${rec.motifAnnulation}`);

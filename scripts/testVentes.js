@@ -63,6 +63,8 @@ async function seed() {
     await mk({ username: 'vend_v', role: 'COMMERCIAL', organisation: org._id, boutiques: [A._id], permissions: ['ventes', 'reglements'] });
     await mk({ username: 'other_v', role: 'ADMIN', isOwner: true, organisation: org2._id });
     await mk({ username: 'caisse_v', role: 'COMMERCIAL', organisation: org._id, boutiques: [A._id], permissions: ['comptoir'] });
+    // Vendeur qui consulte le stock des autres boutiques (sans y avoir accès)
+    await mk({ username: 'dispo_v', role: 'COMMERCIAL', organisation: org._id, boutiques: [A._id], permissions: ['comptoir', 'voir_stock_boutiques'] });
     // Magasinier : stock seulement (analyses sans coûts ni marges)
     await mk({ username: 'mag_v', role: 'COMMERCIAL', organisation: org._id, boutiques: [A._id], permissions: ['stock'] });
     const fam = await Famille.create({ organisation: org._id, nom: 'Téléphonie' });
@@ -434,6 +436,28 @@ async function main() {
     const c = (extra = {}) => ({ token: tCaisse, boutique: A, ...extra });
     r = await api('GET', '/ventes/comptoir/articles?search=coq1', c());
     check('Caissier : recherche article par code', r.body.data?.[0]?.code === 'COQ1' && r.body.data[0].prix === 100, r.body);
+    check('Caissier sans droit « voir marges » : CMUP non envoyé', r.body.data?.[0] && !('cmp' in r.body.data[0]), r.body.data?.[0]);
+    r = await api('GET', '/ventes/comptoir/articles?search=coq1', o());
+    check('Responsable : CMUP envoyé au comptoir (affiché, jamais imprimé)', r.body.data?.[0] && 'cmp' in r.body.data[0], r.body.data?.[0]);
+
+    // ✅ Stock des autres boutiques (consultation seule, même référence)
+    {
+      const dA = (await api('POST', '/stock', o({ body: { typeArticle: S.ta2._id, usage: 'vente', prixVente: 30, quantite: 3, coutUnitaire: 12, designation: 'Batterie Dispo', reference: 'DISPO-1' } }))).body.data;
+      await api('POST', '/stock', o({ boutique: B, body: { typeArticle: S.ta2._id, usage: 'vente', prixVente: 32, quantite: 5, coutUnitaire: 12, designation: 'Batterie Dispo', reference: 'DISPO-1' } }));
+      r = await api('GET', '/stock/boutiques/disponibilite?search=dispo-1', c());
+      check('Stock des autres boutiques : refusé sans le droit', r.status === 403, r.status);
+      const tDispo = await login('dispo_v');
+      const dv = (extra = {}) => ({ token: tDispo, boutique: A, ...extra });
+      r = await api('GET', '/stock/boutiques/disponibilite?search=dispo-1', dv());
+      const art = r.body.data?.articles?.find((x) => x.reference === 'DISPO-1');
+      check('Stock des autres boutiques : quantité et prix par boutique (A 3 à 30, B 5 à 32)',
+        r.status === 200 && r.body.data.boutiques.length >= 2 && art?.parBoutique?.[A]?.quantite === 3 && art.parBoutique[B]?.quantite === 5 && art.parBoutique[B].prix === 32, r.body.data);
+      check("Stock des autres boutiques : jamais de coût d'achat", !JSON.stringify(r.body.data).match(/cmp|cout|coutUnitaire|dernierCoutAchat/), art);
+      r = await api('GET', `/stock/${dA._id}/autres-boutiques`, dv());
+      check('Au comptoir : article A disponible ailleurs (Atelier B : 5)', r.status === 200 && r.body.data.autres.length === 1 && r.body.data.autres[0].boutique.nom === 'Atelier B' && r.body.data.autres[0].quantite === 5, r.body.data);
+      r = await api('GET', '/stock?search=DISPO-1', dv({ boutique: B }));
+      check("Le vendeur n'a toujours pas accès à la boutique B elle-même", r.status === 403 || (r.body.data || []).every((x) => String(x.boutique) !== B), r.status);
+    }
     r = await api('GET', '/ventes', c());
     check('Caissier (permission comptoir seule) : pas d\'accès aux factures', r.status === 403, r.status);
     r = await api('POST', '/ventes', o({ body: { type: 'TICKET', client: S.cli._id, lignes: [] } }));
@@ -909,6 +933,12 @@ async function main() {
     check('Réouverture d\'une ancienne session refusée', r.status === 409, r.body);
     await api('PUT', '/atelier/parametres', o({ body: { commerce: { ...params0.commerce, caisseObligatoire: false } } }));
 
+    // ✅ Liste des tickets : articles avec leur référence ; recherche par code / référence d'article
+    r = await api('GET', '/ventes?type=TICKET', o());
+    check('Liste des tickets : articles vendus avec leur référence', (r.body.data || []).some((t) => (t.articles || []).some((a) => a.reference === 'COQ-0001')), r.body.data?.[0]);
+    r = await api('GET', '/ventes?type=TICKET&search=coq1', o());
+    check('Recherche d\'un ticket par la référence de l\'article', r.status === 200 && r.body.data.length > 0 && r.body.data.every((t) => t.articles.some((a) => a.reference === 'COQ-0001')), r.body.data?.map((t) => t.articles));
+
     // ---------- Rapport commercial ----------
     r = await api('GET', '/rapport-commercial', o());
     const rap = r.body.data;
@@ -1110,6 +1140,120 @@ async function main() {
       check('Paiement fournisseur 50 en espèces : sort de la caisse', r.status === 201 && round3(theoA - theoB) === 50, { theoA, theoB });
       await api('POST', `/achats/reglements/${r.body.data._id}/annuler`, o({ body: { motif: 'test' } }));
       check('Annulation : la caisse revient', (await courante()).calcul.theorique === theoA);
+    }
+
+    // ---------- ACHATS : livraisons du mois sans bon de commande → une facture à la fin du mois ----------
+    {
+      const Stock = req('src/models/Stock');
+      const art = async (id) => runAsSystem(async () => Stock.findById(id).lean().exec());
+      r = await api('POST', '/atelier/fournisseurs', o({ body: { nom: 'Grossiste Mensuel' } }));
+      const fm = r.body.data?._id;
+      r = await api('POST', '/atelier/fournisseurs', o({ body: { nom: 'Autre Grossiste' } }));
+      const fx = r.body.data?._id;
+      r = await api('POST', '/stock', o({ body: { designation: 'Telephone LM', typeArticle: S.ta2._id, usage: 'vente', prixVente: 150, quantite: 0, tauxTVA: 19 } }));
+      const tel = r.body.data._id;
+      r = await api('POST', '/achats/receptions', o({ body: { lignes: [{ stock: tel, quantite: 1, prixUnitaire: 100 }] } }));
+      check('Réception directe : fournisseur obligatoire', r.status === 400, r.body);
+      r = await api('POST', '/achats/receptions', o({ body: { fournisseurRef: fm, referenceFournisseur: 'BL-17', lignes: [{ stock: tel, quantite: 3, prixUnitaire: 100 }] } }));
+      const rd1 = r.body.data;
+      check('Réception directe 3 téléphones : BRF sans bon de commande, stock +3 tout de suite',
+        r.status === 201 && /^BRF-/.test(rd1?.numero) && rd1.commande === null && rd1.referenceFournisseur === 'BL-17' && (await art(tel)).quantite === 3, r.body);
+      r = await api('POST', '/achats/receptions', o({ body: { fournisseurRef: fm, lignes: [{ stock: tel, quantite: 1, prixUnitaire: 100 }] } }));
+      const rd2 = r.body.data;
+      check('2e livraison une semaine plus tard : stock +1 (4)', r.status === 201 && (await art(tel)).quantite === 4, r.body);
+      r = await api('POST', '/achats/receptions', o({ body: { fournisseurRef: fx, lignes: [{ stock: tel, quantite: 1, prixUnitaire: 90 }] } }));
+      const rdx = r.body.data;
+      const ttc = (ht) => Math.round(ht * (1 + rd1.lignes[0].tauxTVA / 100) * 1000) / 1000;
+      r = await api('GET', '/achats/dettes', o());
+      const ligneFm = r.body.data?.fournisseurs?.find((x) => String(x.fournisseur._id) === String(fm));
+      check('« Ce que je dois » : reçu non facturé 4 × 100 HT TTC, aucune dette facturée',
+        ligneFm?.nonFacture === ttc(400) && ligneFm.nbNonFacturees === 2 && ligneFm.solde === 0, ligneFm);
+      r = await api('GET', `/achats/receptions?fournisseur=${fm}&statut=aFacturer`, o());
+      check('Liste des réceptions à facturer du fournisseur : 2', r.status === 200 && r.body.data?.length === 2, r.body);
+      r = await api('POST', '/achats/receptions/facturer', o({ body: { receptions: [rd1._id, rdx._id] } }));
+      check('Facture regroupée : deux fournisseurs différents refusés', r.status === 409, r.body);
+      r = await api('POST', '/achats/receptions/facturer', o({ body: { receptions: [rd1._id, rd2._id] } }));
+      const fm1 = r.body.data;
+      check('Facture du mois : un brouillon avec les 2 livraisons (déjà en stock)',
+        r.status === 201 && fm1?.statut === 'brouillon' && fm1.lignes.length === 2 && fm1.lignes.every((l) => l.stockEntre) && /BL-17/.test(fm1.observation), r.body);
+      r = await api('POST', '/achats/receptions/facturer', o({ body: { receptions: [rd2._id] } }));
+      check('Réception déjà facturée : refus', r.status === 409, r.body);
+      r = await api('PUT', `/depenses/${fm1._id}`, o({ body: { paiementDiffere: true, modePaiement: 'VIREMENT' } }));
+      r = await api('POST', `/depenses/${fm1._id}/validate`, o());
+      check('Facture du mois validée : aucune nouvelle entrée (stock 5 = 3 + 1 + 1 chez un autre grossiste)', r.status === 200 && (await art(tel)).quantite === 5, r.body);
+      r = await api('GET', `/achats/dettes/${fm}`, o());
+      check('Dette : 4 téléphones à crédit, plus rien de non facturé', r.body.data?.solde === ttc(400) && r.body.data.nonFacture === 0 && r.body.data.receptionsNonFacturees.length === 0, r.body.data);
+      // Brouillon supprimé : la réception redevient « à facturer »
+      r = await api('POST', '/achats/receptions/facturer', o({ body: { receptions: [rdx._id] } }));
+      await api('DELETE', `/depenses/${r.body.data._id}`, o());
+      r = await api('GET', `/achats/receptions?fournisseur=${fx}&statut=aFacturer`, o());
+      check('Brouillon supprimé : la réception est de nouveau à facturer', r.body.data?.length === 1, r.body);
+      r = await api('POST', `/achats/receptions/${rdx._id}/annuler`, o({ body: { motif: 'erreur' } }));
+      check('Réception directe annulée : la marchandise ressort (stock 4)', r.status === 200 && (await art(tel)).quantite === 4, r.body);
+      // Ajouter des articles au même bon de livraison (pas encore facturé)
+      r = await api('POST', `/achats/receptions/${rd1._id}/lignes`, o({ body: { lignes: [{ stock: tel, quantite: 1, prixUnitaire: 100 }] } }));
+      check('Bon de livraison déjà facturé : ajout refusé', r.status === 409, r.body);
+      r = await api('POST', '/achats/receptions', o({ body: { fournisseurRef: fm, lignes: [{ stock: tel, quantite: 1, prixUnitaire: 100 }] } }));
+      const rd3 = r.body.data;
+      r = await api('POST', `/achats/receptions/${rd3._id}/lignes`, o({ body: { lignes: [{ stock: tel, quantite: 2, prixUnitaire: 95 }, { designation: 'Frais de port', quantite: 1, prixUnitaire: 7 }] } }));
+      check('Ajout au même bon : 3 lignes, seules les nouvelles entrent en stock (4 + 1 + 2 = 7), total HT 297',
+        r.status === 200 && r.body.data?.lignes?.length === 3 && r.body.data.totalHT === 297 && (await art(tel)).quantite === 7, r.body);
+      r = await api('POST', `/achats/receptions/${rd3._id}/lignes`, o({ body: { lignes: [] } }));
+      check('Ajout sans article refusé', r.status === 400, r.body);
+      r = await api('POST', `/achats/receptions/${rd3._id}/annuler`, o({ body: { motif: 'test' } }));
+      check('Annulation du bon complété : tout ressort (stock 4)', r.status === 200 && (await art(tel)).quantite === 4, r.body);
+      // Facture d'achat comme une facture de vente : timbre fiscal, échéance, conditions
+      r = await api('POST', '/depenses', o({ body: { type: 'ACHAT', fournisseurRef: fm, timbreFiscal: 1, dateEcheance: '2027-01-31', conditionsPaiement: '30 jours',
+        lignes: [{ stock: tel, quantite: 1, prixUnitaire: 100, tauxTVA: 19 }] } }));
+      check('Facture d\'achat : timbre 1 ajouté au net (120), coût du stock inchangé (100), échéance et conditions gardées',
+        r.status === 201 && r.body.data.montant === 120 && r.body.data.montantHT === 100 && r.body.data.lignes[0].coutUnitaireRevient === 100
+        && r.body.data.conditionsPaiement === '30 jours' && /^2027-01-31/.test(r.body.data.dateEcheance), r.body);
+      const faT = r.body.data;
+      r = await api('PUT', `/depenses/${faT._id}`, o({ body: { timbreFiscal: 0 } }));
+      check('Timbre retiré : net 119', r.status === 200 && r.body.data.montant === 119, r.body);
+      r = await api('GET', '/achats/compteurs', o());
+      check('Compteurs des onglets Achats (brouillons, bons à facturer)', r.status === 200 && r.body.data.factures >= 1 && typeof r.body.data.livraisons === 'number', r.body);
+      r = await api('GET', '/achats/avoirs', o());
+      check('Liste des retours & avoirs fournisseur', r.status === 200 && r.body.data.length >= 1 && r.body.data[0].fournisseurRef?.nom, r.body);
+      await api('DELETE', `/depenses/${faT._id}`, o());
+
+      // ✅ Avance au fournisseur sur un bon de livraison pas encore facturé (100 reçus, 20 payés)
+      r = await api('POST', '/achats/receptions', o({ body: { fournisseurRef: fm, lignes: [{ designation: 'Article A', quantite: 2, prixUnitaire: 50, tauxTVA: 0 }] } }));
+      const blA = r.body.data;
+      r = await api('POST', `/achats/receptions/${blA._id}/avance`, o({ body: { montant: 120, mode: 'ESPECES' } }));
+      check('Avance supérieure au bon de livraison refusée', r.status === 400, r.body);
+      const theoAv = (await courante()).calcul.theorique;
+      r = await api('POST', `/achats/receptions/${blA._id}/avance`, o({ body: { montant: 20, mode: 'CHEQUE', reference: 'CH-77' } }));
+      const avA = r.body.data;
+      check('Avance 20 par chèque sur le bon (hors caisse espèces)', r.status === 201 && avA.reception === blA._id && (await courante()).calcul.theorique === theoAv, r.body);
+      r = await api('GET', `/achats/receptions?fournisseur=${fm}&statut=aFacturer`, o());
+      const ligneA = (r.body.data || []).find((x) => x._id === blA._id);
+      check('Bon de livraison : avance 20, reste à payer 80', ligneA?.avance === 20 && ligneA.resteAPayer === 80, ligneA);
+      r = await api('GET', '/achats/dettes', o());
+      const dA = r.body.data?.fournisseurs?.find((x) => String(x.fournisseur._id) === String(fm));
+      check('« Ce que je dois » : avance 20 déduite du reçu non facturé', dA?.avances === 20 && dA.resteNonFacture === round3(dA.nonFacture - 20), dA);
+      r = await api('POST', `/achats/receptions/${blA._id}/annuler`, o({ body: { motif: 'x' } }));
+      check('Bon avec avance : annulation refusée tant que l\'avance existe', r.status === 409, r.body);
+      r = await api('POST', '/achats/receptions/facturer', o({ body: { receptions: [blA._id] } }));
+      const faA = r.body.data;
+      check('Facture du mois : avance reprise (payé 20) et facture à crédit', r.status === 201 && faA.montantRegle === 20 && faA.paiementDiffere === true, r.body);
+      r = await api('PUT', `/depenses/${faA._id}`, o({ body: { paiementDiffere: false } }));
+      check('Facture avec avance : passage au comptant refusé', r.status === 409, r.body);
+      r = await api('POST', `/depenses/${faA._id}/validate`, o());
+      r = await api('GET', `/achats/factures/${faA._id}/suivi`, o());
+      check('Facture finalisée : dû 100, payé 20, reste 80', r.body.data?.paiement?.du === 100 && r.body.data.paiement.regle === 20 && r.body.data.paiement.reste === 80, r.body.data?.paiement);
+      // Brouillon supprimé : l'avance redevient libre sur le bon
+      r = await api('POST', '/achats/receptions', o({ body: { fournisseurRef: fm, lignes: [{ designation: 'Article B', quantite: 1, prixUnitaire: 30, tauxTVA: 0 }] } }));
+      const blB = r.body.data;
+      r = await api('POST', `/achats/receptions/${blB._id}/avance`, o({ body: { montant: 10, mode: 'VIREMENT' } }));
+      const avB = r.body.data;
+      r = await api('POST', '/achats/receptions/facturer', o({ body: { receptions: [blB._id] } }));
+      await api('DELETE', `/depenses/${r.body.data._id}`, o());
+      r = await api('GET', `/achats/receptions?fournisseur=${fm}&statut=aFacturer`, o());
+      check('Brouillon supprimé : l\'avance 10 revient sur le bon de livraison', (r.body.data || []).find((x) => x._id === blB._id)?.avance === 10, r.body.data);
+      await api('POST', `/achats/reglements/${avB._id}/annuler`, o({ body: { motif: 'erreur' } }));
+      r = await api('POST', `/achats/receptions/${blB._id}/annuler`, o({ body: { motif: 'test' } }));
+      check('Avance annulée : le bon de livraison peut être annulé', r.status === 200, r.body);
     }
     cs = await courante();
     const theo0 = cs.calcul.theorique; const carte0 = cs.calcul.autresModes?.CARTE || 0;

@@ -25,6 +25,9 @@ const reglementFournisseurSchema = new mongoose.Schema({
     montant: { type: Number, required: true },
   }],
   observation: { type: String, trim: true, default: '' },
+  // ✅ Avance payée sur un bon de livraison pas encore facturé : sans affectation tant que
+  //    la facture n'existe pas ; reprise automatiquement par la facture du mois.
+  reception: { type: mongoose.Schema.Types.ObjectId, ref: 'ReceptionFournisseur', default: null, index: true },
   statut: { type: String, enum: ['valide', 'annule'], default: 'valide', index: true },
   motifAnnulation: { type: String, trim: true, default: '' },
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },

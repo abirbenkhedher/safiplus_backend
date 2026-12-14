@@ -60,6 +60,11 @@ const depenseSchema = new mongoose.Schema({
   remiseGlobaleType: { type: String, enum: ['pct', 'montant'], default: 'pct' },
   remiseGlobaleValeur: { type: Number, default: 0, min: 0 },
   remiseGlobaleMontant: { type: Number, default: 0 },
+  // ✅ Comme les factures de vente : timbre fiscal (ajouté au net à payer, hors coût du stock),
+  //    échéance et conditions de paiement du fournisseur
+  timbreFiscal: { type: Number, default: 0, min: 0 },
+  dateEcheance: { type: Date, default: null },
+  conditionsPaiement: { type: String, trim: true, default: '' },
   // Statut : les dépenses simples sont validées à la saisie (comportement existant)
   statut: {
     type: String,
@@ -231,7 +236,8 @@ depenseSchema.pre('validate', function () {
   if ((this.lignes || []).length > 0) {
     this.montantHT = fromM(tHT);
     this.montantTVA = fromM(tTVA);
-    this.montant = fromM(total);
+    // Timbre fiscal : payé au fournisseur (net à payer), ne fait pas partie du coût des articles
+    this.montant = fromM(total + toM(this.timbreFiscal || 0));
   }
 });
 
