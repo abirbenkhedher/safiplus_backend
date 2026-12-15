@@ -43,6 +43,9 @@ const parametresSchema = new mongoose.Schema({
     delaiPaiementJours: { type: Number, default: 0, min: 0 },
     // Espèces refusées tant qu'aucune caisse n'est ouverte
     caisseObligatoire: { type: Boolean, default: false },
+    // ✅ Les fournisseurs sont payés avec un autre argent que le tiroir : factures d'achat,
+    //    règlements et avances fournisseur ne sortent jamais de la caisse
+    fournisseursHorsCaisse: { type: Boolean, default: false },
     // ✅ Prix saisis TTC en caisse, devis et factures (indépendant de prixTTC = réparations)
     prixTTC: { type: Boolean, default: true },
     // ✅ Mode complet : bons de commande et bons de livraison visibles (sinon masqués)

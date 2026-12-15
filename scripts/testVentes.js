@@ -1142,6 +1142,21 @@ async function main() {
       check('Paiement fournisseur 50 en espèces : sort de la caisse', r.status === 201 && round3(theoA - theoB) === 50, { theoA, theoB });
       await api('POST', `/achats/reglements/${r.body.data._id}/annuler`, o({ body: { motif: 'test' } }));
       check('Annulation : la caisse revient', (await courante()).calcul.theorique === theoA);
+
+      // ✅ Option « les paiements aux fournisseurs ne passent pas par la caisse »
+      const pcH = (await api('GET', '/atelier/parametres', o())).body.data;
+      await api('PUT', '/atelier/parametres', o({ body: { commerce: { ...pcH.commerce, fournisseursHorsCaisse: true } } }));
+      r = await api('POST', '/achats/reglements', o({ body: { fournisseurRef: fr, montant: 50, mode: 'ESPECES' } }));
+      const regH = r.body.data;
+      check('Option hors caisse : paiement fournisseur en espèces, la caisse ne bouge pas', r.status === 201 && (await courante()).calcul.theorique === theoA, (await courante()).calcul);
+      r = await api('POST', '/depenses', o({ body: { type: 'ACHAT', modePaiement: 'ESPECES', lignes: [{ designation: 'Fourniture HC', quantite: 1, prixUnitaire: 10, tauxTVA: 0 }] } }));
+      const faH = r.body.data;
+      r = await api('POST', `/depenses/${faH._id}/validate`, o());
+      check('Option hors caisse : facture d\'achat payée en espèces, la caisse ne bouge pas', r.status === 200 && (await courante()).calcul.theorique === theoA, (await courante()).calcul);
+      await api('POST', `/achats/reglements/${regH._id}/annuler`, o({ body: { motif: 'test' } }));
+      await api('POST', `/depenses/${faH._id}/annuler`, o({ body: { motif: 'test' } }));
+      await api('PUT', '/atelier/parametres', o({ body: { commerce: { ...pcH.commerce, fournisseursHorsCaisse: false } } }));
+      check('Option retirée : la caisse redevient comme avant', (await courante()).calcul.theorique === theoA);
     }
 
     // ---------- ACHATS : livraisons du mois sans bon de commande → une facture à la fin du mois ----------

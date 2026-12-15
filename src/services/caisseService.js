@@ -67,7 +67,12 @@ const acomptesReparations = async (boutique, from, to) => {
  */
 const depensesEspeces = async (boutique, from, to) => {
   const dejaEnCaisse = await MouvementCaisse.distinct('depense', { boutique, depense: { $ne: null } });
+  // ✅ Option « les paiements aux fournisseurs ne passent pas par la caisse » : factures d'achat,
+  //    règlements et avances fournisseur ignorés (payés avec un autre argent que le tiroir)
+  const { getParametres } = require('./atelierService');
+  const horsCaisse = !!(await getParametres(boutique)).commerce?.fournisseursHorsCaisse;
   const deps = await Depense.find({
+    ...(horsCaisse ? { type: { $ne: 'ACHAT' } } : {}),
     boutique,
     modePaiement: 'ESPECES',
     statut: 'validee',
@@ -84,7 +89,7 @@ const depensesEspeces = async (boutique, from, to) => {
     libelle: d.motifDiverse || (d.type === 'OCCASION' ? d.designation : '') || d.fournisseur || (d.type === 'ACHAT' ? "Facture d'achat" : 'Dépense'),
   }));
   // ✅ Règlements fournisseur en espèces (paiements : sorties ; remboursements reçus : négatifs)
-  details.push(...await require('./achatService').especesFournisseurs(boutique, from, to));
+  if (!horsCaisse) details.push(...await require('./achatService').especesFournisseurs(boutique, from, to));
   return { total: fromM(details.reduce((t, d) => t + toM(d.montant), 0)), details };
 };
 
