@@ -234,8 +234,11 @@ exports.getAll = async (req, res) => {
     const figes = new Set((await MouvementStock.distinct('stock', {
       stock: { $in: filtered.map((s) => s._id) }, type: { $ne: 'CREATION' },
     })).map(String));
+    // ✅ Quantités vendues sur la période choisie (?vendusDu&vendusAu)
+    const vendus = (req.query.vendusDu || req.query.vendusAu)
+      ? await require('../services/stockVendusService').quantitesVendues(filtered.map((s) => s._id), req.query) : null;
     const data = filtered.map((s) => {
-      const obj = { ...s.toObject(), tvaVerrouillee: figes.has(String(s._id)) };
+      const obj = { ...s.toObject(), tvaVerrouillee: figes.has(String(s._id)), ...(vendus ? { vendus: vendus.get(String(s._id)) || { vendu: 0, reparation: 0 } } : {}) };
       let etatCalc = 'ok';
       if (s.quantite === 0) etatCalc = 'rupture';
       else if (s.quantite <= s.seuilAlerte) etatCalc = 'faible';
