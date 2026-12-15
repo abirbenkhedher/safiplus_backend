@@ -495,12 +495,24 @@ const reconcilierDiff = async ({ boutique, periode, dateSource, souhaits, userId
 // ------------------------------------------------------------
 // API
 // ------------------------------------------------------------
+/**
+ * ✅ Boutiques de L'ORGANISATION courante seulement (le modèle Boutique n'a pas le filtre
+ * automatique par organisation : sans ce filtre, on lirait les boutiques des autres sociétés).
+ */
+const boutiquesDeLaSociete = (select) => {
+  const { getTenant } = require('../config/tenantContext');
+  const ctx = getTenant() || {};
+  if (ctx.system) return Boutique.find().select(select).sort({ createdAt: 1 }).lean();
+  if (!ctx.organisation) return Promise.resolve([]);
+  return Boutique.find({ organisation: ctx.organisation }).select(select).sort({ createdAt: 1 }).lean();
+};
+
 const chargerRefs = async () => {
   const [cats, noeuds, contrats, boutiques] = await Promise.all([
     Categorie.find().select('famille').lean(),
     NoeudCatalogue.find().select('ancetres niveau').lean(),
     ContratReparateur.find().lean(),
-    Boutique.find().select('_id createdAt').sort({ createdAt: 1 }).lean(),
+    boutiquesDeLaSociete('_id createdAt'),
   ]);
   const familles = new Map(cats.map((c) => [sid(c._id), sid(c.famille)]));
   const chaines = new Map(noeuds.map((n) => [sid(n._id), new Set([sid(n._id), ...(n.ancetres || []).map(sid)])]));
@@ -531,7 +543,7 @@ const calculer = async ({ from, to, userId }) => {
   const dejaCalcule = await Commission.distinct('boutique', { sourceType: 'REGLE', dateSource: { $gte: debutMois(new Date(from)), $lte: finMois(new Date(to)) } });
   if (!regles.length && !dejaCalcule.length) return { ...total, alertes };
   const refs = await chargerRefs();
-  const boutiques = await Boutique.find().select('_id').lean();
+  const boutiques = await boutiquesDeLaSociete('_id');
   for (let m = debutMois(new Date(from)); m <= new Date(to); m = new Date(m.getFullYear(), m.getMonth() + 1, 1)) {
     for (const b of boutiques) {
       const st = await moisBoutique({ boutique: b._id, mois: m, regles, refs, userId, alertes });

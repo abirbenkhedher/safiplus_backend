@@ -15,13 +15,19 @@ const { AppError } = require('../utils/appError');
 const CHAMPS = 'code reference designation quantite prixIndicatif prixVente unite typeArticle marque modele qualite categorie boutique';
 const REF = 'typeArticle marque modele qualite categorie';
 
-/** Boutiques actives de l'organisation (nom, code). */
-const boutiquesOrganisation = () => Boutique.find({ isActive: { $ne: false } }).select('nom code').sort({ nom: 1 }).lean();
+/**
+ * Boutiques actives de L'ORGANISATION de l'utilisateur seulement (nom, code).
+ * ⚠️ Le modèle Boutique n'a pas le filtre automatique par organisation : le filtre est obligatoire ici.
+ */
+const boutiquesOrganisation = (organisation) => {
+  if (!organisation) throw new AppError('Organisation inconnue', 403);
+  return Boutique.find({ organisation, isActive: { $ne: false } }).select('nom code').sort({ nom: 1 }).lean();
+};
 
-/** Exécute fn avec la lecture élargie à toutes les boutiques de l'organisation. */
+/** Exécute fn avec la lecture élargie aux boutiques de l'organisation (jamais d'une autre). */
 const enLecture = async (fn) => {
   const ctx = getTenant() || {};
-  const bouts = await boutiquesOrganisation();
+  const bouts = await boutiquesOrganisation(ctx.organisation);
   const wide = { ...ctx, boutiques: bouts.map((b) => new mongoose.Types.ObjectId(String(b._id))), globalView: false };
   return runWithTenant(wide, () => fn(bouts));
 };

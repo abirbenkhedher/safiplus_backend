@@ -452,6 +452,8 @@ async function main() {
       const art = r.body.data?.articles?.find((x) => x.reference === 'DISPO-1');
       check('Stock des autres boutiques : quantité et prix par boutique (A 3 à 30, B 5 à 32)',
         r.status === 200 && r.body.data.boutiques.length >= 2 && art?.parBoutique?.[A]?.quantite === 3 && art.parBoutique[B]?.quantite === 5 && art.parBoutique[B].prix === 32, r.body.data);
+      check('Stock des autres boutiques : seulement les boutiques de MON organisation (A et B, jamais « Atelier C » d\'une autre organisation)',
+        r.body.data?.boutiques?.length === 2 && r.body.data.boutiques.every((b) => ['Atelier A', 'Atelier B'].includes(b.nom)), r.body.data?.boutiques);
       check("Stock des autres boutiques : jamais de coût d'achat", !JSON.stringify(r.body.data).match(/cmp|cout|coutUnitaire|dernierCoutAchat/), art);
       r = await api('GET', `/stock/${dA._id}/autres-boutiques`, dv());
       check('Au comptoir : article A disponible ailleurs (Atelier B : 5)', r.status === 200 && r.body.data.autres.length === 1 && r.body.data.autres[0].boutique.nom === 'Atelier B' && r.body.data.autres[0].quantite === 5, r.body.data);
