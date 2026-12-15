@@ -821,8 +821,19 @@ const retourRapide = async (body, userId) => {
     if (reste > 0) {
       const st = await Stock.findById(stockId).populate('typeArticle marque modele qualite', 'nom').lean();
       const ou = numero ? ` sur ${numero}` : body.client ? ' pour ce client' : ' au comptoir';
+      // ✅ Aide : dernières ventes de cet article dans la boutique (autre client / autre n°)
+      const autres = await DocumentVente.find({
+        type: { $in: PAYABLES }, statut: 'valide', isDeleted: false, boutique,
+        'lignes.stock': new mongoose.Types.ObjectId(stockId),
+      }).sort({ date: -1 }).limit(3).select('numero client facturation').populate('client', 'nom comptoir').lean();
+      const pistes = autres.map((d) => (d.facturation?.statut
+        ? `${d.numero} (déjà facturé : retour sur la facture)`
+        : `${d.numero} — ${d.client?.comptoir ? 'Client comptoir' : d.client?.nom || '?'}`));
+      const aide = pistes.length
+        ? ` Vendu sur : ${pistes.join(' ; ')}. Choisissez ce client ou saisissez ce n°.`
+        : " Aucune vente validée de cet article dans cette boutique.";
       throw new AppError(
-        `« ${st ? Stock.nomDe(st) : 'Article'} » : ${reste} retour(s) sans vente correspondante${ou}. Indiquez le client ou le n° du ticket / de la facture.`,
+        `« ${st ? Stock.nomDe(st) : 'Article'} » : ${reste} retour(s) sans vente correspondante${ou}.${aide}`,
         404, 'VENTE_INTROUVABLE'
       );
     }

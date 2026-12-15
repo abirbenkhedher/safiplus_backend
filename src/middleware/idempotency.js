@@ -38,8 +38,9 @@ const idempotent = async (req, res, next) => {
   const originalJson = res.json.bind(res);
   res.json = (body) => {
     const code = res.statusCode;
-    // Les erreurs serveur ne sont pas mémorisées : la requête pourra être rejouée
-    const op = code >= 500
+    // ✅ Seules les réussites sont mémorisées. Une erreur (4xx : rien n'a été fait ; 5xx)
+    //    n'est pas rejouée : l'utilisateur corrige (client, n° de ticket…) et renvoie.
+    const op = code >= 400
       ? IdempotencyKey.deleteOne({ _id: id })
       : IdempotencyKey.updateOne({ _id: id }, { status: 'done', statusCode: code, body });
     op.catch((e) => logger.error('Idempotency save error:', e));
