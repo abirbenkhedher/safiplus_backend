@@ -654,6 +654,42 @@ async function main() {
       r = await api('PUT', `/reparations/${repReste}`, o({ body: { acompte: 100 } }));
       check('Reste soldé (acompte 100) → clôturée', r.status === 200 && !!r.body.data?.dateCloture, r.body.data?.dateCloture);
 
+      // ---- Prix à définir + acompte, trop-perçu remboursé / gardé en avoir ----
+      const dossierPAD = { client: S.r1.client, categorie: S.cat._id, objet: S.obj._id, marque: S.mar._id,
+        panneType: ['Ecran'], status: stRepare?._id, reparateur: repMO, prix: 999, acompte: 30, prixADefinir: true, prixEstime: 80 };
+      r = await api('POST', '/reparations', o({ body: dossierPAD }));
+      const repPAD = r.body.data?._id;
+      check('Prix à définir : acompte 30 accepté sans prix (prix forcé à 0)',
+        r.status === 201 && r.body.data.prixADefinir === true && r.body.data.prix === 0 && r.body.data.acompte === 30 && r.body.data.prixEstime === 80, r.body);
+      r = await api('GET', '/reparations?prixADefinir=1&limit=50', o());
+      check('Filtre « prix à définir » : le dossier est listé, et lui seul', r.status === 200 && r.body.data.length >= 1 && r.body.data.every((x) => x.prixADefinir === true) && r.body.data.some((x) => x._id === repPAD), r.body.data?.length);
+      r = await api('PATCH', `/reparations/${repPAD}/status`, o({ body: { status: stSortie._id } }));
+      check('Prix à définir : sortie refusée (400 PRIX_A_DEFINIR)', r.status === 400 && r.body.code === 'PRIX_A_DEFINIR', r.body);
+      r = await api('PUT', `/reparations/${repPAD}`, o({ body: { status: stSortie._id } }));
+      check('Prix à définir : sortie refusée aussi depuis la fiche', r.status === 400 && r.body.code === 'PRIX_A_DEFINIR', r.body);
+      r = await api('PUT', `/reparations/${repPAD}`, o({ body: { prixADefinir: false, prix: 120 } }));
+      check('Prix fixé à 120 après diagnostic : reste 90', r.status === 200 && r.body.data.prixADefinir === false && r.body.data.reste === 90, r.body.data);
+      r = await api('PUT', `/reparations/${repPAD}`, o({ body: { prix: 20 } }));
+      check('Prix 20 < acompte 30 sans choix → 409 TROP_PERCU (10)', r.status === 409 && r.body.code === 'TROP_PERCU' && r.body.montant === 10, r.body);
+      r = await api('PUT', `/reparations/${repPAD}`, o({ body: { prix: 20, traitementTropPercu: 'rembourser', modeRemboursement: 'ESPECES' } }));
+      const modRemb = (r.body.data?.modifications || []).find((m) => m.source === 'trop_percu_rembourse');
+      check('Rembourser : acompte ramené à 20, versement −10 en espèces tracé',
+        r.status === 200 && r.body.data.acompte === 20 && r.body.tropPercu?.choix === 'rembourser' && modRemb?.oldValue === 30 && modRemb?.newValue === 20 && modRemb?.modePaiement === 'ESPECES', r.body);
+      const caisse = await runAsSystem(async () => req('src/services/caisseService').acomptesReparations(S.A._id, new Date(Date.now() - 3600e3), new Date()));
+      const ligneCaisse = (caisse.details || []).filter((x) => JSON.stringify(x).includes(r.body.data.numero));
+      check('Caisse : acompte du dossier = 30 − 10 remboursés = 20', ligneCaisse.length > 0 && Math.abs(ligneCaisse.reduce((s, x) => s + (Number(x.montant) || 0), 0) - 20) < 0.001, caisse.details);
+      r = await api('PATCH', `/reparations/${repPAD}/status`, o({ body: { status: stSortie._id } }));
+      check('Prix saisi : sortie possible et dossier clôturé (reste 0)', r.status === 200 && !!r.body.data?.dateCloture, r.body);
+
+      r = await api('POST', '/reparations', o({ body: { ...dossierPAD, acompte: 50 } }));
+      const repAvoir = r.body.data?._id;
+      const numAvoir = r.body.data?.numero;
+      r = await api('PUT', `/reparations/${repAvoir}`, o({ body: { prixADefinir: false, prix: 0, traitementTropPercu: 'avoir' } }));
+      check('Client refuse (prix 0) + avoir : acompte ramené à 0, avoir 50 créé',
+        r.status === 200 && r.body.data.acompte === 0 && r.body.tropPercu?.avoir?.numero && !r.body.tropPercu.avoir.erreur, r.body);
+      const regAvoir = await runAsSystem(async () => req('src/models/Reglement').findOne({ reference: numAvoir }).lean().exec());
+      check('Avoir : avance client de 50 non affectée', regAvoir?.montant === 50 && (regAvoir.montantAffecte || 0) === 0 && regAvoir.sens === 'ENCAISSEMENT', regAvoir);
+
       // ---- Lot 3 : % sur le BÉNÉFICE NET (exemple utilisateur, TTC) ----
       // Dossier Informatique 370 TTC : disque (achat 100), afficheur (100), 3e pièce (30) → bénéfice 140 → 30 % = 42
       const { famBN, catBN } = await runAsSystem(async () => {

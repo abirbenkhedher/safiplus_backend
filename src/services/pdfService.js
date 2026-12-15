@@ -196,7 +196,12 @@ const generateTicketContent = (reparation, options = {}) => {
   lines.push({ text: '-'.repeat(width), size: 'small' });
 
   lines.push({ text: 'FINANCES', size: 'normal', bold: true });
-  lines.push({
+  if (reparation.prixADefinir) {
+    lines.push({ text: formatLine('Prix:', 'À définir', width), size: 'small' });
+    if (Number(reparation.prixEstime) > 0) {
+      lines.push({ text: formatLine('Estimation:', `env. ${Number(reparation.prixEstime).toFixed(2)} DT`, width), size: 'small' });
+    }
+  } else lines.push({
     text: formatLine(
       'Prix total:',
       `${(reparation.prix || 0).toFixed(2)} DT`,
@@ -212,7 +217,7 @@ const generateTicketContent = (reparation, options = {}) => {
     ),
     size: 'small',
   });
-  lines.push({
+  if (!reparation.prixADefinir) lines.push({
     text: formatLine(
       'Reste à payer:',
       `${((reparation.prix || 0) - (reparation.acompte || 0)).toFixed(2)} DT`,
@@ -613,6 +618,11 @@ const generateTicketHTML = async (reparation, options = {}) => {
 
     <!-- FINANCES -->
     <div class="section-title">Finances</div>
+    ${reparationData.prixADefinir ? `
+    <div class="row small"><span>Prix:</span><span>À définir après diagnostic</span></div>
+    ${Number(reparationData.prixEstime) > 0 ? `<div class="row small"><span>Estimation:</span><span>environ ${Number(reparationData.prixEstime).toFixed(2)} DT</span></div>` : ''}
+    <div class="row bold"><span>Acompte versé:</span><span>${(reparationData.acompte || 0).toFixed(2)} DT</span></div>
+    ` : `
     <div class="row small"><span>Prix total:</span><span>${(
       reparationData.prix || 0
     ).toFixed(2)} DT</span></div>
@@ -621,7 +631,7 @@ const generateTicketHTML = async (reparation, options = {}) => {
     ).toFixed(2)} DT</span></div>
     <div class="row bold"><span>Reste à payer:</span><span>${(
       (reparationData.prix || 0) - (reparationData.acompte || 0)
-    ).toFixed(2)} DT</span></div>
+    ).toFixed(2)} DT</span></div>`}
 
     ${
       reparationData.observation

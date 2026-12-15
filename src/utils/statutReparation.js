@@ -56,7 +56,7 @@ const resteAPayer = (r) =>
  * (y compris une réparation gratuite, prix 0).
  */
 const doitEtreCloturee = (reparation, statusLabel) =>
-  isStatutCloture(statusLabel) && resteAPayer(reparation) === 0;
+  !reparation?.prixADefinir && isStatutCloture(statusLabel) && resteAPayer(reparation) === 0;
 
 module.exports = {
   normalizeStatusLabel,

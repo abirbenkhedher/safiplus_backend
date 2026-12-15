@@ -44,6 +44,16 @@ async function assurerSuiviToken(rep) {
 const MODES_ACOMPTE = ['ESPECES', 'CHEQUE', 'TRAITE', 'VIREMENT', 'CARTE', 'AUTRE'];
 const modeAcompteValide = (m) => (MODES_ACOMPTE.includes(m) ? m : 'ESPECES');
 
+// ✅ Prix « à définir » (après diagnostic) : la sortie (réparé ou non) attend le prix
+const { etapeReparation } = require('../utils/etapeReparation');
+const MSG_PRIX_A_DEFINIR = 'Prix à définir : saisissez le prix de la réparation avant la sortie (0 si rien n\'est facturé).';
+const sortieInterdite = (rep, statusLabel) => Boolean(rep?.prixADefinir) && etapeReparation(statusLabel) === 'livree';
+const lirePrixEstime = (v) => {
+  if (v === undefined || v === null || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : null;
+};
+
 function parseMultiValue(val) {
   if (val === undefined || val === null) return [];
   const str = String(val).trim();
@@ -523,6 +533,9 @@ exports.getAll = async (req, res) => {
       query.$and = [...(query.$and || []), critere || { _id: null }];
     }
 
+    // ✅ Dossiers dont le prix reste à définir (client à rappeler)
+    if (String(req.query.prixADefinir) === '1') query.prixADefinir = true;
+
     const allowedSortFields = ['createdAt', 'updatedAt', 'dateCloture', 'numero', 'prix', 'acompte'];
     let safeSort = '-createdAt';
     if (sort && typeof sort === 'string' && sort.trim()) {
@@ -741,7 +754,11 @@ exports.create = async (req, res) => {
       }
     }
 
-    const finalPrix = prix || 0;
+    const prixADefinir = req.body.prixADefinir === true;
+    if (prixADefinir && sortieInterdite({ prixADefinir }, statusExists.label)) {
+      return res.status(400).json({ success: false, code: 'PRIX_A_DEFINIR', message: MSG_PRIX_A_DEFINIR });
+    }
+    const finalPrix = prixADefinir ? 0 : (prix || 0);
     const finalAcompte = acompte || 0;
     let finalPaymentType = paymentType || 'unpaid';
 
@@ -777,6 +794,8 @@ exports.create = async (req, res) => {
       travauxEffectues, piecesUtilisees,
       prix: finalPrix,
       acompte: finalAcompte,
+      prixADefinir,
+      prixEstime: lirePrixEstime(req.body.prixEstime),
       modeAcompte: modeAcompteValide(req.body.modePaiementAcompte),
       paymentType: finalPaymentType,
       status,
@@ -997,6 +1016,10 @@ exports.update = async (req, res) => {
     reparation.datePrevisionnelle = datePrevisionnelle !== undefined ? datePrevisionnelle : reparation.datePrevisionnelle;
     reparation.isReparable = isReparable !== undefined ? isReparable : reparation.isReparable;
     reparation.isNotified = isNotified !== undefined ? isNotified : reparation.isNotified;
+    const prixADefinirAvant = Boolean(reparation.prixADefinir);
+    if (req.body.prixADefinir !== undefined) reparation.prixADefinir = req.body.prixADefinir === true;
+    if (req.body.prixEstime !== undefined) reparation.prixEstime = lirePrixEstime(req.body.prixEstime);
+    if (reparation.prixADefinir) reparation.prix = 0;
 
     if (diagnosticImprevusData !== undefined) {
       const oldDiag = reparation.diagnosticImprevus || {};
@@ -1055,11 +1078,39 @@ exports.update = async (req, res) => {
       }
     }
 
+    // ✅ Trop-perçu : acompte supérieur au prix total (prix fixé après coup, client qui
+    //    refuse la réparation…) → l'excédent est remboursé ou gardé en avoir client.
+    const acompteSaisi = Number(reparation.acompte) || 0;
+    let tropPercu = null;
+    if (!reparation.prixADefinir) {
+      const excM = Math.round(acompteSaisi * 1000) - Math.round(computePrixTotal(reparation) * 1000);
+      if (excM > 0) {
+        const choix = req.body.traitementTropPercu;
+        const montant = excM / 1000;
+        if (!['rembourser', 'avoir'].includes(choix)) {
+          return res.status(409).json({
+            success: false,
+            code: 'TROP_PERCU',
+            montant,
+            message: `L'acompte dépasse le prix de ${montant.toFixed(3)} DT : remboursez le client ou gardez la somme en avoir.`,
+          });
+        }
+        if (choix === 'avoir' && req.tenant?.modules?.commercial === false) {
+          return res.status(400).json({ success: false, message: 'L\'avoir client nécessite le module Ventes : remboursez le client.' });
+        }
+        tropPercu = { choix, montant, mode: choix === 'rembourser' ? modeAcompteValide(req.body.modeRemboursement) : 'AUTRE' };
+        reparation.acompte = computePrixTotal(reparation);
+      }
+    }
+
     // ✅ Clôture : date saisie par l'admin prioritaire, sinon clôture automatique
     //    dès que le statut est "sortie réparé" et que le reste à payer est 0.
     //    Règle stricte : si la condition n'est plus remplie → déclôture.
     const roleUp = String(req.user?.role || '').toUpperCase();
     const finalStatusDoc = reparation.status ? await Status.findById(reparation.status) : null;
+    if (sortieInterdite(reparation, finalStatusDoc?.label)) {
+      return res.status(400).json({ success: false, code: 'PRIX_A_DEFINIR', message: MSG_PRIX_A_DEFINIR });
+    }
     const conditionCloture = isReparationCloturee(reparation, finalStatusDoc?.label);
     if (dateClotureOverride !== undefined && ['ADMIN', 'SUPER_ADMIN'].includes(roleUp)) {
       if (dateClotureOverride === null || dateClotureOverride === '') {
@@ -1139,7 +1190,8 @@ exports.update = async (req, res) => {
       if (req.body[field] === undefined) return;
 
       const oldVal = oldValues[field];
-      const newVal = reparation[field];
+      // Acompte saisi (l'ajustement du trop-perçu est tracé à part, avec son propre mode)
+      const newVal = field === 'acompte' && tropPercu ? acompteSaisi : reparation[field];
 
       let changed = false;
 
@@ -1201,6 +1253,23 @@ exports.update = async (req, res) => {
         });
       }
     });
+
+    if (reparation.prixADefinir !== prixADefinirAvant) {
+      newModifications.push({
+        field: 'prixADefinir', oldValue: prixADefinirAvant, newValue: reparation.prixADefinir,
+        modifiedBy: req.user.id, modifiedAt: new Date(),
+      });
+    }
+    // ✅ Trop-perçu : baisse de l'acompte = sortie d'argent dans la caisse (mode du remboursement).
+    //    Avoir : mode « AUTRE », compensé par l'avance client créée ci-dessous (caisse inchangée).
+    if (tropPercu) {
+      newModifications.push({
+        field: 'acompte', oldValue: acompteSaisi, newValue: reparation.acompte,
+        modifiedBy: req.user.id, modifiedAt: new Date(),
+        modePaiement: tropPercu.mode,
+        source: tropPercu.choix === 'avoir' ? 'trop_percu_avoir' : 'trop_percu_rembourse',
+      });
+    }
 
     if (newModifications.length > 0) {
       reparation.modifications = [
@@ -1292,6 +1361,22 @@ exports.update = async (req, res) => {
 
     reparation.$timestamps = originalTimestamps ?? true;
 
+    // ✅ Trop-perçu gardé en avoir : avance non affectée sur le compte du client
+    let avoirCree = null;
+    if (tropPercu?.choix === 'avoir') {
+      try {
+        const reg = await venteService.creerReglement({
+          client: String(reparation.client), sens: 'ENCAISSEMENT', mode: 'AUTRE', montant: tropPercu.montant,
+          auto: false, reference: reparation.numero,
+          observation: `Avoir : trop-perçu de l'acompte de la réparation ${reparation.numero}`,
+        }, req.user.id);
+        avoirCree = { numero: reg.numero, montant: tropPercu.montant };
+      } catch (err) {
+        logger.error(`Avoir trop-perçu ${reparation.numero} non créé:`, err);
+        avoirCree = { erreur: `Avoir non créé (${err.message}) : créez une avance de ${tropPercu.montant.toFixed(3)} DT au client dans Règlements.` };
+      }
+    }
+
     let dateModifUpdated = false;
     if (forcedUpdatedAt) {
       try {
@@ -1331,6 +1416,7 @@ exports.update = async (req, res) => {
       sms: smsInfo,
       stockRestauration,
       dateModifUpdated,
+      tropPercu: tropPercu ? { ...tropPercu, avoir: avoirCree } : null,
       data: enrichReparation(populated.toObject()),
     });
   } catch (error) {
@@ -1373,6 +1459,10 @@ exports.changeStatus = async (req, res) => {
           message: 'Seul un administrateur peut changer un statut terminal',
         });
       }
+    }
+
+    if (sortieInterdite(reparation, statusExists.label)) {
+      return res.status(400).json({ success: false, code: 'PRIX_A_DEFINIR', message: MSG_PRIX_A_DEFINIR });
     }
 
     reparation.status = status;

@@ -91,6 +91,11 @@ const reparationSchema = new mongoose.Schema({
     default: 0,
     min: [0, 'L\'acompte ne peut pas être négatif']
   },
+  // ✅ Prix inconnu à la réception (fixé après diagnostic) : prix = 0 en attendant,
+  //    acompte accepté sans limite, sortie bloquée tant que le prix n'est pas saisi.
+  prixADefinir: { type: Boolean, default: false },
+  // Estimation indicative imprimée sur le ticket (« environ X DT »)
+  prixEstime: { type: Number, default: null, min: [0, 'L\'estimation ne peut pas être négative'] },
   paymentType: {
     type: String,
     enum: ['unpaid', 'partial', 'paid'],
@@ -499,10 +504,14 @@ reparationSchema.pre('validate', function () {
 // ✅ VALIDATION : l'acompte ne dépasse pas le PRIX TOTAL
 // ============================================================
 reparationSchema.pre('validate', function () {
+  if (this.prixADefinir) {
+    this.prix = 0; // prix inconnu : l'acompte n'est pas limité
+    return;
+  }
   const prixTotal = computePrixTotal(this);
   const acompte = Number(this.acompte) || 0;
 
-  if (acompte > prixTotal) {
+  if (Math.round(acompte * 1000) > Math.round(prixTotal * 1000)) {
     throw new Error(
       `L'acompte (${acompte.toFixed(2)} DT) ne peut pas dépasser le prix total (${prixTotal.toFixed(2)} DT)`
     );
