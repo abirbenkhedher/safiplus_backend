@@ -796,7 +796,11 @@ const retourRapide = async (body, userId) => {
   const numero = String(body.numero || '').trim().toUpperCase();
   if (numero) q.numero = numero;
   else if (body.client) q.client = (await verifierClient(body.client))._id;
-  else q.client = (await clientComptoir())._id;
+  // ✅ Ni client ni n° : dernière vente de l'article dans la boutique, quel que soit le client.
+  //    Le client n'a pas été choisi : on rembourse (pas de crédit laissé à un client deviné).
+  else if (!body.remboursement?.mode) {
+    throw new AppError('Sans client choisi : remboursez le client (espèces…) ou choisissez son nom pour lui garder un crédit.', 400, 'REMBOURSEMENT_REQUIS');
+  }
   const ventes = await DocumentVente.find(q).sort({ date: -1 }).limit(300);
   if (numero && !ventes.length) throw new AppError(`Aucune vente « ${numero} » validée contenant ces articles`, 404);
 
@@ -820,7 +824,7 @@ const retourRapide = async (body, userId) => {
     }
     if (reste > 0) {
       const st = await Stock.findById(stockId).populate('typeArticle marque modele qualite', 'nom').lean();
-      const ou = numero ? ` sur ${numero}` : body.client ? ' pour ce client' : ' au comptoir';
+      const ou = numero ? ` sur ${numero}` : body.client ? ' pour ce client' : ' dans cette boutique';
       // ✅ Aide : dernières ventes de cet article dans la boutique (autre client / autre n°)
       const autres = await DocumentVente.find({
         type: { $in: PAYABLES }, statut: 'valide', isDeleted: false, boutique,
