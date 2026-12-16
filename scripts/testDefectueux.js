@@ -52,13 +52,14 @@ async function seed() {
   return runAsSystem(async () => {
     const org = await Organisation.create({ nom: 'Org D' });
     const A = await Boutique.create({ organisation: org._id, nom: 'Boutique D', code: 'TDA' });
+    const B = await Boutique.create({ organisation: org._id, nom: 'Boutique E', code: 'TDB' });
     const mk = (u) => User.create({ password: 'secret123', firstName: u.username, lastName: 'T', ...u });
     await mk({ username: 'owner_d', role: 'ADMIN', isOwner: true, organisation: org._id });
     await mk({ username: 'caisse_d', role: 'COMMERCIAL', organisation: org._id, boutiques: [A._id], permissions: ['comptoir'] });
     const ta = await TypeArticle.create({ organisation: org._id, nom: 'Câble' });
     const cli = await Client.create({ organisation: org._id, boutique: A._id, nom: 'Client Nommé', phone: '20000077' });
     const four = await Fournisseur.create({ organisation: org._id, nom: 'Fournisseur Garantie' });
-    return { A, ta, cli, four };
+    return { A, B, ta, cli, four };
   });
 }
 
@@ -221,6 +222,23 @@ async function main() {
     const tk2 = r.body.data?.ticket;
     r = await api('POST', '/ventes/echange', oc({ body: { apercu: true, numero: tk2.numero, prixSaisis: 'TTC', rendus: [{ stock: c2._id, quantite: 1, defectueux: true }], lignes: [{ stock: c1._id, quantite: 1, prixUnitaire: 25 }] } }));
     check("Échange avec prix modifié (25 TTC au lieu de 20) : complément 0, rien à rendre (30 − 25 = 5 à rendre)", r.status === 200 && near(r.body.data?.nouveau, 25) && near(r.body.data?.aRendre, 5), r.body);
+
+    // ---------- Historique des inventaires et des transferts ----------
+    r = await api('PUT', '/atelier/parametres', o({ body: { modeStock: 'detaille', confirmationModeStock: true } }));
+    check("Stock détaillé (pour l'inventaire)", r.status === 200, r.body);
+    const q1 = await qte('C-1234'); const q2 = await qte('L-5678');
+    r = await api('POST', '/stock/inventaire', o({ body: { motif: 'Inventaire test', lignes: [{ stockId: c1._id, quantiteComptee: q1 + 2 }, { stockId: c2._id, quantiteComptee: q2 }] } }));
+    check('Inventaire enregistré', r.status === 200, r.body);
+    r = await api('GET', '/stock/historique/inventaires', o());
+    const inv = (r.body.data || []).find((x) => x.motif === 'Inventaire test' && !x.ancien);
+    check('Historique : inventaire complet (2 articles comptés, 1 écart +2, valeur 20)', inv && inv.nbArticles === 2 && inv.nbEcarts === 1 && near(inv.valeurEcarts, 20) && inv.par && inv.lignes.some((l) => l.reference === 'C-1234' && l.ecart === 2 && l.compte === q1 + 2), inv);
+    r = await api('POST', '/stock/transfert', o({ body: { stockId: c1._id, boutiqueDestination: S.B._id, quantite: 1, motif: 'test' } }));
+    check('Transfert vers Boutique E', r.status === 200 || r.status === 201, r.body);
+    r = await api('GET', '/stock/historique/transferts', o());
+    const tr = (r.body.data || [])[0];
+    check('Historique des transferts : envoyé, article, quantité, boutique', tr && tr.sens === 'envoye' && tr.reference === 'C-1234' && tr.quantite === 1 && /Boutique E/.test(tr.autreBoutique), r.body.data);
+    r = await api('GET', '/stock/historique/transferts', o({ boutique: S.B._id }));
+    check('Boutique E : transfert reçu', (r.body.data || []).some((x) => x.sens === 'recu' && /Boutique D/.test(x.autreBoutique) && x.quantite === 1), r.body.data);
   } catch (e) {
     console.error(e);
     check('Exception', false, e.message);

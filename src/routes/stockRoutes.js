@@ -73,6 +73,14 @@ router.get('/:id/mouvements', requireAuth, canRead, stockController.getMouvement
 router.get('/:id/cout', requireAuth, canRead, stockController.getCout);
 router.post('/transfert', requireAuth, canWrite, idempotent, stockController.transfert);
 router.post('/inventaire', requireAuth, canWrite, idempotent, stockController.inventaire);
+// ✅ Historique des inventaires et des transferts (onglet Transferts / inventaire)
+const historiqueStock = require('../services/historiqueStockService');
+router.get('/historique/inventaires', requireAuth, canRead, async (req, res, next) => {
+  try { res.json({ success: true, data: await historiqueStock.inventaires(req.query) }); } catch (e) { next(e); }
+});
+router.get('/historique/transferts', requireAuth, canRead, async (req, res, next) => {
+  try { res.json({ success: true, data: await historiqueStock.transferts(req.query) }); } catch (e) { next(e); }
+});
 router.delete('/:id', requireAuth, canWrite, pasOccasion, stockController.delete);
 // ✅ NOUVELLES ROUTES
 router.patch(

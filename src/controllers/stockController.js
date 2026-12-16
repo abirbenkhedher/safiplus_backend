@@ -1000,6 +1000,9 @@ exports.inventaire = async (req, res) => {
 
   const ecarts = await withTransaction(async (session) => {
     const out = [];
+    // ✅ Historique : un inventaire enregistré par boutique (toutes les lignes comptées)
+    const invIds = new Map(); // boutique → id de l'inventaire
+    const invDe = (b) => { if (!invIds.has(String(b))) invIds.set(String(b), new mongoose.Types.ObjectId()); return invIds.get(String(b)); };
     for (const l of lignes) {
       const counted = Number(l.quantiteComptee);
       if (!Number.isInteger(counted) || counted < 0) throw new AppError('Quantité comptée invalide');
@@ -1009,19 +1012,30 @@ exports.inventaire = async (req, res) => {
       if (params.modeStock !== 'detaille') throw new AppError("L'inventaire nécessite le mode de stock détaillé", 409);
       await assertPeriodeOuverte(st.boutique, new Date(), session);
       const diff = counted - st.quantite;
-      if (diff === 0) { out.push({ stock: st._id, avant: st.quantite, apres: counted, ecart: 0, valeur: 0 }); continue; }
+      const invId = invDe(st.boutique);
+      const infos = { boutique: st.boutique, designation: Stock.nomDe(await Stock.findById(st._id).populate('typeArticle marque modele qualite', 'nom').session(session || null).lean()), reference: st.reference || st.code || '' };
+      if (diff === 0) { out.push({ stock: st._id, avant: st.quantite, apres: counted, ecart: 0, valeur: 0, coutUnitaire: 0, ...infos }); continue; }
       const ref = valorisation.coutReference(st);
       if (diff > 0) {
         await valorisation.entree({
           stockId: st._id, quantite: diff, coutUnitaire: ref.cout, params, session, userId, type: 'INVENTAIRE',
-          motif, sourceType: 'Inventaire', lotSource: `INVENTAIRE:${Date.now()}`, majCmp: ref.source !== 'ESTIME',
+          motif, sourceType: 'Inventaire', sourceId: invId, lotSource: `INVENTAIRE:${Date.now()}`, majCmp: ref.source !== 'ESTIME',
         });
       } else {
-        await valorisation.sortie({ stockId: st._id, quantite: -diff, params, session, userId, type: 'INVENTAIRE', motif, sourceType: 'Inventaire' });
+        await valorisation.sortie({ stockId: st._id, quantite: -diff, params, session, userId, type: 'INVENTAIRE', motif, sourceType: 'Inventaire', sourceId: invId });
       }
-      out.push({ stock: st._id, avant: st.quantite, apres: counted, ecart: diff, valeur: money.mul(ref.cout, diff), estime: ref.source === 'ESTIME' });
+      out.push({ stock: st._id, avant: st.quantite, apres: counted, ecart: diff, valeur: money.mul(ref.cout, diff), coutUnitaire: ref.cout, estime: ref.source === 'ESTIME', ...infos });
     }
-    return out;
+    const InventaireStock = require('../models/InventaireStock');
+    for (const [b, id] of invIds) {
+      const ls = out.filter((x) => String(x.boutique) === b);
+      await InventaireStock.create([{
+        _id: id, boutique: b, motif, createdBy: userId,
+        lignes: ls.map((x) => ({ stock: x.stock, designation: x.designation, reference: x.reference, avant: x.avant, compte: x.apres, ecart: x.ecart, coutUnitaire: x.coutUnitaire, valeur: x.valeur })),
+        nbArticles: ls.length, nbEcarts: ls.filter((x) => x.ecart !== 0).length, valeurEcarts: money.sum(ls.map((x) => x.valeur)),
+      }], so(session));
+    }
+    return out.map(({ boutique, designation, reference, coutUnitaire, ...x }) => x); // eslint-disable-line no-unused-vars
   });
 
   for (const e of ecarts.filter((x) => x.ecart !== 0)) {
