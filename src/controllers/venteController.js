@@ -387,6 +387,31 @@ exports.venteComptoir = async (req, res) => {
   });
 };
 
+// POST /api/ventes/echange  → échange au comptoir (retour + nouveau ticket, une transaction)
+exports.echange = async (req, res) => {
+  const body = { ...req.body };
+  if (body.client) body.client = oid(body.client, 'Client');
+  const r = await svc.echange(body, req.user._id);
+  if (r.apercu) return res.json({ success: true, data: r });
+  for (const d of r.avoirs) await log(req, d, 'VALIDATE', `Bon de retour ${d.numero} (échange ${r.ticket.numero}) — ${d.netAPayer} DT`);
+  await log(req, r.ticket, 'CREATE', `Échange ${r.ticket.numero} — ${r.ticket.netAPayer} DT (valeur rendue ${r.utilise} DT)`);
+  for (const reg of r.reglements) {
+    await logR(req, reg, 'PAYMENT', `Règlement ${reg.numero} : ${reg.montant} DT (${reg.mode}) — échange ${r.ticket.numero}`);
+  }
+  const ticket = await populateDoc(DocumentVente.findById(r.ticket._id)).lean();
+  const avoirs = await populateDoc(DocumentVente.find({ _id: { $in: r.avoirs.map((d) => d._id) } })).lean();
+  res.status(201).json({
+    success: true,
+    message: `Échange ${ticket.numero} enregistré`,
+    data: {
+      ...r,
+      avoirs,
+      ticket: { ...ticket, paiement: await svc.infosPaiement(ticket), reglements: r.reglements.filter((x) => x.sens === 'ENCAISSEMENT').map((x) => ({ ...x.toObject(), montantFacture: x.montant })) },
+      reglements: r.reglements.map((x) => x.toObject()),
+    },
+  });
+};
+
 // GET /api/ventes/comptoir/jour?from&to  (défaut : aujourd'hui)
 exports.comptoirJour = async (req, res) => {
   const { jourKey } = require('../utils/appError');

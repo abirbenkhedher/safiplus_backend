@@ -333,7 +333,7 @@ const sante = async ({ from, to, query = {}, user }) => {
     const ch = arbre.chaine(x.st.catalogue);
     const row = {
       cle: k, nom: Stock.nomDe(x.st), reference: x.st.reference || '', classement: ch.map((id) => arbre.parId.get(id)?.nom).filter(Boolean),
-      stock: r3(x.stock), valeur_stock: fromM(x.vM), vendus: c.qte, atelier: r3(x.atelier), ca_ht: c.ca_ht, cout: c.cout, marge: c.marge, taux_marge: c.taux_marge,
+      stock: r3(x.stock), valeur_stock: fromM(x.vM), vendus: c.qte, atelier: r3(x.atelier), ca_ttc: c.ca_ttc, ca_ht: c.ca_ht, cout: c.cout, marge: c.marge, taux_marge: c.taux_marge,
       couverture_jours: couverture, derniere_vente: dates.length ? new Date(Math.max(...dates.map((d) => new Date(d).getTime()))) : null,
       observation: obs, libelle: OBSERVATIONS[obs],
       a_perte: c.qte > 0 && c.marge < 0,
@@ -381,7 +381,7 @@ const evolution = async ({ from, to, query = {}, user }) => {
   }
   const points = [...m.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([k, a]) => {
     const c = chiffres(a);
-    const p = { periode: k, qte: c.qte, ca_ht: c.ca_ht, marge: c.marge };
+    const p = { periode: k, qte: c.qte, ca_ttc: c.ca_ttc, ca_ht: c.ca_ht, marge: c.marge };
     return marges ? p : masquer(p);
   });
   return { pas, marges, points };
@@ -403,7 +403,7 @@ const comparaison = async ({ a, b, query = {}, user, financier = null }) => {
     const x = cles.get(r.cle) || { cle: r.cle, nom: r.nom, reference: r.reference, noeud: r.noeud, a: null };
     x.b = r; cles.set(r.cle, x);
   }
-  const champs = marges ? ['qte', 'ca_ht', 'marge'] : ['qte', 'ca_ht'];
+  const champs = marges ? ['qte', 'ca_ttc', 'ca_ht', 'marge'] : ['qte', 'ca_ttc', 'ca_ht']; // CA TTC mis en avant (HT gardé)
   const bloc = (r) => Object.fromEntries(champs.map((c) => [c, r ? r[c] || 0 : 0]));
   let lignes = [...cles.values()].map((x) => {
     const A = bloc(x.a); const B = bloc(x.b);
@@ -411,7 +411,7 @@ const comparaison = async ({ a, b, query = {}, user, financier = null }) => {
   });
   const recherche = String(query.recherche || '').trim().toLowerCase();
   if (recherche) lignes = lignes.filter((r) => `${r.nom} ${r.reference || ''}`.toLowerCase().includes(recherche));
-  lignes.sort((x, y) => Math.abs(y.ecart.ca_ht) - Math.abs(x.ecart.ca_ht));
+  lignes.sort((x, y) => Math.abs(y.ecart.ca_ttc) - Math.abs(x.ecart.ca_ttc));
   const totA = bloc(pa.total); const totB = bloc(pb.total);
   // Indicateurs financiers (CA, marge, dépenses, bénéfice) : seulement avec le droit « statistiques »
   let indicateurs = null;
@@ -475,7 +475,7 @@ const excelSante = (r, lignes) => {
     { key: 'nom', label: 'Article' }, { key: 'reference', label: 'Référence' },
     { key: 'classement', label: 'Classement', width: 36, v: (l) => (l.classement || []).join(' › ') },
     { key: 'stock', label: 'Stock actuel' }, ...(r.marges ? [{ key: 'valeur_stock', label: 'Valeur du stock', num: DT }] : []),
-    { key: 'vendus', label: `Vendus (${r.periode.jours} j)` }, { key: 'atelier', label: 'Atelier' }, { key: 'ca_ht', label: 'CA HT', num: DT },
+    { key: 'vendus', label: `Vendus (${r.periode.jours} j)` }, { key: 'atelier', label: 'Atelier' }, { key: 'ca_ttc', label: 'CA TTC', num: DT }, { key: 'ca_ht', label: 'CA HT', num: DT },
     ...(r.marges ? [{ key: 'marge', label: 'Marge brute', num: DT }, { key: 'taux_marge', label: 'Marge %' }] : []),
     { key: 'couverture_jours', label: 'Jours de stock' }, { key: 'derniere_vente', label: 'Dernière vente', v: (l) => dateFr(l.derniere_vente) },
     { key: 'libelle', label: 'Observation', width: 30 },
@@ -491,7 +491,7 @@ const excelComparaison = (r) => {
       { key: 'ecart', label: 'Écart', num: DT }, { key: 'evolution', label: 'Évolution %' },
     ], r.indicateurs);
   }
-  const champs = r.marges ? [['qte', 'Qté'], ['ca_ht', 'CA HT'], ['marge', 'Marge']] : [['qte', 'Qté'], ['ca_ht', 'CA HT']];
+  const champs = r.marges ? [['qte', 'Qté'], ['ca_ttc', 'CA TTC'], ['marge', 'Marge']] : [['qte', 'Qté'], ['ca_ttc', 'CA TTC']];
   feuille(wb, 'Détail', [
     { key: 'nom', label: 'Libellé' },
     ...champs.flatMap(([c, l]) => [

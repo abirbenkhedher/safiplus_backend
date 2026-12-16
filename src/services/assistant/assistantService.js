@@ -79,7 +79,9 @@ const SYNONYMES = [
   [/^(tasli7|sala7|tsale7|تصليح|إصلاح|اصلاح|repar|panne|telephone|portable)/, 'reparation'],
   [/^(khad+em|3amel|عامل|employ|vendeur|utilisat|droit)/, 'employe utilisateur droits'],
   [/^(masrouf|masarif|مصاريف|depens|loyer|kra)/, 'depense'],
-  [/^(raj+a3|rja3|رجع|retour|rembours|annul|ramen|rapport|rend|cass|defect|abime|echang|beddel|بدل)/, 'retour remboursement'],
+  [/^(n?raj+a3|rja3|رجع|نرجع|retour|rembours|annul|ramen|rapport|rend|cass|defect|abime|echang|n?b[ae]d+el|tbadel|بدل|نبدل)/, 'retour remboursement echange'],
+  // ✅ Articles défectueux / garantie fournisseur (derja : fesda, khesra, mkasra…)
+  [/^(f[ae]s[ae]?da|fesed|فاسد|فسدت|khas?ra|5asra|خاسر|mkas+ra|مكسر|panne|defect|garant|ضمان|dhm[ae]n)/, 'defectueux garantie fournisseur'],
   [/^(stok|ستوك|stock|quantit|inventair)/, 'stock quantite'],
   [/^(fournis|achat|cheri|شري)/, 'achat fournisseur'],
   [/^(statist|chiffr|benef|marge|rib7|ربح)/, 'statistiques benefice detaille final'],

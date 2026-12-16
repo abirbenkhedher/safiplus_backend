@@ -48,6 +48,8 @@ const ligneSchema = new mongoose.Schema({
   // Stock
   stockSorti: { type: Boolean, default: false },   // sortie déjà faite (BL d'origine ou validation)
   retourStock: { type: Boolean, default: false },  // avoir : remettre en stock
+  defectueux: { type: Boolean, default: false },   // retour : article défectueux → hors stock vendable (ArticleDefectueux)
+  panne: { type: String, trim: true, default: '' }, // retour défectueux : description du défaut
   coutUnitaire: { type: Number, default: null },   // coût figé à la sortie (marge)
   mouvementStock: { type: mongoose.Schema.Types.ObjectId, ref: 'MouvementStock', default: null },
   origineDocument: { type: mongoose.Schema.Types.ObjectId, ref: 'DocumentVente', default: null },

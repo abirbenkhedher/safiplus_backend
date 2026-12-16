@@ -40,6 +40,15 @@ const ACTIONS = {
     quantiteMoins: '-',
     annuler: 'Escape',
   },
+  // ✅ Fenêtre Retour / Échange (comptoir, ticket, facture)
+  retour: {
+    bon: 'Alt+B',
+    defectueux: 'Alt+D',
+    articleRapporte: 'F3',
+    articleDonne: 'F4',
+    reglement: 'F6',
+    valider: 'F2',
+  },
 };
 
 // Touches réservées au navigateur ou à la saisie : refusées

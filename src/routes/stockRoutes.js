@@ -33,6 +33,20 @@ router.post('/occasion/:id/frais', requireAuth, atelier, canWrite, idempotent, o
 router.delete('/occasion/:id/frais/:fraisId', requireAuth, atelier, canWrite, occ.retirerFraisAppareil);
 router.post('/occasion/:id/annuler', requireAuth, atelier, canWrite, idempotent, occ.annulerAchatAppareil);
 
+// ✅ Articles défectueux (hors stock vendable) : garantie fournisseur, remise en vente, pertes
+const defectueux = require('../services/defectueuxService');
+const rep = (fn, code = 200) => async (req, res, next) => {
+  try { res.status(code).json({ success: true, data: await fn(req) }); } catch (e) { next(e); }
+};
+router.get('/defectueux', requireAuth, canRead, rep((req) => defectueux.lister(req.query)));
+router.get('/defectueux/resume', requireAuth, canRead, rep((req) => defectueux.resume(req.query)));
+router.post('/defectueux', requireAuth, canWrite, idempotent, rep((req) => defectueux.declarer(req.body || {}, req.user._id), 201));
+router.post('/defectueux/:id/envoyer', requireAuth, canWrite, idempotent, rep((req) => defectueux.envoyer(req.params.id, req.body || {}, req.user._id)));
+router.post('/defectueux/:id/remplacer', requireAuth, canWrite, idempotent, rep((req) => defectueux.remplacer(req.params.id, req.body || {}, req.user._id)));
+router.post('/defectueux/:id/remettre', requireAuth, canWrite, idempotent, rep((req) => defectueux.remettreEnVente(req.params.id, req.body || {}, req.user._id)));
+router.post('/defectueux/:id/rembourser', requireAuth, canWrite, idempotent, rep((req) => defectueux.rembourser(req.params.id, req.body || {}, req.user._id)));
+router.post('/defectueux/:id/perte', requireAuth, canWrite, idempotent, rep((req) => defectueux.passerEnPerte(req.params.id, req.body || {}, req.user._id)));
+
 // ✅ Stock des autres boutiques (consultation seule : quantité et prix de vente, jamais de coût)
 const voirBoutiques = require('../middleware/permissions').requireAnyPermission(['voir_stock_boutiques']);
 const stockBoutiques = require('../services/stockBoutiquesService');

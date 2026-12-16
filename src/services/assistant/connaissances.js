@@ -20,6 +20,7 @@ const PAGES = [
   { path: '/stock', nom: 'Produits / Pièces & stock', perms: ['stock', 'stock:read'] },
   { path: '/stock?nouveau=1', nom: 'Nouveau produit', perms: ['stock'] },
   { path: '/stock?onglet=operations', nom: 'Transferts / inventaire', perms: ['stock'] },
+  { path: '/stock?onglet=defectueux', nom: 'Articles défectueux', perms: ['stock', 'stock:read'] },
   { path: '/depenses', nom: 'Dépenses', perms: ['depenses'] },
   { path: '/fin-de-journee', nom: 'Caisse', perms: ['caisse', 'clotures', 'clotures_rouvrir'] },
   { path: '/fin-de-journee?onglet=clotures', nom: 'Clôtures', perms: ['clotures', 'clotures_rouvrir'] },
@@ -66,7 +67,7 @@ const VIDEOS = [
   { id: 'vente-comptant', titre: 'Vente payée comptant', module: 'commercial' },
   { id: 'vente-credit', titre: 'Vente à crédit', module: 'commercial' },
   { id: 'vente-acompte', titre: 'Vente avec acompte', module: 'commercial' },
-  { id: 'retour-produit', titre: 'Retour de produit', module: 'commercial' },
+  { id: 'retour-produit', titre: 'Retour / Échange', module: 'commercial' },
   { id: 'ajout-produit', titre: 'Ajouter un produit de vente', module: 'commercial' },
   { id: 'entree-stock', titre: 'Entrée en stock' },
   { id: 'facture-achat', titre: "Facture d'achat" },
@@ -100,10 +101,9 @@ Chaque employé voit seulement les pages autorisées par l'administrateur (Confi
 
   // ---------------- Produits & stock ----------------
   { titre: 'Ajouter un produit', texte: `
-1. Menu « Produits » (espace Commerce) ou « Pièces & stock » (espace Atelier). Ou bouton « + Nouveau » en haut → « Produit ».
-2. Bouton « Nouveau produit » (ou « Nouvelle ligne » dans l'espace Atelier).
-3. Remplir : Désignation (le nom sur le ticket et la facture, obligatoire), Type (obligatoire, ex. Coque, Chargeur), Code / code-barres (facultatif, on peut le scanner), Prix d'achat, Prix de vente TTC (obligatoire), Quantité initiale, Seuil d'alerte.
-4. Enregistrer.
+1. « Produits » (Commerce) ou « Pièces & stock » (Atelier) → « Nouveau produit » / « Nouvelle ligne » ; ou « + Nouveau » → « Produit ».
+2. Remplir : Désignation (nom sur ticket et facture, obligatoire), Type (obligatoire, ex. Coque), Code-barres (facultatif, scannable), Prix d'achat TTC et Prix de vente TTC (le HT se calcule), Quantité initiale, Seuil d'alerte.
+3. Enregistrer.
 Astuce : au comptoir, si la recherche ne trouve rien, le bouton « Créer ce produit » permet de le créer sur place.
 Le classement (type, famille…) d'un produit qui a déjà eu des mouvements de stock n'est plus modifiable.`, videos: ['ajout-produit', 'page-produits'] },
   { titre: 'Recevoir de la marchandise (entrée en stock)', texte: `
@@ -168,10 +168,18 @@ Le reste dû apparaît ensuite dans Clients → « Qui me doit » et dans Paieme
 - Pour une seule facture : ouvrir la facture → « Marquer payée » (pour un ticket : « Encaisser le reste »).
 - « Encaissement » (Paiements & créances) : encaissement libre, avance, plusieurs factures. « Remboursement » : rendre de l'argent à un client.
 - Chèques et traites sont suivis jusqu'à l'encaissement en banque (onglet « Chèques & traites ») ; « Relevé client » donne l'historique du compte d'un client.`, videos: ['vente-credit'] },
-  { module: 'commercial', titre: 'Retour de produit / remboursement', texte: `
-- Au comptoir : bouton « Retour client » → choisir l'article rapporté, indiquer s'il est revendable (il revient alors en stock) et le montant remboursé (prix payé, modifiable).
-- Sur une facture : ouvrir la facture → « Retour / remboursement » pour une partie, ou « Annuler la facture » (un avoir est créé automatiquement).
-- Un avoir non remboursé devient un crédit du client, utilisable sur ses prochains achats.`, videos: ['retour-produit'] },
+  { module: 'commercial', titre: 'Retour / Échange client (bon ou défectueux)', texte: `
+Fenêtre unique « Retour / Échange » : au comptoir (bouton, F7) ou sur un ticket / une facture (Ventes → document → « Retour / Échange » ; « Annuler le ticket » = même fenêtre tout rempli).
+0. D'abord : « ✓ Bon » (remis en stock vendable, Alt+B) ou « ⚠ Défectueux » (pas en stock vendable → Stock → Défectueux, Alt+D) ; modifiable par ligne.
+1. Articles rapportés : scanner (↑ ↓ Entrée). Prix repris vide = prix payé (on peut le baisser). Sans client ni n° : dernière vente de l'article dans la boutique.
+2. « Le client prend un autre article ? » : vide = retour remboursé ; article scanné = échange (prix TTC modifiable).
+3. Règlement calculé : « À rendre » (mode, ou crédit si client nommé) ou « Le client paie » (mode, montant reçu). Client comptoir : différence rendue obligatoirement.
+F2 / Ctrl+Entrée valide (documents imprimés) ; F3, F4, F6 vont aux blocs 1, 2, 3 ; touches dans Paramètres → Raccourcis clavier.
+Ex. : câble 20 DT défectueux contre câble 30 DT → le client paie 10.`, videos: ['retour-produit'] },
+  { module: 'commercial', titre: 'Défectueux et garantie fournisseur', texte: `
+Stock → onglet « Défectueux » : articles rendus défectueux ou « Défaut trouvé dans le stock » ; jamais vendables (« + N défectueux » dans la liste des produits).
+Boutons : envoyer au fournisseur · remplacé (retour en stock, sans perte) · remboursé (montant TTC ; espèces = entrée en caisse ; perte = coût non remboursé) · remettre en vente · passer en perte. Traitement partiel possible.
+En attente = pas de perte. La perte compte dans le coût des ventes du Commerce (Statistiques → Résultat) à la date de la décision.` },
   { module: 'commercial', titre: 'Faire une facture ou un devis', texte: `
 1. Menu « Ventes », ou « + Nouveau » → « Facture » / « Devis ».
 2. Choisir le client, ajouter les lignes : « Article du stock » ou ligne libre ; quantité, prix, remise.
@@ -194,7 +202,7 @@ Menu « Tableau de bord » (espace Commerce, dans « Plus ») : ventes du jour, 
   // ---------------- Clients ----------------
   { titre: 'Ajouter ou retrouver un client', texte: `
 - Ajouter : menu Clients → bouton d'ajout, ou « + Nouveau » → « Client ». Nom complet et téléphone (8 chiffres) obligatoires ; téléphone 2, email, adresse, zone facultatifs.
-- Le nom se met tout seul avec une majuscule au début de chaque mot pendant la saisie (« ahmed ben ali » → « Ahmed Ben Ali ») ; le reste est gardé tel quel. Un ancien nom en minuscules est corrigé quand on enregistre sa fiche.
+- Majuscule automatique au début de chaque mot du nom (« ahmed ben ali » → « Ahmed Ben Ali ») ; un ancien nom est corrigé à l'enregistrement de sa fiche.
 - Pendant une vente ou une réparation : dans le champ client, bouton + pour créer, ✎ pour modifier.
 - Retrouver : recherche par nom, téléphone, email ou code client. Un clic sur un client ouvre sa fiche (historique, ce qu'il doit).
 - Importer / exporter la liste en Excel : boutons « Importer » et « Exporter » de la page Clients.`, videos: ['page-clients'] },
@@ -277,9 +285,9 @@ Annuler une vente VENDUE qui comptait déjà dans une prime sur bénéfice valid
 À la date d'échéance d'une tranche non payée, une popup avec sonnerie s'affiche une seule fois pour chaque personne ; on les retrouve avec le filtre « Paiement » → « Échéance dépassée » (et la carte « Échéances dépassées » en haut).
 Annuler : motif obligatoire et montant rendu au client (0 = acompte gardé). Imprimer : bon de réservation / de vente avec l'échéancier.`, videos: ['vente-occasion'] },
   { module: 'atelier', titre: "Acheter un appareil d'occasion (Pièces & stock)", texte: `
-L'achat d'un téléphone ou PC d'occasion se fait dans « Pièces & stock » → onglet « 📱 Appareils d'occasion » → bouton « Acheter un appareil d'occasion » (aussi : bouton « Nouveau » → « Achat appareil occasion »). On saisit catégorie, marque, modèle, IMEI, état, prix d'achat, vendeur et mode de paiement.
-Le crayon d'une ligne ouvre la fiche de l'appareil : modifier les infos, ajouter un frais (pièce du stock montée ou réparation payée) qui s'ajoute à son coût, ou annuler l'achat.
-Pour le vendre : « Vente occasion » → Nouvelle vente → choisir l'appareil dans « Appareil en stock » : la vente prend son coût exact (achat + frais) et la vraie marge apparaît dans les statistiques. En stock « détaillé », une vente occasion doit obligatoirement prendre un appareil du stock.`, videos: ['vente-occasion'] },
+Pièces & stock → onglet « 📱 Appareils d'occasion » → « Acheter un appareil d'occasion » (ou « Nouveau » → « Achat appareil occasion ») : catégorie, marque, modèle, IMEI, état, prix d'achat, vendeur, paiement.
+Crayon = fiche de l'appareil : modifier, ajouter un frais (pièce montée ou réparation payée, ajouté au coût), annuler l'achat.
+Vente : « Vente occasion » → Nouvelle vente → « Appareil en stock » : coût exact (achat + frais), vraie marge ; obligatoire en stock « détaillé ».`, videos: ['vente-occasion'] },
   { module: 'atelier', titre: 'Vente occasion : liste, filtres, dates', texte: `
 La page « Vente occasion » fonctionne comme la liste des réparations :
 - Cartes en haut : Total affiché, Réservés, Vendus, Reste à encaisser, Échéances dépassées.
@@ -380,8 +388,13 @@ Menu « Achats » : onglet « Commandes & factures d'achat » (« Nouvelle factu
 - « Crédit client insuffisant » : le crédit du client (avoirs, avances) ne couvre pas le montant ; choisir un autre mode de paiement pour le reste.
 - « Il manque … Choisissez un client pour vendre à crédit » : le montant reçu est inférieur au total ; compléter le paiement, ou choisir un client pour laisser le reste à crédit.
 - « Client choisi : saisissez le montant reçu » : avec un client, le montant est obligatoire : « Compte juste » = tout payé, 0 = tout à crédit.
-- « Facture validée : modification impossible (faites un avoir) » : ouvrir la facture → « Retour / remboursement » ou « Annuler la facture ».
-- « Réparation facturée : le prix et le client ne sont plus modifiables » : corriger par un retour / avoir sur la facture.
+- « Facture validée : modification impossible (faites un avoir) » : ouvrir la facture → « Retour / Échange » ou « Annuler la facture ».
+- « … retour(s) sans vente correspondante … Vendu sur : TK-… » (Retour / Échange) : l'article n'a pas été vendu à ce client / sur ce n°, ou il a déjà été rendu ; choisir le client ou saisir le n° proposé dans le message.
+- « Sans client choisi : remboursez le client… » / « L'article rendu vaut plus : rendez la différence… » : pour le Client comptoir, choisir un mode « Rendre l'argent » ; pour garder un crédit, choisir le nom du client.
+- « Complément à payer : … » (échange) : l'article donné coûte plus ; saisir le montant reçu, ou choisir un client pour lui laisser une dette.
+- « Les articles rendus viennent de ventes à des clients différents » : choisir le client ou saisir le n° du ticket.
+- « Ce dossier est déjà traité » (Stock → Défectueux) : l'article a déjà été remplacé, remboursé, remis en vente ou passé en perte.
+- « Réparation facturée : le prix et le client ne sont plus modifiables » : corriger par un « Retour / Échange » sur la facture.
 - « Clôture impossible : la réparation doit être en statut « Sortie réparé » avec un reste à payer de 0 » : encaisser le reste puis passer au statut « Sortie réparé ».
 - « Un client avec ce téléphone existe déjà » : le client existe ; le rechercher par son téléphone au lieu de le recréer.
 - « Le produit … existe déjà » ou « Le code … est déjà utilisé » : modifier le produit existant (ou changer le nom / le code).

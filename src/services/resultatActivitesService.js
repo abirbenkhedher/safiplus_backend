@@ -150,8 +150,16 @@ const ventesCommerce = async (from, to, { details = false } = {}) => {
       });
     }
   }
+  // ✅ Pertes sur articles défectueux (refusés par le fournisseur, jetés, remboursés en partie) :
+  //    comptées dans le coût des ventes à la date de la décision
+  const pertes = await require('./defectueuxService').pertesPeriode(d0, d1);
+  coutM += pertes.perteM;
+  if (details && pertes.perteM) {
+    lignes.push({ _id: 'pertes-defectueux', type: 'PERTE_DEFECTUEUX', numero: 'Pertes sur défectueux', date: d1, client: `${pertes.quantite} article(s)`, ht: 0, ttc: 0, cout: fromM(pertes.perteM), marge: fromM(-pertes.perteM) });
+  }
   return {
     nb_documents: nbDocs, ca_ttc: fromM(ttcM), ca: fromM(htM), cout: fromM(coutM), marge: fromM(htM - coutM),
+    pertes_defectueux: fromM(pertes.perteM),
     lignes_sans_cout: sansCout, ...(details ? { documents: lignes } : {}),
   };
 };
@@ -287,6 +295,7 @@ const financier = async (from, to) => {
     ca: co.ca, ca_ttc: co.ca_ttc, marge: co.marge, depenses: co.depenses_affectees, communes: qp.commerce, primes: co.primes_commissions,
   });
   commerce.nb_documents = co.nb_documents;
+  commerce.pertes_defectueux = co.pertes_defectueux || 0;
   commerce.lignes_sans_cout = co.lignes_sans_cout;
   const g = colonne({
     ca: atelier.ca + commerce.ca, marge: atelier.marge_brute + commerce.marge_brute,

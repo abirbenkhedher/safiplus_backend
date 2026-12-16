@@ -28,6 +28,7 @@ ventes.get('/reparation/:id', requireAnyPermission(['ventes', 'ventes:read', 're
 ventes.post('/depuis', write, c.depuis);
 // ✅ Retour client rapide (comptoir) et brouillons à valider (badge)
 ventes.post('/retour', requireAnyPermission(['ventes', 'comptoir']), idempotent, c.retourRapide);
+ventes.post('/echange', requireAnyPermission(['ventes', 'comptoir']), idempotent, c.echange); // ✅ échange au comptoir
 ventes.get('/a-valider/nombre', read, c.nombreAValider);
 // ✅ §2.5 Transformation des tickets en factures (avant '/:id')
 ventes.get('/facturation-tickets', write, c.ticketsAFacturer);

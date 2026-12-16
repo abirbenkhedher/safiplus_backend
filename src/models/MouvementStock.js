@@ -37,6 +37,11 @@ type: {
     'VENTE_OCCASION',
     'RETOUR_OCCASION',
     'FRAIS_OCCASION',
+    // ✅ Articles défectueux : retour client non remis en vente (quantité 0), retrait du stock
+    //    vers les défectueux, remplacement / remise en vente depuis les défectueux
+    'RETOUR_DEFECTUEUX',
+    'MISE_DEFECTUEUX',
+    'REMPLACEMENT_GARANTIE',
   ],
   required: true,
   index: true,
