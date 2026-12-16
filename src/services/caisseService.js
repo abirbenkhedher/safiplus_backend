@@ -304,8 +304,26 @@ const rouvrir = async (id, motif, userId) => {
 const detail = async (s) => {
   const [mouvements, reglements] = await Promise.all([
     MouvementCaisse.find({ session: s._id }).populate('createdBy', 'username firstName lastName').sort({ createdAt: -1 }).lean(),
-    Reglement.find({ sessionCaisse: s._id }).select('numero date sens montant statut client').populate('client', 'nom').sort({ date: -1 }).lean(),
+    Reglement.find({ sessionCaisse: s._id }).select('numero date sens montant statut client affectations.document createdBy').populate('client', 'nom').populate('createdBy', 'username firstName lastName').sort({ date: -1 }).lean(),
   ]);
+  // ✅ Articles de chaque règlement (référence + désignation) : documents payés, ou avoir remboursé
+  const DocumentVente = require('../models/DocumentVente');
+  const Stock = require('../models/Stock');
+  const idsDocs = reglements.flatMap((r) => (r.affectations || []).map((x) => x.document).filter(Boolean));
+  const docs = await DocumentVente.find({ $or: [{ _id: { $in: idsDocs } }, { reglementRemboursement: { $in: reglements.map((r) => r._id) } }] })
+    .select('numero type lignes.stock lignes.code lignes.designation lignes.quantite reglementRemboursement commercial createdBy')
+    .populate('commercial', 'username firstName lastName').populate('createdBy', 'username firstName lastName').lean();
+  const refs = await Stock.find({ _id: { $in: docs.flatMap((d) => d.lignes.map((l) => l.stock).filter(Boolean)) } }).select('reference code').lean();
+  const refDe = new Map(refs.map((x) => [String(x._id), x.reference || x.code || '']));
+  const articlesDe = (d) => d.lignes.map((l) => ({ reference: (l.stock && refDe.get(String(l.stock))) || l.code || '', designation: l.designation, quantite: l.quantite }));
+  for (const r of reglements) {
+    const lies = docs.filter((d) => (r.affectations || []).some((x) => String(x.document) === String(d._id)) || String(d.reglementRemboursement) === String(r._id));
+    r.documents = lies.map((d) => d.numero).filter(Boolean);
+    r.articles = lies.flatMap(articlesDe);
+    // Commercial de la vente (sinon celui qui a saisi le document), et caissier qui a encaissé
+    r.commercial = lies.map((d) => d.commercial || d.createdBy).find(Boolean) || null;
+    delete r.affectations;
+  }
   const live = s.statut === 'ouverte' ? await calculer(s) : {
     ...(s.totaux || {}),
     acomptesDetails: (await acomptesReparations(s.boutique, s.ouvertureLe, s.fermeLe)).details,

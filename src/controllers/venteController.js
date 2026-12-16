@@ -73,8 +73,8 @@ exports.list = async (req, res) => {
     .lean();
   const infos = await svc.infosPaiementMany(docs);
   docs = docs.map((d) => ({ ...d, paiement: infos.get(String(d._id)) || null }));
-  // ✅ Tickets de caisse : articles vendus avec leur référence (colonne de la liste)
-  if (q.type === 'TICKET' && docs.length) {
+  // ✅ Articles de chaque document avec leur référence + désignation (colonne de la liste)
+  if (docs.length) {
     const Stock = require('../models/Stock');
     const avecLignes = await DocumentVente.find({ _id: { $in: docs.map((d) => d._id) } })
       .select('lignes.type lignes.stock lignes.code lignes.designation lignes.quantite').lean();
@@ -111,6 +111,11 @@ exports.getOne = async (req, res) => {
     montantFacture: (r.affectations || []).filter((a) => String(a.document) === String(doc._id)).reduce((s, a) => s + a.montant, 0),
     affectations: undefined,
   }));
+  // ✅ Référence de l'article sur chaque ligne (détail du document)
+  const Stock = require('../models/Stock');
+  const refs = await Stock.find({ _id: { $in: (doc.lignes || []).map((l) => l.stock).filter(Boolean) } }).select('reference code').lean();
+  const refDe = new Map(refs.map((x) => [String(x._id), x.reference || x.code || '']));
+  doc.lignes = (doc.lignes || []).map((l) => ({ ...l, reference: (l.stock && refDe.get(String(l.stock))) || l.code || '' }));
   res.json({ success: true, data: { ...doc, paiement, reglements: regl, avoirs, derives, avancement } });
 };
 

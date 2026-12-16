@@ -232,6 +232,10 @@ exports.getAll = async (req, res) => {
         { motifDiverse: { $regex: s, $options: 'i' } },
         { 'lignes.designation': { $regex: s, $options: 'i' } },
       ];
+      // ✅ Référence / code-barres de l'article (retrouver la facture d'achat d'un article)
+      const parRef = await require('../models/Stock').find({ $or: [{ reference: { $regex: s, $options: 'i' } }, { code: { $regex: s, $options: 'i' } }] })
+        .select('_id').limit(200).lean();
+      if (parRef.length) query.$or.push({ 'lignes.stock': { $in: parRef.map((x) => x._id) } });
     }
 
     // limit=all (ou 0) → toutes les dépenses
@@ -247,9 +251,21 @@ exports.getAll = async (req, res) => {
       Depense.countDocuments(query),
     ]);
 
+    // ✅ Factures d'achat : articles avec référence + désignation (colonne de la liste)
+    let data = depenses;
+    if (query.type === 'ACHAT' && depenses.length) {
+      const Stock = require('../models/Stock');
+      const ids = depenses.flatMap((d) => (d.lignes || []).map((l) => l.stock?._id || l.stock).filter(Boolean));
+      const refs = await Stock.find({ _id: { $in: ids } }).select('reference code').lean();
+      const refDe = new Map(refs.map((x) => [String(x._id), x.reference || x.code || '']));
+      data = depenses.map((d) => {
+        const o = d.toObject ? d.toObject() : d;
+        return { ...o, articles: (o.lignes || []).map((l) => ({ reference: (l.stock && refDe.get(String(l.stock?._id || l.stock))) || '', designation: l.designation, quantite: l.quantite })) };
+      });
+    }
     res.json({
       success: true,
-      data: depenses,
+      data,
       pagination: { total, page: all ? 1 : parseInt(page, 10) || 1, pages: all ? 1 : Math.ceil(total / limit) },
     });
   } catch (error) {
@@ -259,7 +275,7 @@ exports.getAll = async (req, res) => {
 };
 
 exports.getOne = async (req, res) => {
-  const d = await populateDepense(Depense.findById(req.params.id)).populate('lignes.stock', 'code quantite cmp');
+  const d = await populateDepense(Depense.findById(req.params.id)).populate('lignes.stock', 'code reference quantite cmp');
   if (!d || d.isDeleted) throw new AppError('Dépense non trouvée', 404);
   res.json({ success: true, data: d });
 };
