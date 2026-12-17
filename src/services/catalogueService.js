@@ -9,7 +9,6 @@ const { AppError } = require('../utils/appError');
 // ✅ CATALOGUE D'ARTICLES (§2.3) — arbre libre, facultatif, 4 niveaux au plus
 // ============================================================
 const SEP = NoeudCatalogue.SEPARATEUR;
-const MAX = NoeudCatalogue.NIVEAU_MAX;
 const oid = (id, label = 'Identifiant') => {
   if (!mongoose.isValidObjectId(id)) throw new AppError(`${label} invalide`);
   return new mongoose.Types.ObjectId(String(id));
@@ -21,27 +20,21 @@ const orgId = () => {
 };
 
 // ---------- Paramètres (par société) ----------
-// ✅ Cahier Commerce déc. 2026 (Partie III) : Rayon › Famille › Catégorie › Sous-catégorie.
-//    (« Rayon » plutôt que « Catalogue » : la page du menu s'appelle déjà Catalogue.)
-const NIVEAUX_DEFAUT = ['Rayon', 'Famille', 'Catégorie', 'Sous-catégorie'];
-const ANCIENS_NIVEAUX = ['Famille', 'Catégorie', 'Sous-catégorie', 'Gamme'];
+// ✅ Décembre 2026 (demande client) : 4 niveaux, mêmes noms pour toutes les sociétés :
+//    Collection (famille centralisatrice) › Famille › Catégorie › Sous-catégorie.
+//    Un article peut être rangé à N'IMPORTE QUEL niveau.
+const NIVEAUX_DEFAUT = ['Collection', 'Famille', 'Catégorie', 'Sous-catégorie'];
+const NIVEAUX_UTILISES = NIVEAUX_DEFAUT.length;
 const parametres = async () => {
   const org = await Organisation.findById(orgId()).select('catalogue').lean();
-  let niveaux = (org?.catalogue?.niveaux?.length === MAX ? org.catalogue.niveaux : NIVEAUX_DEFAUT);
-  // Anciens noms par défaut jamais utilisés (aucun niveau créé) : nouveaux noms. Une société qui
-  // a déjà un arbre garde ses noms (son 1er niveau est peut-être déjà une « Famille »).
-  if (niveaux.join('|') === ANCIENS_NIVEAUX.join('|') && !(await NoeudCatalogue.exists({}))) niveaux = NIVEAUX_DEFAUT;
-  return { actif: !!org?.catalogue?.actif, niveaux };
+  return { actif: !!org?.catalogue?.actif, niveaux: NIVEAUX_DEFAUT };
 };
 
 const majParametres = async (body) => {
   const $set = {};
   if (body.actif !== undefined) $set['catalogue.actif'] = body.actif === true || body.actif === 'true';
-  if (body.niveaux !== undefined) {
-    if (!Array.isArray(body.niveaux) || body.niveaux.length !== MAX) throw new AppError(`Donnez le nom des ${MAX} niveaux`);
-    const n = body.niveaux.map((x, i) => String(x || '').trim().slice(0, 40) || NIVEAUX_DEFAUT[i]);
-    $set['catalogue.niveaux'] = n;
-  }
+  // Noms des niveaux : fixes (Catégorie › Sous-catégorie), plus modifiables
+  if (!Object.keys($set).length) return parametres();
   await Organisation.updateOne({ _id: orgId() }, { $set });
   return parametres();
 };
@@ -84,7 +77,7 @@ const creer = async ({ nom, parent }, userId) => {
   if (!propre) throw new AppError('Le nom est obligatoire');
   const p = await chargerParent(parent);
   const niveau = p ? p.niveau + 1 : 1;
-  if (niveau > MAX) throw new AppError(`Le catalogue a ${MAX} niveaux au plus`);
+  if (niveau > NIVEAUX_UTILISES) throw new AppError('Quatre niveaux au plus : collection › famille › catégorie › sous-catégorie');
   try {
     return await NoeudCatalogue.create({
       nom: propre, parent: p?._id || null, niveau,
@@ -128,7 +121,7 @@ const modifier = async (id, body) => {
     // Profondeur du sous-arbre déplacé : le plus bas ne doit pas dépasser le niveau 4
     const plusBas = await NoeudCatalogue.findOne({ ancetres: n._id }).sort({ niveau: -1 }).select('niveau').lean();
     const profondeur = (plusBas ? plusBas.niveau : n.niveau) - n.niveau;
-    if ((p ? p.niveau + 1 : 1) + profondeur > MAX) throw new AppError(`Déplacement impossible : le catalogue dépasserait ${MAX} niveaux`);
+    if ((p ? p.niveau + 1 : 1) + profondeur > NIVEAUX_UTILISES) throw new AppError('Déplacement impossible : quatre niveaux au plus (collection › famille › catégorie › sous-catégorie)');
     n.parent = p?._id || null;
     restructurer = true;
   }

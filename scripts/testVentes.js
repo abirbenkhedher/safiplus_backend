@@ -559,11 +559,11 @@ async function main() {
       const apercu = r.body.data?.reference;
       r = await mk({ designation: 'Ref Auto Un' });
       const a1 = r.body.data;
-      check('Référence : générée automatiquement (préfixe du type « Câble » → CAB-…)', r.status === 201 && /^CAB-\d{4}$/.test(a1?.reference), r.body);
+      check('Référence : générée automatiquement (plus grande référence de la société + 1, tous types)', r.status === 201 && /^([A-Z0-9]+-)?\d+$/.test(a1?.reference || ''), r.body);
       check('Référence : l\'aperçu annonçait la bonne', apercu === a1?.reference, { apercu, ref: a1?.reference });
       r = await mk({ designation: 'Ref Auto Deux' });
-      const n1 = Number(a1.reference.split('-')[1]);
-      check('Référence : numéro suivant pour le même type', r.body.data?.reference === `CAB-${String(n1 + 1).padStart(4, '0')}`, r.body.data?.reference);
+      const [, p1 = '', c1] = /^(?:([A-Z0-9]+)-)?(\d+)$/.exec(a1.reference);
+      check('Référence : numéro suivant (même format)', r.body.data?.reference === `${p1 ? `${p1}-` : ''}${String(Number(c1) + 1).padStart(c1.length, '0')}`, r.body.data?.reference);
       r = await mk({ designation: 'Ref Manuelle', reference: ' ch 045 ' });
       const man = r.body.data;
       check('Référence manuelle normalisée (« ch 045 » → CH-045)', r.status === 201 && man.reference === 'CH-045', r.body);
@@ -582,8 +582,8 @@ async function main() {
       r = await api('PUT', `/typearticles/${S.ta2._id}`, o({ body: { prefixeReference: 'cbl' } }));
       check('Préfixe du type modifié (CBL)', r.status === 200 && r.body.data.prefixeReference === 'CBL', r.body);
       r = await mk({ designation: 'Ref Apres Prefixe' });
-      check('Nouveau préfixe : CBL-0001 ; anciennes références inchangées',
-        r.body.data?.reference === 'CBL-0001' && (await api('GET', `/stock/${a1._id}/cout`, o())).status === 200, r.body.data?.reference);
+      check('Références déjà existantes : la suite de la plus grande (CH-046), le préfixe du type ne sert que pour le tout premier article',
+        r.body.data?.reference === 'CH-046' && (await api('GET', `/stock/${a1._id}/cout`, o())).status === 200, r.body.data?.reference);
       await api('PUT', `/typearticles/${S.ta2._id}`, o({ body: { prefixeReference: 'CAB' } }));
 
       // Lot 2 : une seule recherche, doublons
@@ -644,14 +644,14 @@ async function main() {
       await Stock.collection.deleteMany({ designation: /^Ancien/ });
     }
 
-    // ---------- §2.3 Catalogue d'articles (arbre facultatif, 4 niveaux) ----------
+    // ---------- §2.3 Catalogue d'articles : Collection › Famille › Catégorie › Sous-catégorie ----------
     {
       r = await api('GET', '/catalogue/parametres', o());
       check('Catalogue : désactivé par défaut, niveaux par défaut', r.body.data?.actif === false && r.body.data.niveaux?.length === 4, r.body);
       r = await api('PUT', '/catalogue/parametres', { token: tVend, boutique: A, body: { actif: true } });
       check('Catalogue : activation réservée à l\'administrateur', r.status === 403, r.status);
       r = await api('PUT', '/catalogue/parametres', o({ body: { actif: true, niveaux: ['Produit', 'Connectique', 'Marque', 'Puissance'] } }));
-      check('Catalogue : activé, niveaux renommés', r.body.data?.actif === true && r.body.data.niveaux[2] === 'Marque', r.body);
+      check('Catalogue : activé ; noms des niveaux fixes (Collection › Famille › Catégorie › Sous-catégorie)', r.body.data?.actif === true && r.body.data.niveaux.join('|') === 'Collection|Famille|Catégorie|Sous-catégorie', r.body);
       const noeud = async (nom, parent) => (await api('POST', '/catalogue', o({ body: { nom, parent } }))).body.data;
       const chargeurs = await noeud('Chargeurs');
       const typeC = await noeud('Type C', chargeurs._id);
@@ -1723,7 +1723,7 @@ async function main() {
 
       // ---- Lot 3 : rayons au-dessus des familles ----
       let r = await api('GET', '/catalogue/parametres', { token: tOther });
-      check('Lot 3 : noms par défaut Rayon / Famille / Catégorie / Sous-catégorie (société sans classement)', r.body.data?.niveaux?.join('|') === 'Rayon|Famille|Catégorie|Sous-catégorie', r.body);
+      check('Lot 3 : niveaux Collection › Famille › Catégorie › Sous-catégorie (toutes les sociétés)', r.body.data?.niveaux?.join('|') === 'Collection|Famille|Catégorie|Sous-catégorie', r.body);
       await api('PUT', '/catalogue/parametres', o({ body: { actif: true } }));
       const noeud = async (nom, parent = null) => (await api('POST', '/catalogue', o({ body: { nom, parent } }))).body.data;
       const famS = await noeud('Silicone Samsung T');
@@ -1744,8 +1744,8 @@ async function main() {
       r = await api('POST', '/catalogue/rattacher', o({ body: { ids: [famS._id, famI._id, profond._id], parent: rayonSil._id } }));
       const arbre = (await api('GET', '/catalogue/arbre', o())).body.data;
       const cheminDe = (id) => arbre.find((n) => String(n._id) === String(id))?.chemin;
-      check('Lot 3 : 2 familles rattachées d\'un coup au rayon SILICONE ; famille à 4 niveaux refusée sans bloquer les autres',
-        r.status === 200 && r.body.data.deplaces === 2 && r.body.data.refus.length === 1 && /4 niveaux/.test(r.body.data.refus[0].message)
+      check('Lot 3 : 2 familles rattachées en une fois sous la collection SILICONE ; branche de 4 niveaux refusée sans bloquer les autres',
+        r.status === 200 && r.body.data.deplaces === 2 && r.body.data.refus.length === 1 && /quatre niveaux/i.test(r.body.data.refus[0].message)
         && cheminDe(famS._id) === 'SILICONE T › Silicone Samsung T' && cheminDe(famI._id) === 'SILICONE T › Silicone iPhone T', { r: r.body, s: cheminDe(famS._id) });
       const fiche = await mongoose.connection.db.collection('stocks').findOne({ _id: new mongoose.Types.ObjectId(String(a1._id)) });
       check('Lot 3 : articles, stock et coût conservés (même fiche, même classement)', String(fiche?.catalogue?._id || fiche?.catalogue) === String(famS._id) && fiche.quantite === 10, fiche && { c: fiche.catalogue, q: fiche.quantite });

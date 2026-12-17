@@ -239,6 +239,35 @@ async function main() {
     check('Historique des transferts : envoyé, article, quantité, boutique', tr && tr.sens === 'envoye' && tr.reference === 'C-1234' && tr.quantite === 1 && /Boutique E/.test(tr.autreBoutique), r.body.data);
     r = await api('GET', '/stock/historique/transferts', o({ boutique: S.B._id }));
     check('Boutique E : transfert reçu', (r.body.data || []).some((x) => x.sens === 'recu' && /Boutique D/.test(x.autreBoutique) && x.quantite === 1), r.body.data);
+
+    // ---------- Référence : plus grande de la société + 1 ; boutiques où l'article est vendu ----------
+    r = await mkArt({ designation: 'Câble test réf', reference: 'CAB-0050', prixVente: 5, quantite: 1, coutUnitaire: 2 });
+    check('Article avec référence manuelle CAB-0050 (boutique D)', r.status === 201, r.body);
+    r = await api('GET', `/stock/reference/apercu?typeArticle=${S.ta._id}`, o({ boutique: S.B._id }));
+    check('Aperçu dans une AUTRE boutique : L-5679 (plus grande référence de la société, tous types, + 1)', r.body.data?.reference === 'L-5679', r.body);
+    r = await api('POST', '/stock', o({ boutique: S.B._id, body: { typeArticle: S.ta._id, usage: 'vente', designation: 'Câble auto B', prixVente: 5, quantite: 0 } }));
+    check('Création sans référence (boutique E) : L-5679', r.status === 201 && r.body.data?.reference === 'L-5679', r.body.data?.reference);
+    r = await api('GET', `/stock/${c2._id}/boutiques`, o());
+    const eb = r.body.data?.boutiques || [];
+    check("Boutiques de l'article : D (courante, vendu) et E (absent)", eb.length === 2 && eb[0].courante && eb[0].vendu && eb.some((x) => !x.courante && !x.present), eb);
+    r = await api('PUT', `/stock/${c2._id}/boutiques`, o({ body: { boutiques: [String(S.A._id), String(S.B._id)] } }));
+    check('Cocher E : fiche créée dans E (stock 0, même référence)', r.status === 200 && r.body.data?.crees?.length === 1, r.body);
+    const dansE = async () => ((await api('GET', '/ventes/comptoir/articles?search=L-5678', o({ boutique: S.B._id }))).body.data || []).length;
+    check('Vendable au comptoir de E', (await dansE()) === 1);
+    r = await api('PUT', `/stock/${c2._id}/boutiques`, o({ body: { boutiques: [String(S.A._id)] } }));
+    check('Décocher E : plus vendu à E (désactivé)', r.status === 200 && r.body.data?.desactives?.length === 1 && (await dansE()) === 0, r.body);
+    r = await api('PUT', `/stock/${c2._id}/boutiques`, o({ body: { boutiques: [String(S.A._id), String(S.B._id)] } }));
+    check('Recocher E : de nouveau vendu', r.status === 200 && r.body.data?.reactives?.length === 1 && (await dansE()) === 1, r.body);
+
+    // ---------- Références numériques de la société (1122 → 1123) ----------
+    for (const n of ['6120', '6121', '6122']) await mkArt({ designation: `Article num ${n}`, reference: n, prixVente: 5, quantite: 0 });
+    r = await api('GET', `/stock/reference/apercu?typeArticle=${S.ta._id}`, o({ boutique: S.B._id }));
+    check('Plus grande référence = 6122 (nombre seul) : aperçu 6123, quel que soit le type', r.body.data?.reference === '6123', r.body);
+    r = await api('POST', '/stock', o({ boutique: S.B._id, body: { typeArticle: S.ta._id, usage: 'vente', designation: 'Article num auto', prixVente: 5, quantite: 0 } }));
+    check('Création sans référence : 6123', r.status === 201 && r.body.data?.reference === '6123', r.body.data?.reference);
+    const autreType = (await api('POST', '/typearticles', o({ body: { nom: 'Housse test' } }))).body.data;
+    r = await api('GET', `/stock/reference/apercu?typeArticle=${autreType?._id}`, o());
+    check("Autre type d'article : même suite, aperçu 6124", r.body.data?.reference === '6124', [autreType, r.body]);
   } catch (e) {
     console.error(e);
     check('Exception', false, e.message);

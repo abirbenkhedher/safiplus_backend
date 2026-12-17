@@ -68,6 +68,17 @@ router.patch('/:id/quantite', requireAuth, canWrite, pasOccasion, stockControlle
 router.post('/:id/increment', requireAuth, canWrite, pasOccasion, stockController.increment);
 router.post('/:id/entree', requireAuth, canWrite, pasOccasion, stockController.entreeStock); // ✅ bouton « + » = entrée en stock
 router.post('/consommer', requireAuth, requireAnyPermission(['stock', 'reparations']), stockController.consommerPourReparation);
+// ✅ Boutiques où l'article est vendu (même référence) : créer / réactiver / désactiver
+const boutiquesArticle = require('../services/boutiquesArticleService');
+router.get('/:id/boutiques', requireAuth, canRead, async (req, res, next) => {
+  try { res.json({ success: true, data: await boutiquesArticle.etat(req.params.id) }); } catch (e) { next(e); }
+});
+router.put('/:id/boutiques', requireAuth, canWrite, async (req, res, next) => {
+  try {
+    const r = await boutiquesArticle.appliquer(req.params.id, req.body?.boutiques, req.user._id);
+    res.json({ success: true, message: r.message, data: r });
+  } catch (e) { next(e); }
+});
 router.get('/:id/mouvements', requireAuth, canRead, stockController.getMouvements);
 // ✅ Module atelier : coût, transferts, inventaire
 router.get('/:id/cout', requireAuth, canRead, stockController.getCout);

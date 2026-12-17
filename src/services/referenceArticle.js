@@ -40,21 +40,55 @@ const prefixeDuType = async (typeArticleId) => {
 
 const echapper = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+// Référence « numérotée » : nombre seul (1122) ou PREFIXE-numéro (CAB-0050) ; groupe 2 = le numéro
+const RE_REF = /^(?:([A-Z0-9]+)-)?(\d+)$/;
+
 /**
- * Prochaine référence libre de la société pour ce type : PREFIXE-0001…
- * (lecture brute de la collection : toutes les boutiques de la société).
+ * ✅ Format de la prochaine référence : celui de la PLUS GRANDE référence existante de la
+ *    société (tous types d'article, toutes boutiques) → 1122 donne 1123, CAB-0050 donne CAB-0051.
+ *    Aucune référence encore : préfixe du type d'article (CHA-0001).
+ */
+const formatDeLaSociete = async (Stock, { organisation, typeArticle }) => {
+  const refs = await Stock.collection.distinct('reference', { organisation, reference: { $regex: RE_REF } });
+  let best = null;
+  for (const r of refs) {
+    const m = RE_REF.exec(r);
+    const n = Number(m[2]);
+    if (!best || n > best.n) best = { n, prefixe: m[1] || null, chiffres: m[2] };
+  }
+  if (!best) {
+    const prefixe = await prefixeDuType(typeArticle);
+    return { cle: `reference:${organisation}:${prefixe}`, prefixe, largeur: 4, max: 0 };
+  }
+  // Largeur : celle de la plus grande (zéros devant gardés : 0045 → 0046 ; 1122 → 1123)
+  return { cle: `reference:${organisation}:DERNIERE`, prefixe: best.prefixe, largeur: best.chiffres.length, max: best.n };
+};
+const ecrire = (fmt, n) => (fmt.prefixe ? `${fmt.prefixe}-${String(n).padStart(fmt.largeur, '0')}` : String(n).padStart(fmt.largeur, '0'));
+const libre = async (Stock, organisation, ref) => !(await Stock.collection.findOne({ organisation, reference: ref }, { projection: { _id: 1 } }));
+
+/**
+ * Prochaine référence libre de la société : PLUS GRANDE référence existante (toutes
+ * boutiques, même saisie à la main ou importée) + 1. Réserve le numéro (compteur).
  */
 const genererReference = async (Stock, { organisation, typeArticle }) => {
-  const prefixe = await prefixeDuType(typeArticle);
-  const re = new RegExp(`^${echapper(prefixe)}-(\\d+)$`);
-  const cle = `reference:${organisation}:${prefixe}`;
+  const fmt = await formatDeLaSociete(Stock, { organisation, typeArticle });
+  await Counter.updateOne({ _id: fmt.cle }, { $max: { seq: fmt.max } }, { upsert: true });
   for (let i = 0; i < 50; i++) {
-    const seq = await Counter.next(cle, () => Counter.maxExisting(Stock.collection, { organisation }, 'reference', re));
-    const ref = `${prefixe}-${String(seq).padStart(4, '0')}`;
+    const ref = ecrire(fmt, await Counter.next(fmt.cle));
     // Une référence saisie à la main peut déjà occuper ce numéro : on passe au suivant
-    if (!(await Stock.collection.findOne({ organisation, reference: ref }, { projection: { _id: 1 } }))) return ref;
+    if (await libre(Stock, organisation, ref)) return ref;
   }
   throw new AppError('Impossible de générer une référence libre : réessayez', 409);
+};
+
+/** Aperçu (sans réserver) : la référence que recevra le prochain article. */
+const apercuReference = async (Stock, { organisation, typeArticle }) => {
+  const fmt = await formatDeLaSociete(Stock, { organisation, typeArticle });
+  const c = await Counter.findById(fmt.cle).lean();
+  let n = Math.max(c?.seq || 0, fmt.max);
+  let ref;
+  do { n += 1; ref = ecrire(fmt, n); } while (!(await libre(Stock, organisation, ref)));
+  return { reference: ref, prefixe: fmt.prefixe };
 };
 
 const memeProduit = (a, b) => String(a.categorie || '') === String(b.categorie || '')
@@ -104,5 +138,5 @@ const verifierCodeReference = async (Stock, stock, { code, reference }) => {
 };
 
 module.exports = {
-  prefixeDeNom, normaliser, validerPrefixe, prefixeDuType, genererReference, verifierReference, verifierCodeReference, PREFIXE_RE,
+  prefixeDeNom, normaliser, validerPrefixe, prefixeDuType, genererReference, apercuReference, verifierReference, verifierCodeReference, PREFIXE_RE,
 };

@@ -1130,18 +1130,13 @@ exports.getMouvements = async (req, res) => {
 // ✅ GET /stock/reference/apercu?typeArticle=  → prochaine référence automatique (sans la réserver)
 // ============================================================
 exports.apercuReference = async (req, res) => {
-  const { prefixeDuType } = require('../services/referenceArticle');
-  const Counter = require('../models/Counter');
   if (!req.query.typeArticle || !mongoose.isValidObjectId(req.query.typeArticle)) {
     return res.json({ success: true, data: { reference: null } });
   }
-  const prefixe = await prefixeDuType(req.query.typeArticle);
+  // ✅ Plus grande référence de la société (toutes boutiques) + 1, au format de la société (1122 → 1123, ou CHA-0045)
   const organisation = new mongoose.Types.ObjectId(String(getTenant()?.organisation));
-  const c = await Counter.findById(`reference:${organisation}:${prefixe}`).lean();
-  let n = c?.seq ?? await Counter.maxExisting(Stock.collection, { organisation }, 'reference', new RegExp(`^${prefixe}-(\d+)$`));
-  let ref;
-  do { n += 1; ref = `${prefixe}-${String(n).padStart(4, '0')}`; } while (await Stock.collection.findOne({ organisation, reference: ref }, { projection: { _id: 1 } }));
-  res.json({ success: true, data: { reference: ref, prefixe } });
+  const data = await require('../services/referenceArticle').apercuReference(Stock, { organisation, typeArticle: req.query.typeArticle });
+  res.json({ success: true, data });
 };
 
 // ============================================================

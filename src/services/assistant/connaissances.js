@@ -27,7 +27,7 @@ const PAGES = [
   { path: '/statistiques', nom: 'Statistiques', perms: ['statistiques', 'rapports', 'rapport_commercial'] },
   { path: '/catalogue', nom: 'Catalogue', perms: ['familles', 'categories', 'objets', 'marques', 'modeles'] },
   { path: '/catalogue?onglet=types', nom: "Types d'article & qualités", perms: ['stock'] },
-  { path: '/catalogue?onglet=articles', nom: "Rayons & familles d'articles", perms: ['stock'] },
+  { path: '/catalogue?onglet=articles', nom: "Classement des articles", perms: ['stock'] },
   { path: '/statistiques?onglet=resultat', nom: 'Résultat par activité', perms: ['statistiques'] },
   { path: '/statistiques?onglet=analyses', nom: 'Analyses des ventes', perms: ['rapport_commercial', 'rapports', 'statistiques', 'stock'] },
   { path: '/zones', nom: 'Zones', perms: ['zones', 'clients'] },
@@ -137,13 +137,13 @@ Un article de même référence dans plusieurs boutiques est le même produit (c
 Achats → onglet « Que commander ? » : l'application regarde les ventes récentes (« Ventes analysées »), le stock et ce qui est déjà en commande, puis propose une quantité par article (« Calculer »). Un article en « Surstock » est à ne pas racheter. Cocher les lignes, choisir le fournisseur, puis « Créer les bons de commande » : ils sont créés en brouillon dans l'onglet « Bons de commande ».` },
   { module: 'commercial', titre: 'Facturer des tickets de caisse', texte: `
 Caisse → onglet « Facturation des tickets » : regrouper des tickets de comptoir dans une facture, soit « Une facture par client sur la période », soit « Une facture par journée et boutique (client passager) », ou « Une facture pour les tickets cochés ». La facture prend le même numéro de série que les factures, mais n'est pas ajoutée au chiffre d'affaires (les tickets y sont déjà). Annuler cette facture remet les tickets « non facturés ».` },
-  { titre: "Rayons et familles d'articles", texte: `
-Catalogue → onglet « Rayons & familles d'articles » : classement facultatif sur 4 niveaux (par défaut Rayon › Famille › Catégorie › Sous-catégorie ; noms modifiables avec « Régler », ex. « Famille centralisatrice » comme Sage). Indépendant des familles de l'atelier.
-Regrouper des familles existantes : créer le rayon (ex. SILICONE), cocher les familles (Silicone Samsung, iPhone…), « Rattacher la sélection » ; même bouton avec « premier niveau » pour les retirer. Une famille est dans un seul rayon (pas de double comptage). Archiver : plus proposé dans les fiches, ventes et statistiques gardées. Classer les articles : fiche (champ « Catalogue ») ou liste du stock → cocher → « Classer dans… ». Rien n'est perdu (référence, code-barres, stock, CMUP, historique) ; les anciennes ventes suivent le nouveau classement.` },
+  { titre: "Classement des articles", texte: `
+Catalogue → onglet « Classement des articles » : 4 niveaux, Collection (famille centralisatrice) › Famille › Catégorie › Sous-catégorie, communs à toutes les boutiques ; un article se range à n'importe quel niveau. Indépendant des familles / catégories de l'atelier (réparations). « + Collection », « + » sur un niveau = niveau en dessous ; renommer, déplacer, archiver, supprimer (si vide). Cocher plusieurs niveaux → « Placer la sélection sous… » (ex. plusieurs catégories sous une autre famille).
+Cliquer un niveau : ses articles à droite (niveaux en dessous compris). « Ajouter des articles » : rechercher (réf., code, nom), cocher, « Ajouter ». « Déplacer » (sur un article ou une sélection) : vers un autre niveau ; « Retirer » = non classé. « Articles non classés » en bas de la liste. L'administrateur range aussi les fiches de même référence des autres boutiques. Stock, prix, référence et historique ne changent pas. Aussi : fiche produit (champ « Classement ») ou liste du stock → cocher → « Classer dans… ».` },
   { module: 'commercial', titre: 'Analyses des ventes', texte: `
-Statistiques → onglet « Analyses ». Palmarès : par article, rayon, famille, catégorie, sous-catégorie, client, vendeur ou boutique ; tri par quantité, CA, marge ou taux ; clic sur un rayon → ses familles → ses articles (« Voir tous les articles »). Filtres : période (jour, semaine, mois, trimestre, année), Seulement / Sauf des rayons ou familles, factures ou tickets, recherche. Quantités nettes des retours.
+Statistiques → onglet « Analyses ». Palmarès : par article, collection, famille, catégorie, sous-catégorie, client, vendeur ou boutique ; tri par quantité, CA, marge ou taux ; clic sur une collection → ses familles → … → ses articles (« Voir tous les articles »). Filtres : période (jour, semaine, mois, trimestre, année), Seulement / Sauf des collections ou familles, factures ou tickets, recherche. Quantités nettes des retours.
 Santé des articles (90 jours par défaut) : plus / moins vendus, plus / moins rentables, vendus à perte, stock dormant (aucune vente), faible rotation (> 90 jours de stock), à réapprovisionner (< 7 jours).
-Comparer deux périodes : écarts et évolution % = (B − A) / A, par rayon, article, client… et le résultat (CA, marge, dépenses, bénéfice).
+Comparer deux périodes : écarts et évolution % = (B − A) / A, par collection, famille, article, client… et le résultat (CA, marge, dépenses, bénéfice).
 Graphiques, Excel (mêmes lignes que l'écran), Imprimer / PDF. Coûts, marges et valeur du stock : seulement administrateur, droits statistiques / rapports ou « Voir les marges ».` },
   { titre: 'Choisir les colonnes affichées dans un tableau', texte: `
 Au-dessus des tableaux (Réparations, Stock, Clients, Vente occasion, Dépenses, Utilisateurs, Ventes, Achats, Caisse, Paiements…) : bouton « Colonnes » → cocher les colonnes à afficher, décocher celles à cacher ; le tableau change tout de suite. Les colonnes avec un cadenas (identifiant, actions) restent toujours affichées.
@@ -341,7 +341,7 @@ Statistiques : les primes sont retirées du bénéfice de leur source (colonne �
   { titre: 'Commissions Commerce', texte: `
 Rémunérations → « Règles » → « Nouvelle règle » : un seul système pour l'Atelier et le Commerce.
 - « Activité » : Atelier uniquement, Commerce uniquement, ou Atelier et Commerce (les deux sont additionnés, la commission garde la part de chaque activité ; elle n'est comptée qu'une fois dans le résultat global).
-- Périmètre : familles / catégories / panne (Atelier) ; rayons, familles, catégories, sous-catégories d'articles et articles précis (Commerce ; vide = toutes les ventes).
+- Périmètre : familles / catégories / panne (Atelier) ; collections, familles, catégories, sous-catégories d'articles et articles précis (Commerce ; vide = toutes les ventes).
 - « Qui touche ? » : chacun sur ses propres opérations (commercial = ses ventes, technicien = ses réparations), chaque caissier sur les ventes enregistrées à son nom, les personnes choisies (chacune sur tout le périmètre), ou une équipe (une commission partagée à parts égales ou en %, total 100 %).
 - Calcul : % du chiffre d'affaires réalisé ou clôturé (HT ou TTC), % de la marge brute (ou clôturée), % du bénéfice net (ou clôturé) avant commissions, montant fixe par article vendu, par vente ou par intervention (opérations réalisées ou intégralement réglées), prime fixe par mois.
 - Commerce, bénéfice net : « Charges du Commerce » = aucune répartition (base = marge après charges directes, pas un bénéfice complet), au prorata du CA ou de la marge.
