@@ -127,6 +127,20 @@ const modifier = async (id, body) => {
   }
   if (body.isActive !== undefined) n.isActive = body.isActive === true || body.isActive === 'true';
   if (body.ordre !== undefined) n.ordre = Number(body.ordre) || 0;
+  // ✅ §2.8 Taux de TVA du niveau : les articles qui suivent leur catégorie sont mis à jour
+  //    (confirmation s'il y en a) ; exceptions et factures validées inchangées
+  let changesTva = [];
+  if (body.tauxTVA !== undefined) {
+    const tva = require('./tvaArticle');
+    const taux = tva.lireTauxCategorie(body.tauxTVA);
+    if (String(taux) !== String(n.tauxTVA ?? null)) {
+      const sous = [n._id, ...(await NoeudCatalogue.find({ ancetres: n._id }).select('_id').lean()).map((x) => x._id)];
+      const ctx = await tva.chargerContexte(orgId(), { noeud: { id: n._id, taux } });
+      changesTva = await tva.changementsHerites(orgId(), ctx, { filtre: { catalogue: { $in: sous } } });
+      if (changesTva.length && !body.confirmerTva) throw tva.erreurConfirmation(changesTva);
+      n.tauxTVA = taux;
+    }
+  }
   if (restructurer) {
     const p = n.parent ? await NoeudCatalogue.findById(n.parent).lean() : null;
     n.niveau = p ? p.niveau + 1 : 1;
@@ -138,7 +152,18 @@ const modifier = async (id, body) => {
     throw e;
   }
   if (restructurer) await recalculerDescendants(n.toObject());
+  if (changesTva.length) n.$locals.articlesTva = await require('./tvaArticle').appliquerChangements(changesTva);
+  // Déplacement : l'héritage du taux peut changer pour tout ce qui est en dessous
+  if (restructurer) await recalculerTvaSousArbre(n._id);
   return n;
+};
+
+/** ✅ §2.8 Recalcule le taux des articles qui suivent leur catégorie dans un sous-arbre (sans confirmation). */
+const recalculerTvaSousArbre = async (id) => {
+  const tva = require('./tvaArticle');
+  const sous = [id, ...(await NoeudCatalogue.find({ ancetres: id }).select('_id').lean()).map((x) => x._id)];
+  const ch = await tva.changementsHerites(orgId(), await tva.chargerContexte(orgId()), { filtre: { catalogue: { $in: sous } } });
+  return tva.appliquerChangements(ch);
 };
 
 /** Suppression : seulement un nœud vide (sans sous-niveau ni article dans aucune boutique). */
@@ -158,7 +183,7 @@ const supprimer = async (id) => {
  * toutesBoutiques (administrateur) : aussi les fiches de MÊME RÉFÉRENCE des autres boutiques autorisées.
  * Retourne aussi le détail (ancien → nouveau) pour l'historique de chaque article.
  */
-const classer = async ({ ids, noeud, toutesBoutiques = false }) => {
+const classer = async ({ ids, noeud, toutesBoutiques = false, confirmerTva = false }) => {
   const liste = (Array.isArray(ids) ? ids : []).filter((x) => mongoose.isValidObjectId(x)).slice(0, 1000);
   if (!liste.length) throw new AppError('Aucun article sélectionné');
   let cible = null;
@@ -169,6 +194,11 @@ const classer = async ({ ids, noeud, toutesBoutiques = false }) => {
     cible = n;
   }
   const nouveau = cible?._id || null;
+  // ✅ §2.8 Les articles qui suivent leur catégorie changeront-ils de taux ? (confirmation)
+  const tva = require('./tvaArticle');
+  const ctxTva = await tva.chargerContexte(orgId());
+  const changesTva = await tva.changementsHerites(orgId(), ctxTva, { filtre: { _id: { $in: liste.map((x) => new mongoose.Types.ObjectId(String(x))) } }, nouveau: () => ({ catalogue: nouveau }) });
+  if (changesTva.length && !confirmerTva) throw tva.erreurConfirmation(changesTva);
   const detail = [];
   const appliquer = async (filtre) => {
     const avant = await Stock.find(filtre).select('catalogue reference boutique').lean();
@@ -191,7 +221,10 @@ const classer = async ({ ids, noeud, toutesBoutiques = false }) => {
       autres = detail.length - avantAutres;
     }
   }
-  return { modifies: detail.length - autres, autresBoutiques: autres, cible, detail };
+  // Taux recalculés pour tous les articles reclassés qui suivent leur catégorie (ici et autres boutiques)
+  const apres = await tva.changementsHerites(orgId(), ctxTva, { filtre: { _id: { $in: detail.map((d) => d._id) } } });
+  const tvaModifies = await tva.appliquerChangements(apres);
+  return { modifies: detail.length - autres, autresBoutiques: autres, cible, detail, tvaModifies };
 };
 
 /**

@@ -469,6 +469,22 @@ const excelPalmares = (r) => {
   feuille(wb, 'Palmarès', cols, r.lignes, r.total);
   return wb;
 };
+/**
+ * ✅ Vues de « Santé des articles » (écran et Excel) :
+ *  plus / moins rentables classés par marge brute en DT (critere 'marge') ou par taux de marge (critere 'taux').
+ */
+const filtrerSante = (articles, vue, critere = 'marge') => {
+  const l = articles.slice();
+  const val = (a) => Number(critere === 'taux' ? a.taux_marge : a.marge) || 0;
+  if (vue === 'plus_vendus') return l.filter((a) => a.vendus > 0).sort((a, b) => b.vendus - a.vendus);
+  if (vue === 'moins_vendus') return l.filter((a) => a.stock > 0).sort((a, b) => a.vendus - b.vendus || b.stock - a.stock);
+  if (vue === 'plus_rentables') return l.filter((a) => a.vendus > 0).sort((a, b) => val(b) - val(a) || (b.marge || 0) - (a.marge || 0));
+  if (vue === 'moins_rentables') return l.filter((a) => a.vendus > 0).sort((a, b) => val(a) - val(b) || (a.marge || 0) - (b.marge || 0));
+  if (vue === 'a_perte') return l.filter((a) => a.a_perte).sort((a, b) => (a.marge || 0) - (b.marge || 0));
+  if (!vue || vue === 'tous') return l;
+  return l.filter((a) => a.observation === vue);
+};
+
 const excelSante = (r, lignes) => {
   const wb = new ExcelJS.Workbook();
   feuille(wb, 'Santé des articles', [
@@ -504,5 +520,5 @@ const excelComparaison = (r) => {
 };
 
 module.exports = {
-  AXES, voitMarges, palmares, sante, evolution, comparaison, excelPalmares, excelSante, excelComparaison, OBSERVATIONS, SEUILS,
+  AXES, voitMarges, palmares, sante, evolution, comparaison, excelPalmares, filtrerSante, excelSante, excelComparaison, OBSERVATIONS, SEUILS,
 };

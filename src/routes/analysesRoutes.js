@@ -31,9 +31,9 @@ router.get('/sante', async (req, res) => {
   const [from, to] = rangeFromQuery(req.query);
   const r = await svc.sante({ from, to, query: req.query, user: req.user });
   if (req.query.format === 'xlsx') {
-    // Même vue que l'écran : observation choisie, tri de l'écran
-    const obs = String(req.query.observation || '');
-    const lignes = obs === 'a_perte' ? r.articles.filter((a) => a.a_perte) : obs ? r.articles.filter((a) => a.observation === obs) : r.articles;
+    // Même vue que l'écran : vue choisie (plus rentables…, observation) et même tri
+    const vue = String(req.query.vue || req.query.observation || 'tous');
+    const lignes = svc.filtrerSante(r.articles, vue, req.query.critere === 'taux' ? 'taux' : 'marge');
     return envoyerExcel(res, svc.excelSante(r, lignes), 'sante-des-articles');
   }
   res.json({ success: true, data: r });

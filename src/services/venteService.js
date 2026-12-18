@@ -957,6 +957,19 @@ const validerSession = async (id, userId, session, opts = {}) => {
     if (doc.type === 'FACTURE') doc.timbreFiscal = round3(params.commerce?.timbreFiscal ?? 1);
     doc.calculer();
 
+    // ✅ §2.8 Entreprise assujettie : pas de facture / BL avec un article à la TVA « non renseignée »
+    if (['FACTURE', 'BL'].includes(doc.type) && params.commerce?.assujettiTVA !== false) {
+      const nq = await articlesTvaNonQualifiee(doc, session);
+      if (nq.length) {
+        const e = new AppError(
+          `TVA non renseignée pour ${nq.length} article(s) : ${nq.map((a) => `« ${a.designation} »`).join(', ')}. Choisissez un taux, « 0 % voulu » ou « exonéré » avant de valider.`,
+          409, 'TVA_NON_QUALIFIEE'
+        );
+        e.details = { articles: nq };
+        throw e;
+      }
+    }
+
     // Réparations : une seule facture active par réparation
     if (doc.type === 'FACTURE') {
       for (const rid of doc.reparations || []) {
@@ -1351,6 +1364,18 @@ const clientComptoir = async () => {
   return c;
 };
 
+/** ✅ §2.8 Articles d'un document dont la TVA n'est pas qualifiée (suivent une catégorie sans taux). */
+const articlesTvaNonQualifiee = async (doc, session) => {
+  const ids = [...new Set((doc.lignes || []).filter((l) => l.type === 'article' && l.stock).map((l) => String(l.stock)))];
+  if (!ids.length) return [];
+  const tva = require('./tvaArticle');
+  const arts = await withSession(Stock.find({ _id: { $in: ids } }).select('designation reference tvaSource catalogue typeArticle tauxTVA organisation marque modele').populate('typeArticle marque modele', 'nom').lean(), session);
+  if (!arts.length) return [];
+  const ctx = await tva.chargerContexte(arts[0].organisation);
+  return arts.filter((a) => !tva.estQualifiee({ ...a, typeArticle: a.typeArticle?._id || a.typeArticle }, ctx))
+    .map((a) => ({ _id: a._id, designation: Stock.nomDe(a), reference: a.reference || '' }));
+};
+
 /** ✅ §2.5 Client technique « Client passager » (factures regroupant des tickets). */
 const clientPassager = async () => Client.findOneAndUpdate(
   { passager: true },
@@ -1389,6 +1414,9 @@ const venteComptoir = async (body, userId) => {
   if (anonyme && recuM < netM) {
     throw new AppError(`Paiement incomplet : ${fromM(recuM)} reçu pour ${fromM(netM)}. Choisissez un client pour vendre à crédit.`);
   }
+  // ✅ Vente à crédit : limite de crédit annuelle de l'employé
+  const creditVenteM = Math.max(0, netM - (recuM - renduM));
+  if (creditVenteM > 0) await require('./creditEmployeService').verifier({ userId, montant: fromM(creditVenteM) });
 
   const cloturees = [];
   const result = await withTransaction(async (session) => {
@@ -1411,8 +1439,16 @@ const venteComptoir = async (body, userId) => {
     }
     return { ticket: valide, reglements };
   });
+  if (creditVenteM > 0) {
+    require('./creditEmployeService').noterSafe({
+      userId, source: 'vente', ref: result.ticket._id, numero: result.ticket.numero, client: client._id, montant: fromM(creditVenteM), boutique,
+    });
+  }
+  // ✅ §2.8 Comptoir : simple avertissement (on ne bloque pas une vente devant le client)
+  const nqTva = params.commerce?.assujettiTVA !== false ? await articlesTvaNonQualifiee(result.ticket, null).catch(() => []) : [];
   return {
     ...result,
+    ...(nqTva.length ? { avertissementTva: `TVA non renseignée pour : ${nqTva.map((a) => a.designation).join(', ')} (taux 0 % appliqué). Renseignez la TVA de leur catégorie ou de l'article.` } : {}),
     recu: fromM(recuM),
     rendu: fromM(renduM),
     reste: fromM(Math.max(0, netM - (recuM - renduM))),
@@ -1518,6 +1554,9 @@ const echange = async (body, userId) => {
     if (anonyme && recuM < resteM) {
       throw new AppError(`Complément à payer : ${fromM(resteM)} (reçu ${fromM(recuM)}). Choisissez un client pour lui laisser une dette.`, 400, 'PAIEMENT_INCOMPLET');
     }
+    // ✅ Complément laissé en dette : limite de crédit annuelle de l'employé
+    const detteEchangeM = Math.max(0, resteM - (recuM - renduM));
+    if (detteEchangeM > 0) await require('./creditEmployeService').verifier({ userId, montant: fromM(detteEchangeM) });
     let aRendreM = renduM;
     for (const p of paiements) {
       let m = p.montantM;
@@ -1550,6 +1589,11 @@ const echange = async (body, userId) => {
     };
   });
   if (cloturees.length) syncCommissions(cloturees, userId);
+  if (r?.ticket && Number(r.reste) > 0) {
+    require('./creditEmployeService').noterSafe({
+      userId, source: 'vente', ref: r.ticket._id, numero: r.ticket.numero, client: r.ticket.client, montant: r.reste, boutique: r.ticket.boutique,
+    });
+  }
   return r;
 };
 

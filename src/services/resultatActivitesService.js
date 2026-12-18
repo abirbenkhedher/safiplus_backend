@@ -305,12 +305,39 @@ const financier = async (from, to) => {
   g.charges_communes_reparties = r3(qp.atelier + qp.commerce);
   g.charges_communes_non_reparties = r3(qp.non_reparti);
   g.ca_ttc = null;
+  // ✅ §2.6 Salaires (rémunérations = charges, choix de l'utilisateur) : déduits du résultat GLOBAL
+  //    (les colonnes Atelier / Commerce restent égales au Bénéfice détaillé / au rapport commercial)
+  const [salM, stockValeur] = await Promise.all([salairesM(from, to), valeurStock()]);
+  g.salaires = fromM(salM);
+  g.benefice_final = r3(g.benefice_final - fromM(salM));
+  g.taux_rentabilite = pct(g.benefice_final, g.ca);
   return {
     periode: { from, to },
     regle,
     communes: { total: qp.total, atelier: qp.atelier, commerce: qp.commerce, non_reparti: qp.non_reparti, mois: qp.mois, ratios: qp.ratios },
     atelier, commerce, global: g,
+    // ✅ §2.6 Pour information : le stock restant n'est jamais déduit (achats stockés ≠ charges)
+    stock_valeur: stockValeur,
+    avertissement: 'Résultat de gestion simplifié : ce n\'est pas le bénéfice net comptable officiel.',
   };
+};
+
+/** ✅ §2.6 Salaires validés de la période (contre-écritures déduites). */
+const salairesM = async (from, to) => {
+  const EcritureRemuneration = require('../models/EcritureRemuneration');
+  const [d0, d1] = bornes(from, to);
+  // Écritures « par société » : vue d'une boutique = salaires rattachés à cette boutique ; vue globale = tous
+  const ctx = getTenant() || {};
+  const parBoutique = !ctx.globalView && ctx.boutiques?.length ? { boutique: { $in: ctx.boutiques } } : {};
+  const sal = await EcritureRemuneration.find({ type: 'salaire', statut: 'validee', date: { $gte: d0, $lte: d1 }, ...parBoutique }).select('montant').lean();
+  return sal.reduce((t, s) => t + toM(s.montant), 0);
+};
+
+/** ✅ §2.6 Valeur du stock restant (quantité × coût moyen) — information, jamais déduite. */
+const valeurStock = async () => {
+  const Stock = require('../models/Stock');
+  const st = await Stock.find({ quantite: { $gt: 0 } }).select('quantite cmp dernierCoutAchat').lean();
+  return fromM(st.reduce((t, x) => t + Math.round(Number(x.quantite) * toM(x.cmp ?? x.dernierCoutAchat ?? 0)), 0));
 };
 
 // ------------------------------------------------------------

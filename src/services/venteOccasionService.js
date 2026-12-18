@@ -11,6 +11,7 @@ const { withTransaction, so } = require('./transaction');
 const occStock = require('./occasionStockService');
 const { toM, fromM, round3 } = require('../utils/money');
 const { AppError } = require('../utils/appError');
+const creditEmploye = require('./creditEmployeService');
 
 // ============================================================
 // ✅ VENTE OCCASION — règles métier
@@ -123,8 +124,8 @@ const appliquerEcheances = (vente, saisies) => {
     }
     const memeDate = new Date(old.date).getTime() === s.date.getTime();
     return {
-      _id: old._id, date: s.date, montant: s.montant, montantPaye: old.montantPaye,
-      payeeLe: toM(old.montantPaye) >= toM(s.montant) ? (old.payeeLe || new Date()) : null,
+      _id: old._id, date: s.date, montant: s.montant, montantPaye: old.montantPaye, encaisseLe: old.encaisseLe || null,
+      payeeLe: toM(old.montantPaye) >= toM(s.montant) ? (old.payeeLe || old.encaisseLe || new Date()) : null,
       vuPar: memeDate ? old.vuPar : [], // nouvelle date → la popup revient pour tout le monde
     };
   });
@@ -227,6 +228,9 @@ const create = async (body, userId) => {
   });
   appliquerEcheances(vente, toM(prix) > toM(acompte) ? lireEcheances(body.echeances) : []);
   verifierCouverture(vente);
+  // ✅ Appareil remis avec un reste = crédit accordé par l'employé (limite annuelle)
+  const creditM = statut === 'vendu' ? toM(prix) - toM(acompte) : 0;
+  if (creditM > 0) await creditEmploye.verifier({ userId, montant: fromM(creditM) });
 
   const year = new Date().getFullYear();
   const seq = await Counter.next(`occasion:${boutique}:${year}`);
@@ -243,6 +247,9 @@ const create = async (body, userId) => {
     const prixAchat = lirePrixAchat(body.prixAchat);
     if (prixAchat !== null) vente.cout = { prixAchat, fraisAppareil: 0, total: prixAchat, source: 'MANUEL' };
     await vente.save();
+  }
+  if (creditM > 0) {
+    creditEmploye.noterSafe({ userId, source: 'occasion', ref: vente._id, numero: vente.numero, client: vente.client, montant: fromM(creditM), boutique });
   }
   return avecDetails(vente._id);
 };
@@ -317,15 +324,25 @@ const update = async (id, body, userId = null) => {
     if (!(prix > 0)) throw new AppError('Le prix de vente est obligatoire');
     vente.prix = prix;
   }
+  const remiseMaintenant = body.statut === 'vendu' && vente.statut !== 'vendu';
+  const repriseMaintenant = body.statut === 'reserve' && vente.statut === 'vendu';
   if (body.statut === 'vendu' || body.statut === 'reserve') {
     if (body.statut === 'vendu' && vente.statut !== 'vendu') vente.dateVente = new Date();
     if (body.statut === 'reserve') vente.dateVente = null;
     vente.statut = body.statut;
   }
   if (body.echeances !== undefined) {
-    appliquerEcheances(vente, toM(vente.prix) > payeM(vente) ? lireEcheances(body.echeances) : []);
+    if (toM(vente.prix) > payeM(vente)) appliquerEcheances(vente, lireEcheances(body.echeances));
+    else {
+      // Tout est payé : on garde l'historique des tranches payées (montant = payé), les autres disparaissent
+      vente.echeances = (vente.echeances || []).filter((e) => toM(e.montantPaye) > 0)
+        .map((e) => { e.montant = e.montantPaye; e.payeeLe = e.payeeLe || e.encaisseLe || new Date(); return e; });
+    }
   }
   verifierCouverture(vente);
+  // ✅ Appareil remis maintenant avec un reste = crédit accordé (limite annuelle de l'employé)
+  const creditRemiseM = remiseMaintenant ? Math.max(0, toM(vente.prix) - payeM(vente)) : 0;
+  if (creditRemiseM > 0) await creditEmploye.verifier({ userId, montant: fromM(creditRemiseM), ref: vente._id });
   if (appareil) {
     // Sortie du stock et vente enregistrées ensemble
     await withTransaction(async (session) => {
@@ -337,6 +354,9 @@ const update = async (id, body, userId = null) => {
   } else {
     await vente.save();
   }
+  if (creditRemiseM > 0) {
+    creditEmploye.noterSafe({ userId, source: 'occasion', ref: vente._id, numero: vente.numero, client: vente.client, montant: fromM(creditRemiseM), boutique: vente.boutique });
+  } else if (repriseMaintenant) creditEmploye.retirerSafe('occasion', vente._id); // l'appareil revient en réservation
   return avecDetails(vente._id);
 };
 
@@ -350,15 +370,21 @@ const encaisser = async (id, body, userId) => {
   if (toM(montant) > resteM) throw new AppError(`Le montant dépasse le reste à payer (${fromM(resteM)} DT)`);
   await assertPeriodeOuverte(vente.boutique);
 
-  vente.paiements.push({ montant, mode: lireMode(body.mode), type: 'tranche', par: userId, note: String(body.note || '').trim() });
+  const maintenant = new Date();
+  vente.paiements.push({ date: maintenant, montant, mode: lireMode(body.mode), type: 'tranche', par: userId, note: String(body.note || '').trim() });
   let aRepartirM = toM(montant);
-  for (const e of [...vente.echeances].sort((a, b) => a.date - b.date)) {
+  // ✅ « Encaisser » à côté d'une tranche (modification) : cette tranche d'abord, le surplus aux plus anciennes
+  const cible = body.echeance ? vente.echeances.find((e) => String(e._id) === String(body.echeance)) : null;
+  if (body.echeance && !cible) throw new AppError('Tranche introuvable (enregistrez la vente puis réessayez)', 404);
+  const ordre = [...vente.echeances].sort((a, b) => a.date - b.date);
+  for (const e of cible ? [cible, ...ordre.filter((x) => x !== cible)] : ordre) {
     if (aRepartirM <= 0) break;
     const duM = toM(e.montant) - toM(e.montantPaye);
     if (duM <= 0) continue;
     const prisM = Math.min(duM, aRepartirM);
     e.montantPaye = fromM(toM(e.montantPaye) + prisM);
-    if (prisM === duM) e.payeeLe = new Date();
+    e.encaisseLe = maintenant; // ✅ date exacte du paiement, même payé avant l'échéance
+    if (prisM === duM) e.payeeLe = maintenant;
     aRepartirM -= prisM;
   }
   if (body.marquerVendu && vente.statut !== 'vendu') {
@@ -427,6 +453,7 @@ const annuler = async (id, body, userId) => {
     await occStock.remettreEnStock({ vente, userId, session });
     await vente.save(so(session));
   });
+  creditEmploye.retirerSafe('occasion', vente._id); // vente annulée : son crédit ne compte plus
   const res = await avecDetails(vente._id);
   // (propriété hors document : lue par le contrôleur, jamais enregistrée)
   Object.defineProperty(res, 'alertePrimes', { value: alertePrimes, enumerable: false });

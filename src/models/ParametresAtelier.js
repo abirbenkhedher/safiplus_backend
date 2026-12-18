@@ -54,6 +54,9 @@ const parametresSchema = new mongoose.Schema({
     //    passagerAutorise : regroupement sous « Client passager » permis (jamais à la place d'un
     //    client identifié par son matricule fiscal) ; delaiMaxJours : âge maximum d'un ticket
     //    transformable (0 = sans limite).
+    // ✅ §2.8 Entreprise assujettie à la TVA : une facture / un BL ne se valide pas avec un article
+    //    dont la TVA est « non renseignée » (catégorie sans taux) ; au comptoir : avertissement seulement
+    assujettiTVA: { type: Boolean, default: true },
     facturationTickets: {
       passagerAutorise: { type: Boolean, default: true },
       delaiMaxJours: { type: Number, default: 0, min: 0 },

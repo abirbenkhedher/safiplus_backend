@@ -65,6 +65,13 @@ const resolvePermissions = (req, requested, existing = []) => {
 const countOrgAdmins = (req, extra = {}) =>
   User.countDocuments({ organisation: req.tenant.organisation, role: 'ADMIN', ...extra });
 
+// ✅ Limite de crédit : vide / null = pas de limite ; sinon un montant ≥ 0 (DT)
+const lirePlafondCredit = (v) => {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Math.round(Number(v) * 1000) / 1000;
+  return Number.isFinite(n) && n >= 0 ? n : null;
+};
+
 const AVAILABLE_MODULES = User.AVAILABLE_MODULES;
 const DEFAULT_PERMISSIONS = User.DEFAULT_PERMISSIONS;
 
@@ -168,6 +175,7 @@ exports.create = async (req, res) => {
       organisation: req.tenant.organisation,
       isOwner: isOwnerUser(req.user) && role === 'ADMIN' && !!isOwner,
       boutiques: sanitizeBoutiques(req, boutiques),
+      ...(isAdminUser(req) ? { plafondCredit: lirePlafondCredit(req.body.plafondCredit) } : {}),
     });
 
     if (!user.isOwner && user.boutiques.length === 0) {
@@ -231,6 +239,10 @@ exports.update = async (req, res) => {
     if (lastName) user.lastName = lastName;
     if (role) user.role = role;
     if (isActive !== undefined) user.isActive = isActive;
+    // ✅ Limite de crédit client annuelle : réglée par un administrateur seulement
+    if (req.body.plafondCredit !== undefined && isAdminUser(req)) {
+      user.plafondCredit = lirePlafondCredit(req.body.plafondCredit);
+    }
 
     // ✅ Permissions limitées à celles que l'utilisateur connecté peut donner
     //    (celles qu'il ne peut pas donner sont conservées telles quelles)
@@ -261,6 +273,10 @@ exports.update = async (req, res) => {
     }
 
     await user.save();
+    if (req.body.plafondCredit !== undefined && isAdminUser(req)) {
+      // Limite baissée sous ce qui est déjà accordé → l'alerte admin s'affiche
+      require('../services/creditEmployeService').alerterSiAtteint(user._id).catch(() => {});
+    }
     if (fermerSessions) {
       await User.updateOne({ _id: user._id }, { $unset: { refreshToken: 1 }, $set: { sessions: [] } });
     }

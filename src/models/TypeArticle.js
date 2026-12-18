@@ -14,6 +14,8 @@ const typeArticleSchema = new mongoose.Schema({
   // ✅ Préfixe des références internes des articles de ce type (CHA → CHA-0045).
   //    Vide = déduit du nom au premier article. Le changer ne modifie pas les références existantes.
   prefixeReference: { type: String, trim: true, uppercase: true, default: null },
+  // ✅ §2.8 Taux de TVA de la catégorie (facultatif ; null = non renseigné) — utilisé si l'article n'est pas classé dans le catalogue
+  tauxTVA: { type: Number, default: null, min: 0, max: 100 },
   isActive: {
     type: Boolean,
     default: true,

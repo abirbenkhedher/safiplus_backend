@@ -30,6 +30,7 @@ const echeanceSchema = new mongoose.Schema({
   montant: { type: Number, required: true, min: [0.001, 'Montant de tranche invalide'] },
   montantPaye: { type: Number, default: 0, min: 0 },
   payeeLe: { type: Date, default: null },
+  encaisseLe: { type: Date, default: null }, // date réelle du dernier encaissement sur la tranche (même avant l'échéance)
   vuPar: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
 });
 

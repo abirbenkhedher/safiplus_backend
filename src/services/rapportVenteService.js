@@ -95,7 +95,8 @@ const rapport = async ({ from, to }) => {
       netTTC: fromM(toM(synthese.factures.ttc) + toM(synthese.tickets.ttc) - toM(synthese.avoirs.ttc)),
       timbres: fromM(docs.filter((d) => d.type === 'FACTURE').reduce((t, d) => t + toM(d.timbreFiscal), 0)),
     },
-    tva: {
+    // ✅ §2.7 TVA retirée des statistiques commerciales : calcul conservé, servi par l'État TVA (droit « etat_tva »)
+    _tva: {
       parTaux: tvaParTaux, collectee: sumK('collectee'), deductible: sumK('deductible'), nette: sumK('nette'),
       achats: { nombre: achats.length, ht: fromM(achats.reduce((t, a) => t + toM(a.montantHT), 0)), tva: fromM(achats.reduce((t, a) => t + toM(a.montantTVA), 0)) },
     },
@@ -108,6 +109,7 @@ const rapport = async ({ from, to }) => {
     caisse,
     parJour,
     _docs: docs,
+    _achats: achats,
     _reglements: journal.reglements,
   };
 };
@@ -131,18 +133,17 @@ const versExcel = async (r) => {
     ['Factures (nombre)', r.ca.factures.nombre], ['Factures TTC', r.ca.factures.ttc],
     ['Tickets comptoir (nombre)', r.ca.tickets.nombre], ['Tickets TTC', r.ca.tickets.ttc],
     ['Avoirs TTC', r.ca.avoirs.ttc], ['CA net HT', r.ca.netHT], ['CA net TTC', r.ca.netTTC], ['Timbres fiscaux', r.ca.timbres],
-    ['TVA collectée', r.tva.collectee], ['TVA déductible (achats)', r.tva.deductible], ['TVA nette à payer', r.tva.nette],
     ['Encaissé', r.encaissements.encaisse], ['Remboursé', r.encaissements.rembourse],
     ...Object.entries(r.encaissements.parMode || {}).map(([m, v]) => [`  dont ${m}`, v]),
     ['Ventes articles HT', r.articles.venteHT], ['Coût articles', r.articles.cout], ['Marge articles', r.articles.marge],
     ['Créances clients (total)', r.creances.total], ['Écarts de caisse (total)', r.caisse.totalEcarts],
+    ...(r.resultat ? [['Charges (entreprise)', r.resultat.charges], ['Résultat de gestion (entreprise)', r.resultat.resultat]] : []),
+    ...(r.alertes ? [['Articles sous le seuil de stock', r.alertes.stockSousSeuil], ['Factures échues impayées', r.alertes.facturesEchues]] : []),
   ]);
-  feuille('TVA', ['Taux %', 'Base collectée HT', 'TVA collectée', 'Base déductible HT', 'TVA déductible', 'TVA nette'],
-    r.tva.parTaux.map((t) => [t.taux, t.baseCollectee, t.collectee, t.baseDeductible, t.deductible, t.nette]));
-  feuille('Documents', ['Type', 'N°', 'Date', 'Client', 'HT', 'TVA', 'Timbre', 'Net TTC'],
+  feuille('Documents', ['Type', 'N°', 'Date', 'Client', 'HT', 'Timbre', 'Net TTC'],
     r._docs.map((d) => {
       const s = d.type === 'AVOIR' ? -1 : 1;
-      return [LIB[d.type], d.numero, dateFr(d.date), d.clientSnapshot?.nom || '', s * d.totalHT, s * d.totalTVA, d.timbreFiscal || 0, s * d.netAPayer];
+      return [LIB[d.type], d.numero, dateFr(d.date), d.clientSnapshot?.nom || '', s * d.totalHT, d.timbreFiscal || 0, s * d.netAPayer];
     }));
   feuille('Règlements', ['N°', 'Date', 'Client', 'Sens', 'Mode', 'Référence', 'Montant', 'Statut'],
     (r._reglements || []).map((g) => [g.numero, dateFr(g.date), g.client?.nom || '', g.sens, g.mode, g.reference || '', g.montant, g.statut]));
@@ -268,4 +269,58 @@ const vueGlobale = async ({ from, to }) => {
   };
 };
 
-module.exports = { rapport, versExcel, tableauDeBord, vueGlobale };
+// ============================================================
+// ✅ §2.7 Statistiques commerciales : + charges, résultat (règle du §2.6) et alertes
+// ============================================================
+const completerPilotage = async (r, { from, to }) => {
+  try {
+    const { financier } = require('./resultatActivitesService');
+    const { jourKey } = require('../utils/appError');
+    const f = await financier(jourKey(from), jourKey(to)); // jours « AAAA-MM-JJ », comme la page Résultat
+    const g = f.global;
+    const charges = (Number(g.depenses_affectees) || 0) + (Number(g.charges_communes) || 0) + (Number(g.primes_commissions) || 0) + (Number(g.salaires) || 0);
+    r.resultat = { marge: g.marge_brute, charges: Math.round(charges * 1000) / 1000, resultat: g.benefice_final, commerce: { marge: f.commerce.marge_brute, resultat: f.commerce.benefice_final } };
+  } catch { r.resultat = null; }
+  const Stock = require('../models/Stock');
+  const now = new Date();
+  const [stockSousSeuil, echues] = await Promise.all([
+    Stock.countDocuments({ isActive: { $ne: false }, $expr: { $lte: ['$quantite', '$seuilAlerte'] } }),
+    DocumentVente.find({ type: 'FACTURE', statut: 'valide', isDeleted: false, dateEcheance: { $lt: now } }).select('netAPayer montantAvoirs montantRegleDirect reparations').lean(),
+  ]);
+  const infos = echues.length ? await venteService.infosPaiementMany(echues) : new Map();
+  const impayees = echues.filter((d) => (infos.get(String(d._id))?.reste || 0) > 0);
+  r.alertes = { stockSousSeuil, facturesEchues: impayees.length, montantEchu: fromM(impayees.reduce((t, d) => t + toM(infos.get(String(d._id)).reste), 0)) };
+  return r;
+};
+
+// ============================================================
+// ✅ §2.7 ÉTAT TVA (séparé, droit « etat_tva ») : mêmes calculs qu'avant
+// ============================================================
+const etatTva = async ({ from, to }) => {
+  const r = await rapport({ from, to });
+  return {
+    periode: r.periode, ...r._tva,
+    documents: r._docs.map((d) => ({ type: d.type, numero: d.numero, date: d.date, client: d.clientSnapshot?.nom || '', signe: d.type === 'AVOIR' ? -1 : 1, ht: d.totalHT, tva: d.totalTVA, ttc: d.netAPayer })),
+    achatsDetail: r._achats.map((a) => ({ numero: a.numero, date: a.dateDepense, fournisseur: a.fournisseur || '', ht: a.montantHT, tva: a.montantTVA, ttc: a.montant })),
+  };
+};
+
+const etatTvaExcel = (e) => {
+  const wb = new ExcelJS.Workbook();
+  const titre = `du ${dateFr(e.periode.from)} au ${dateFr(e.periode.to)}`;
+  const feuille = (nom, entetes, lignes) => {
+    const ws = wb.addWorksheet(nom);
+    ws.addRow([`${nom} — ${titre}`]).font = { bold: true };
+    ws.addRow([]);
+    ws.addRow(entetes).font = { bold: true };
+    lignes.forEach((l) => ws.addRow(l));
+    ws.columns.forEach((c) => { c.width = 18; });
+  };
+  feuille('État TVA', ['Taux %', 'Base collectée HT', 'TVA collectée', 'Base déductible HT', 'TVA déductible', 'TVA nette'],
+    [...e.parTaux.map((t) => [t.taux, t.baseCollectee, t.collectee, t.baseDeductible, t.deductible, t.nette]), ['TOTAL', '', e.collectee, '', e.deductible, e.nette]]);
+  feuille('Ventes', ['Type', 'N°', 'Date', 'Client', 'HT', 'TVA', 'TTC'], e.documents.map((d) => [LIB[d.type], d.numero, dateFr(d.date), d.client, d.signe * d.ht, d.signe * d.tva, d.signe * d.ttc]));
+  feuille('Achats', ['N°', 'Date', 'Fournisseur', 'HT', 'TVA', 'TTC'], e.achatsDetail.map((a) => [a.numero, dateFr(a.date), a.fournisseur, a.ht, a.tva, a.ttc]));
+  return wb;
+};
+
+module.exports = { rapport, versExcel, tableauDeBord, vueGlobale, completerPilotage, etatTva, etatTvaExcel };

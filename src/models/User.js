@@ -52,7 +52,8 @@ const AVAILABLE_MODULES = [
   'reglements',              // encaissements clients, relevés, créances
   'comptoir',                // vente comptoir (ticket + encaissement immédiat)
   'caisse',                  // ouverture / mouvements / fermeture de la caisse
-  'rapport_commercial',      // rapport commercial (CA, TVA, encaissements) + export Excel
+  'rapport_commercial',      // statistiques commerciales (CA, marge, charges, résultat, encaissements, créances, alertes) — SANS TVA (§2.7)
+  'etat_tva',                // ✅ §2.7 état TVA séparé (collectée, déductible, nette, par taux) + export
   'voir_marges',             // voir coûts d'achat, marges et valeur du stock dans les analyses
   'voir_stock_boutiques',    // consulter le stock (quantités, prix de vente) des autres boutiques
 ];
@@ -180,6 +181,9 @@ const userSchema = new mongoose.Schema({
     type: Boolean,
     default: true,
   },
+  // ✅ Limite de crédit client par année civile (DT) ; null = pas de limite.
+  //    Les administrateurs ne sont jamais limités. Voir services/creditEmployeService.js
+  plafondCredit: { type: Number, default: null, min: 0 },
   lastLogin: {
     type: Date,
   },

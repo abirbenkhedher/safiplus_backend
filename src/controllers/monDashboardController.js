@@ -147,11 +147,20 @@ exports.getMe = async (req, res) => {
   ]);
 
   const role = cible.role;
+  // ✅ Marge de crédit client de l'année (limite fixée par l'admin dans Utilisateurs)
+  const creditEmploye = require('../services/creditEmployeService');
+  const [creditResume, creditDetail] = await Promise.all([creditEmploye.resume(cible._id), creditEmploye.detail(cible._id)]);
   res.json({
     success: true,
     data: {
       utilisateur: { _id: cible._id, nom: [cible.firstName, cible.lastName].filter(Boolean).join(' ') || cible.username, role },
       periode: { from, to },
+      credit: {
+        ...creditResume,
+        derniers: creditDetail.slice(0, 10).map((c) => ({
+          _id: c._id, date: c.date, source: c.source, numero: c.numero, montant: c.montant, du: c.du, client: c.client?.nom || '',
+        })),
+      },
       // Sections affichées : atelier pour les réparateurs (commerciaux inclus), accueil pour les commerciaux
       sections: {
         atelier: User.ROLES_REPARATEUR.includes(role) || isAdmin(cible) || affectees.length > 0,

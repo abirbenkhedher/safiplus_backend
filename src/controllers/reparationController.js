@@ -48,6 +48,36 @@ const modeAcompteValide = (m) => (MODES_ACOMPTE.includes(m) ? m : 'ESPECES');
 const { etapeReparation } = require('../utils/etapeReparation');
 const MSG_PRIX_A_DEFINIR = 'Prix à définir : saisissez le prix de la réparation avant la sortie (0 si rien n\'est facturé).';
 const sortieInterdite = (rep, statusLabel) => Boolean(rep?.prixADefinir) && etapeReparation(statusLabel) === 'livree';
+// ✅ Limite de crédit client par employé : sortir un appareil avec un reste à payer = accorder un crédit
+const creditEmploye = require('../services/creditEmployeService');
+const resteReparation = (rep) => Math.max(0, Math.round((computePrixTotal(rep) - (Number(rep.acompte) || 0)) * 1000) / 1000);
+const userIdDe = (req) => req.user?._id || req.user?.id;
+/** Passage en sortie avec un reste : refus 409 si la limite de l'employé est dépassée (true = réponse envoyée). */
+const refusCreditSortie = async (req, res, rep, ancienLabel, nouveauLabel) => {
+  if (etapeReparation(nouveauLabel) !== 'livree' || (ancienLabel && etapeReparation(ancienLabel) === 'livree')) return false;
+  try {
+    await creditEmploye.verifier({ userId: userIdDe(req), montant: resteReparation(rep), ref: rep._id });
+    return false;
+  } catch (e) {
+    if (e.code !== 'PLAFOND_CREDIT') throw e;
+    res.status(409).json({ success: false, code: e.code, message: e.message });
+    return true;
+  }
+};
+/** Après l'enregistrement : note le crédit à la sortie, le retire si la sortie est annulée (hors SAV). */
+const suivreCreditSortie = (req, rep, ancienLabel, nouveauLabel) => {
+  const avant = ancienLabel ? etapeReparation(ancienLabel) === 'livree' : false;
+  const apres = etapeReparation(nouveauLabel) === 'livree';
+  if (apres && !avant) {
+    creditEmploye.noterSafe({
+      userId: userIdDe(req), source: 'reparation', ref: rep._id, numero: rep.numero,
+      client: rep.client?._id || rep.client, montant: resteReparation(rep), boutique: rep.boutique,
+    });
+  } else if (avant && !apres && !/SAV/i.test(nouveauLabel || '')) {
+    creditEmploye.retirerSafe('reparation', rep._id);
+  }
+};
+
 const lirePrixEstime = (v) => {
   if (v === undefined || v === null || v === '') return null;
   const n = Number(v);
@@ -815,6 +845,9 @@ exports.create = async (req, res) => {
       }],
     });
 
+    // ✅ Créée directement « Sortie » avec un reste : crédit accordé (limite de l'employé)
+    if (await refusCreditSortie(req, res, reparation, null, statusExists.label)) return;
+
     // ✅ NOUVEAU : si la réparation est créée directement clôturée → enregistrer dateCloture
     const statusLabel = (statusExists.label || '').toUpperCase().trim();
     if (isReparationCloturee(reparation, statusLabel)) {
@@ -825,6 +858,7 @@ exports.create = async (req, res) => {
     }
 
     await reparation.save();
+    suivreCreditSortie(req, reparation, null, statusExists.label);
 
     await syncPannesWithCategories(cleanPanneTypes, categorie);
 
@@ -1111,6 +1145,8 @@ exports.update = async (req, res) => {
     if (sortieInterdite(reparation, finalStatusDoc?.label)) {
       return res.status(400).json({ success: false, code: 'PRIX_A_DEFINIR', message: MSG_PRIX_A_DEFINIR });
     }
+    const ancienStatutCredit = oldValues.status ? (await Status.findById(oldValues.status).select('label').lean())?.label || '' : '';
+    if (await refusCreditSortie(req, res, reparation, ancienStatutCredit, finalStatusDoc?.label)) return;
     const conditionCloture = isReparationCloturee(reparation, finalStatusDoc?.label);
     if (dateClotureOverride !== undefined && ['ADMIN', 'SUPER_ADMIN'].includes(roleUp)) {
       if (dateClotureOverride === null || dateClotureOverride === '') {
@@ -1358,6 +1394,7 @@ exports.update = async (req, res) => {
     }
 
     await reparation.save();
+    suivreCreditSortie(req, reparation, ancienStatutCredit, finalStatusDoc?.label);
 
     reparation.$timestamps = originalTimestamps ?? true;
 
@@ -1464,6 +1501,7 @@ exports.changeStatus = async (req, res) => {
     if (sortieInterdite(reparation, statusExists.label)) {
       return res.status(400).json({ success: false, code: 'PRIX_A_DEFINIR', message: MSG_PRIX_A_DEFINIR });
     }
+    if (await refusCreditSortie(req, res, reparation, oldStatusDoc?.label || '', statusExists.label)) return;
 
     reparation.status = status;
 
@@ -1525,6 +1563,7 @@ exports.changeStatus = async (req, res) => {
     }
 
     await reparation.save();
+    suivreCreditSortie(req, reparation, oldStatusDoc?.label || '', statusExists.label);
 
     let smsInfo = null;
     if (envoyerSMS) {

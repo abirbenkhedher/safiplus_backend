@@ -183,8 +183,22 @@ async function main() {
     let c = r.body.data?.calcul;
     check('Caisse : 700 DT espèces de ventes occasion (acompte 200 + 500)', c?.ventesOccasion === 700 && c.theorique === 700 && c.occasionDetails?.length === 2, c);
 
-    r = await api('POST', `/ventes-occasion/${v1._id}/encaisser`, rp({ body: { montant: 300, mode: 'CARTE', marquerVendu: true } }));
+    // ✅ Encaisser une tranche précise (bouton à côté de la tranche dans la modification)
+    r = await api('GET', `/ventes-occasion/${v1._id}`, o());
+    const t3 = (r.body.data?.echeances || [])[2];
+    r = await api('POST', `/ventes-occasion/${v1._id}/encaisser`, rp({ body: { montant: 50, mode: 'CARTE', echeance: t3?._id } }));
+    check('Encaisser la 3e tranche : payée en premier (50), la 2e reste à 100', r.status === 200 && r.body.data.echeances[2].montantPaye === 50
+      && r.body.data.echeances[1].montantPaye === 100 && r.body.data.reste === 250, r.body);
+    { const t = r.body.data?.echeances?.[2]; const auj = new Date().toISOString().slice(0, 10);
+      check('Payé avant l\'échéance : date exacte de l\'encaissement gardée (encaisseLe = aujourd\'hui)', !!t?.encaisseLe
+        && String(t.encaisseLe).slice(0, 10) === auj && new Date(t.date) > new Date(t.encaisseLe), t); }
+    r = await api('POST', `/ventes-occasion/${v1._id}/encaisser`, rp({ body: { montant: 10, echeance: '64b000000000000000000000' } }));
+    check('Encaisser une tranche inconnue : refusé', r.status === 404, r.body);
+    r = await api('POST', `/ventes-occasion/${v1._id}/encaisser`, rp({ body: { montant: 250, mode: 'CARTE', marquerVendu: true } }));
     check('Dernier paiement (carte) + passage en « vendu »', r.status === 200 && r.body.data.reste === 0 && r.body.data.statut === 'vendu' && !!r.body.data.dateVente, r.body);
+    r = await api('PUT', `/ventes-occasion/${v1._id}`, o({ body: { etat: 'Très bon état', echeances: [] } }));
+    check('Modifier une vente soldée : accepté, tranches payées gardées', r.status === 200 && r.body.data.reste === 0
+      && r.body.data.echeances.length === 3 && r.body.data.echeances.every((e) => e.montantPaye === e.montant), r.body);
     r = await api('GET', '/caisse/courante', o());
     c = r.body.data?.calcul;
     check('Caisse : carte hors espèces (autres modes)', c?.ventesOccasion === 700 && c.autresModes?.CARTE === 300, c);

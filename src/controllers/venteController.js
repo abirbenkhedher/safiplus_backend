@@ -380,7 +380,7 @@ exports.venteComptoir = async (req, res) => {
   const ticket = await populateDoc(DocumentVente.findById(r.ticket._id)).lean();
   res.status(201).json({
     success: true,
-    message: `Vente ${ticket.numero} enregistrée`,
+    message: `Vente ${ticket.numero} enregistrée${r.avertissementTva ? ` — ⚠️ ${r.avertissementTva}` : ''}`,
     data: {
       ...r,
       ticket: {

@@ -89,7 +89,7 @@ exports.vueGlobale = async (req, res) => {
 // GET /api/rapport-commercial?from&to[&format=xlsx]
 exports.rapport = async (req, res) => {
   const [from, to] = rangeFromQuery(req.query);
-  const r = await rapportVente.rapport({ from, to });
+  const r = await rapportVente.completerPilotage(await rapportVente.rapport({ from, to }), { from, to });
   if (req.query.format === 'xlsx') {
     const wb = await rapportVente.versExcel(r);
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
@@ -97,7 +97,22 @@ exports.rapport = async (req, res) => {
     await wb.xlsx.write(res);
     return res.end();
   }
-  const { _docs, _reglements, ...data } = r;
-  void _docs; void _reglements;
+  // ✅ §2.7 Jamais de TVA dans les statistiques commerciales (_tva : État TVA seulement)
+  const { _docs, _reglements, _achats, _tva, ...data } = r;
+  void _docs; void _reglements; void _achats; void _tva;
+  for (const k of ['factures', 'tickets', 'avoirs']) if (data.ca?.[k]) delete data.ca[k].tva;
   res.json({ success: true, data });
+};
+
+// ✅ §2.7 GET /api/rapport-commercial/etat-tva?from&to[&format=xlsx] — droit « etat_tva »
+exports.etatTva = async (req, res) => {
+  const [from, to] = rangeFromQuery(req.query);
+  const e = await rapportVente.etatTva({ from, to });
+  if (req.query.format === 'xlsx') {
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', 'attachment; filename="etat-tva.xlsx"');
+    await rapportVente.etatTvaExcel(e).xlsx.write(res);
+    return res.end();
+  }
+  res.json({ success: true, data: e });
 };

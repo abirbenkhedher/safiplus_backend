@@ -16,6 +16,8 @@ const noeudSchema = new mongoose.Schema({
   ancetres: [{ type: mongoose.Schema.Types.ObjectId, ref: 'NoeudCatalogue' }], // racine → parent
   niveau: { type: Number, min: 1, max: NIVEAU_MAX, required: true },
   chemin: { type: String, default: '' }, // « Chargeurs › Type C › Inkax »
+  // ✅ §2.8 Taux de TVA (facultatif ; null = celui du niveau au-dessus, sinon non renseigné)
+  tauxTVA: { type: Number, default: null, min: 0, max: 100 },
   ordre: { type: Number, default: 0 },
   isActive: { type: Boolean, default: true },
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },

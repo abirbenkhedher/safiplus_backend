@@ -85,11 +85,13 @@ const CHAMPS_PROPAGES = ['designation', 'catalogue', 'categorie', 'objet', 'type
 const propagerAutresBoutiques = async (req, stock, champs) => {
   const ctx = getTenant();
   const autres = (ctx.allowed || []).map(String).filter((b) => b !== String(stock.boutique));
-  if (!stock.reference || !autres.length) return { modifies: 0, erreurs: [] };
+  if (!stock.reference) return { modifies: 0, trouvees: 0, identiques: 0, erreurs: [], sansReference: true };
+  if (!autres.length) return { modifies: 0, trouvees: 0, identiques: 0, erreurs: [], seuleBoutique: true };
   const wide = { ...ctx, boutiques: autres.map((b) => new mongoose.Types.ObjectId(b)) };
   return runWithTenant(wide, async () => {
     const list = await Stock.find({ reference: stock.reference, boutique: { $in: wide.boutiques } });
     let modifies = 0;
+    let identiques = 0;
     const erreurs = [];
     for (const s of list) {
       const changes = {};
@@ -98,7 +100,7 @@ const propagerAutresBoutiques = async (req, stock, champs) => {
         changes[k] = { old: s[k] ?? null, new: stock[k] ?? null };
         s[k] = stock[k] ?? null;
       }
-      if (!Object.keys(changes).length) continue;
+      if (!Object.keys(changes).length) { identiques += 1; continue; }
       try {
         await s.save();
         modifies += 1;
@@ -107,8 +109,19 @@ const propagerAutresBoutiques = async (req, stock, champs) => {
         erreurs.push(e.code === 11000 ? 'un article identique existe déjà dans une boutique' : e.message);
       }
     }
-    return { modifies, erreurs };
+    return { modifies, identiques, trouvees: list.length, erreurs };
   });
+};
+
+/** ✅ Message clair du résultat de « Appliquer aussi dans les autres boutiques ». */
+const messagePropagation = (p, reference) => {
+  if (p.sansReference) return "Stock modifié ; rien recopié dans les autres boutiques : l'article n'a pas de référence (c'est elle qui relie les boutiques)";
+  if (p.seuleBoutique) return "Stock modifié ; rien recopié : vous n'avez accès à aucune autre boutique";
+  if (!p.trouvees) return `Stock modifié ; aucune fiche avec la référence « ${reference} » dans les autres boutiques`;
+  const parts = [`${p.modifies} fiche(s) mise(s) à jour dans les autres boutiques`];
+  if (p.identiques) parts.push(`${p.identiques} déjà identique(s)`);
+  if (p.erreurs.length) parts.push(`${p.erreurs.length} impossible(s) : ${p.erreurs.join(' ; ')}`);
+  return `Stock modifié ; ${parts.join(', ')}`;
 };
 
 /** ✅ §2.3 Nœud du catalogue saisi sur la fiche (vide = non classé). */
@@ -349,9 +362,8 @@ exports.create = async (req, res) => {
     if (tauxTVA !== null && !(tauxTVA >= 0 && tauxTVA <= 100)) {
       return res.status(400).json({ success: false, message: 'Taux de TVA invalide' });
     }
-    if (tauxTVA === null) {
-      try { tauxTVA = (await getParametres(requireBoutiqueId())).tauxTVA ?? 19; } catch { tauxTVA = 19; }
-    }
+    // ✅ §2.8 Pas de taux saisi : l'article suit sa catégorie (0 % si elle n'a pas de taux) — résolu par le modèle
+    const tvaSource = req.body.tvaSource === 'exonere' ? 'exonere' : tauxTVA === null ? 'categorie' : 'article';
 
     if (usage !== undefined && !Stock.USAGES.includes(usage)) {
       return res.status(400).json({ success: false, message: 'Usage invalide (reparation, vente ou mixte)' });
@@ -433,7 +445,7 @@ exports.create = async (req, res) => {
       coutManuel: coutManuel !== undefined && coutManuel !== null && coutManuel !== '' ? Number(coutManuel) : null,
       commissionActive: commissionActive !== false,
       usage: usage === 'occasion' ? 'reparation' : (usage || 'reparation'), // occasion : achat par /stock/occasion (coût exact)
-      tauxTVA,
+      tauxTVA, tvaSource,
       // Valorisation initiale (si un coût unitaire est fourni)
       cmp: coutUnitaire !== undefined && coutUnitaire !== null && coutUnitaire !== '' ? money.round3(coutUnitaire) : null,
       dernierCoutAchat: coutUnitaire !== undefined && coutUnitaire !== null && coutUnitaire !== '' ? money.round3(coutUnitaire) : null,
@@ -549,14 +561,25 @@ exports.update = async (req, res) => {
       stock.usage = req.body.usage;
     }
     if (isActive !== undefined) stock.isActive = !!isActive;
-    if (req.body.tauxTVA !== undefined) {
-      const t = req.body.tauxTVA === null || req.body.tauxTVA === '' ? null : Number(req.body.tauxTVA);
+    // ✅ §2.8 TVA : « suit sa catégorie » (tvaSource categorie ou taux vide), « exonéré », ou taux mis à la main
+    if (req.body.tauxTVA !== undefined || req.body.tvaSource !== undefined) {
+      const tva = require('../services/tvaArticle');
+      const t = req.body.tauxTVA === null || req.body.tauxTVA === '' || req.body.tauxTVA === undefined ? null : Number(req.body.tauxTVA);
       if (t !== null && !(t >= 0 && t <= 100)) return res.status(400).json({ success: false, message: 'Taux de TVA invalide' });
-      // ✅ TVA figée dès le premier mouvement (hors création de la ligne)
-      if (t !== stock.tauxTVA && !peutTout && await tvaVerrouillee(stock._id)) {
+      let source = stock.tvaSource || 'article';
+      let taux = stock.tauxTVA;
+      if (req.body.tvaSource === 'exonere') { source = 'exonere'; taux = 0; }
+      else if (req.body.tvaSource === 'categorie' || (req.body.tauxTVA !== undefined && t === null)) {
+        source = 'categorie';
+        const r = tva.tauxCategorie(stock, await tva.chargerContexte(stock.organisation));
+        taux = r ? r.taux : 0;
+      } else if (t !== null && (t !== stock.tauxTVA || req.body.tvaSource === 'article')) { source = 'article'; taux = t; }
+      // ✅ TVA figée dès le premier mouvement (hors création de la ligne) — sauf « modifier tous les champs »
+      if (taux !== stock.tauxTVA && !peutTout && await tvaVerrouillee(stock._id)) {
         return res.status(409).json({ success: false, code: 'TVA_FIGEE', message: 'La TVA de ce produit est figée : il a déjà eu des mouvements de stock.' });
       }
-      stock.tauxTVA = t;
+      stock.tvaSource = source;
+      stock.tauxTVA = taux;
     }
 
     const ancienneQuantite = stock.quantite;
@@ -595,11 +618,12 @@ exports.update = async (req, res) => {
     for (const [k, v] of Object.entries({ ...avantTout, ...avantFiche })) {
       if (String(v ?? '') !== String(stock[k] ?? '')) changes[k] = { old: v ?? null, new: stock[k] ?? null };
     }
-    // ✅ §2.4 « Appliquer aussi dans les autres boutiques » (administrateur, même référence)
+    // ✅ §2.4 « Appliquer aussi dans les autres boutiques » (administrateur, même référence) :
+    //    le nom et le classement ACTUELS sont recopiés, même s'ils n'ont pas changé cette fois-ci
+    //    (ex. renommé hier sans la case, recopié aujourd'hui en cochant la case)
     let propagation = null;
-    const champsPropages = CHAMPS_PROPAGES.filter((k) => changes[k]);
-    if (req.body.toutesBoutiques && champsPropages.length) {
-      propagation = await propagerAutresBoutiques(req, stock, champsPropages);
+    if (req.body.toutesBoutiques) {
+      propagation = await propagerAutresBoutiques(req, stock, CHAMPS_PROPAGES);
     }
     if (Object.keys(changes).length) {
       try {
@@ -613,9 +637,7 @@ exports.update = async (req, res) => {
 
     res.json({
       success: true,
-      message: propagation
-        ? `Stock modifié ; ${propagation.modifies} fiche(s) mise(s) à jour dans les autres boutiques${propagation.erreurs.length ? ` (${propagation.erreurs.length} impossible(s) : ${propagation.erreurs.join(' ; ')})` : ''}`
-        : 'Stock modifié',
+      message: propagation ? messagePropagation(propagation, stock.reference) : 'Stock modifié',
       data: populated, propagation,
     });
   } catch (error) {
@@ -929,6 +951,7 @@ exports.transfert = async (req, res) => {
         ...combo, designation: src.designation || null, reference: src.reference || '', code: src.code || null,
         boutique: boutiqueDestination, quantite: 0, seuilAlerte: src.seuilAlerte,
         prixIndicatif: src.prixIndicatif, prixVente: src.prixVente, tauxTVA: src.tauxTVA, unite: src.unite,
+        catalogue: src.catalogue || null, tvaSource: src.tvaSource || null, // ✅ §2.8 la copie suit la même catégorie TVA
         commissionActive: src.commissionActive, usage: src.usage || 'reparation', createdBy: userId,
       }], so(session));
     }
@@ -1165,4 +1188,15 @@ exports.completerCodesBarres = async (req, res) => {
   }
   const data = await populateStock(Stock.find({ _id: { $in: ids } }));
   res.json({ success: true, message: generes ? `${generes} code(s)-barres généré(s)` : 'Tous les articles avaient déjà un code-barres', generes, data });
+};
+
+// ============================================================
+// ✅ §2.8 GET /stock/tva/categorie?catalogue=&typeArticle=  → taux de la catégorie (ou null : non renseigné)
+// ============================================================
+exports.tvaCategorie = async (req, res) => {
+  const tva = require('../services/tvaArticle');
+  const ctx = await tva.chargerContexte(getTenant()?.organisation);
+  const ok = (v) => (v && mongoose.isValidObjectId(v) ? v : null);
+  const r = tva.tauxCategorie({ catalogue: ok(req.query.catalogue), typeArticle: ok(req.query.typeArticle) }, ctx);
+  res.json({ success: true, data: r });
 };

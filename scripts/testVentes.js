@@ -71,7 +71,7 @@ async function seed() {
     const cat = await Categorie.create({ organisation: org._id, nom: 'Smartphone', famille: fam._id });
     const obj = await Objet.create({ organisation: org._id, nom: 'Téléphone' });
     const mar = await Marque.create({ organisation: org._id, nom: 'MarqueX', objet: obj._id });
-    const ta = await TypeArticle.create({ organisation: org._id, nom: 'Coque' });
+    const ta = await TypeArticle.create({ organisation: org._id, nom: 'Coque', tauxTVA: 19 }); // §2.8 taux de la catégorie
     const stSortie = await Status.create({ organisation: org._id, label: 'Sortie réparée' });
     const cli = await Client.create({ organisation: org._id, boutique: A._id, nom: 'Client Pro', phone: '20000001', matriculeFiscal: '1234567/A/M/000' });
     const cli2 = await Client.create({ organisation: org._id, boutique: A._id, nom: 'Client Deux', phone: '20000002' });
@@ -81,7 +81,7 @@ async function seed() {
     });
     const r1 = await mkRep({});
     const r2 = await mkRep({ client: cli2._id, prix: 80, acompte: 0 });
-    const ta2 = await TypeArticle.create({ organisation: org._id, nom: 'Câble' });
+    const ta2 = await TypeArticle.create({ organisation: org._id, nom: 'Câble', tauxTVA: 19 }); // §2.8 taux de la catégorie
     // Création de réparations supplémentaires plus tard dans la suite (mode retard)
     const mkRepRetard = (statusId, joursAvant) => runAsSystem(async () => mkRep({
       status: statusId, dateReception: new Date(Date.now() - joursAvant * 24 * 3600 * 1000),
@@ -182,7 +182,7 @@ async function main() {
     // ---- Lot 1 : prix de vente ≠ prix de réparation, TVA par produit figée ----
     r = await api('GET', '/stock?usage=mixte', o());
     let lp = (r.body.data || []).find((x) => String(x._id) === String(piece));
-    check('Produit sans TVA saisie → TVA de la boutique (19 %)', lp?.tauxTVA === 19, lp?.tauxTVA);
+    check('Produit sans TVA saisie → TVA de sa catégorie (19 %), suit sa catégorie', lp?.tauxTVA === 19 && lp.tvaSource === 'categorie', lp && { t: lp.tauxTVA, s: lp.tvaSource });
     check('Ancien article : prixVente vide (repli sur le prix unique)', lp?.prixVente === null || lp?.prixVente === undefined, lp?.prixVente);
     r = await api('GET', '/ventes/comptoir/articles?search=ecr1', o());
     check('Comptoir : sans prix de vente → prix unique d\'avant (80)', r.body.data?.[0]?.prix === 80, r.body.data);
@@ -754,8 +754,18 @@ async function main() {
       let fb = await ficheB();
       check('§2.4 : reclassé + renommé, recopié dans l\'autre boutique (stock de B inchangé : 7)',
         r.status === 200 && r.body.propagation?.modifies === 1 && String(fb?.catalogue?._id) === String(cables._id) && fb.designation === 'Prop Cable USB' && fb.quantite === 7, { b: r.body, fb });
+      // Renommé SANS la case, puis case cochée sans rien changer : le nom actuel est recopié
+      await api('PUT', `/stock/${pa._id}`, o({ body: { designation: 'Prop Cable USB-C' } }));
+      check('§2.4 : sans la case, l\'autre boutique ne change pas', (await ficheB())?.designation === 'Prop Cable USB', (await ficheB())?.designation);
+      r = await api('PUT', `/stock/${pa._id}`, o({ body: { toutesBoutiques: true } }));
+      fb = await ficheB();
+      check('§2.4 : case cochée sans autre changement → nom actuel recopié, message clair',
+        r.status === 200 && fb?.designation === 'Prop Cable USB-C' && fb.quantite === 7 && /1 fiche\(s\) mise\(s\) à jour/.test(r.body.message), { m: r.body.message, d: fb?.designation });
+      r = await api('PUT', `/stock/${pa._id}`, o({ body: { toutesBoutiques: true } }));
+      check('§2.4 : déjà identique → le message le dit', /déjà identique/.test(r.body.message), r.body.message);
+      await api('PUT', `/stock/${pa._id}`, o({ body: { designation: 'Prop Cable USB', toutesBoutiques: true } }));
       r = await api('GET', `/history/entity/Stock/${pa._id}`, o());
-      const h = (r.body.data || []).find((x) => x.changes?.designation);
+      const h = (r.body.data || []).find((x) => x.changes?.designation && x.changes.designation.old === 'Prop Cable');
       check('§2.4 : historique de la fiche (désignation et catalogue : ancien → nouveau)', h?.changes.designation.old === 'Prop Cable' && h.changes.designation.new === 'Prop Cable USB' && !!h.changes.catalogue, r.body.data?.[0]);
       r = await api('POST', '/catalogue/classer', o({ body: { ids: [pa._id], noeud: chargeurs._id, toutesBoutiques: true } }));
       fb = await ficheB();
@@ -944,7 +954,19 @@ async function main() {
     // ---------- Rapport commercial ----------
     r = await api('GET', '/rapport-commercial', o());
     const rap = r.body.data;
-    check('Rapport : 8 tickets (dont la vente du test catalogue), TVA nette = collectée − déductible', rap?.ca?.tickets?.nombre === 8 && Math.abs(rap.tva.nette - (rap.tva.collectee - rap.tva.deductible)) < 0.0005, rap?.tva);
+    check('Rapport : 8 tickets (dont la vente du test catalogue)', rap?.ca?.tickets?.nombre === 8, rap?.ca);
+    // ✅ §2.7 Statistiques et fiscalité séparées
+    check('§2.7 : aucune TVA dans les statistiques commerciales', rap && rap.tva === undefined && rap._tva === undefined && !JSON.stringify(rap).includes('"deductible"'), Object.keys(rap || {}));
+    check('§2.7 : statistiques principales (CA, marge, charges, résultat, encaissements, créances, alertes)',
+      rap?.ca?.netHT !== undefined && rap.articles?.marge !== undefined && rap.resultat?.charges !== undefined && rap.resultat?.resultat !== undefined
+      && rap.encaissements && rap.creances?.total !== undefined && rap.alertes?.stockSousSeuil !== undefined, { resultat: rap?.resultat, alertes: rap?.alertes });
+    r = await api('GET', '/rapport-commercial/etat-tva', o());
+    const etv = r.body.data;
+    check('§2.7 : État TVA séparé (calculs conservés : nette = collectée − déductible, par taux)', r.status === 200 && Math.abs(etv.nette - (etv.collectee - etv.deductible)) < 0.0005 && etv.parTaux?.length > 0 && etv.documents?.length > 0, etv && { nette: etv.nette, c: etv.collectee, d: etv.deductible });
+    r = await api('GET', '/rapport-commercial/etat-tva', { token: tVend, boutique: A });
+    check('§2.7 : État TVA réservé au droit « etat_tva » (même avec les ventes)', r.status === 403, r.status);
+    r = await api('GET', '/rapport-commercial/etat-tva?format=xlsx', o());
+    check('§2.7 : export Excel de l\'État TVA', r.status === 200 && (r.headers.get('content-type') || '').includes('spreadsheet'), r.status);
     check('Rapport : écart de caisse −1, top articles', rap?.caisse?.totalEcarts === -1 && rap.articles.top[0]?.code === 'COQ1', rap?.caisse);
     r = await api('GET', '/rapport-commercial?format=xlsx', o());
     check('Export Excel du rapport', r.status === 200 && (r.headers.get('content-type') || '').includes('spreadsheet'), r.status);
@@ -1585,6 +1607,121 @@ async function main() {
       check('§2.5 : export comptable Excel', r.status === 200 && /spreadsheetml/.test(r.headers.get('content-type') || ''), r.status);
     }
 
+    // ---------- §2.8 TVA automatique par catégorie et par article ----------
+    {
+      const nd = async (nom, extra = {}) => (await api('POST', '/catalogue', o({ body: { nom } }))).body.data;
+      const smart = await nd('Smartphones TVA');
+      const divers = await nd('Divers TVA');
+      r = await api('PUT', `/catalogue/${smart._id}`, o({ body: { tauxTVA: 19 } }));
+      check('§2.8 : taux 19 % sur la catégorie Smartphones', r.status === 200 && r.body.data.tauxTVA === 19, r.body);
+      const typeSans = (await api('POST', '/typearticles', o({ body: { nom: 'Divers sans TVA' } }))).body.data;
+      const art = async (body) => (await api('POST', '/stock', o({ body: { usage: 'vente', quantite: 5, coutUnitaire: 50, ...body } }))).body.data;
+      const tel = await art({ designation: 'Tel TVA 119', typeArticle: S.ta._id, catalogue: smart._id, prixVente: 119 });
+      check('§2.8 exemple : article créé dans Smartphones → hérite 19 %', tel?.tauxTVA === 19 && tel.tvaSource === 'categorie', tel && { t: tel.tauxTVA, s: tel.tvaSource });
+      r = await api('POST', '/ventes', o({ body: { type: 'DEVIS', client: S.cli._id, prixSaisis: 'TTC', lignes: [{ stock: tel._id, quantite: 1, prixUnitaire: 119 }] } }));
+      check('§2.8 exemple : 119 DT TTC à 19 % = 100 DT HT', r.body.data?.totalHT === 100, r.body.data?.totalHT);
+      const div = await art({ designation: 'Article Divers TVA', typeArticle: typeSans._id, catalogue: divers._id, prixVente: 20 });
+      check('§2.8 exemple : Divers sans taux → 0 % par défaut, sans bloquer la création', div?.tauxTVA === 0 && div.tvaSource === 'categorie', div && { t: div.tauxTVA, s: div.tvaSource });
+      const exc = await art({ designation: 'Tel exception 0', typeArticle: S.ta._id, catalogue: smart._id, prixVente: 50, tauxTVA: 0 });
+      check('§2.8 : exception explicite à 0 % (mise à la main)', exc?.tauxTVA === 0 && exc.tvaSource === 'article', exc && { t: exc.tauxTVA, s: exc.tvaSource });
+      // Facture validée à 19 % avant le changement de taux
+      r = await api('POST', '/ventes', o({ body: { type: 'FACTURE', client: S.cli._id, prixSaisis: 'TTC', lignes: [{ stock: tel._id, quantite: 1, prixUnitaire: 119 }] } }));
+      const fa19 = r.body.data;
+      r = await api('POST', `/ventes/${fa19._id}/valider`, o());
+      check('§2.8 : facture validée avec la ligne à 19 %', r.status === 200 && r.body.data.lignes[0].tauxTVA === 19, r.body);
+      // Changement du taux de la catégorie : confirmation, héritiers mis à jour, exception conservée
+      r = await api('PUT', `/catalogue/${smart._id}`, o({ body: { tauxTVA: 7 } }));
+      check('§2.8 : changement de taux → confirmation demandée (articles concernés)', r.status === 409 && r.body.code === 'TVA_CONFIRMATION' && r.body.details?.nombre >= 1, r.body);
+      r = await api('PUT', `/catalogue/${smart._id}`, o({ body: { tauxTVA: 7, confirmerTva: true } }));
+      const stockTva = async (id) => (await api('GET', `/stock?search=${encodeURIComponent(id)}`, o())).body.data?.[0];
+      const telApres = await stockTva(tel.reference); const excApres = await stockTva(exc.reference);
+      check('§2.8 : confirmé → l\'article qui suit sa catégorie passe à 7 %, l\'exception reste à 0 %', r.status === 200 && telApres?.tauxTVA === 7 && excApres?.tauxTVA === 0, { tel: telApres?.tauxTVA, exc: excApres?.tauxTVA });
+      r = await api('GET', `/ventes/${fa19._id}`, o());
+      check('§2.8 : l\'ancienne facture garde 19 %', r.body.data?.lignes?.[0]?.tauxTVA === 19, r.body.data?.lignes?.[0]?.tauxTVA);
+      r = await api('GET', `/stock/tva/categorie?catalogue=${smart._id}`, o());
+      check('§2.8 : taux de la catégorie consultable (7 %, catalogue)', r.body.data?.taux === 7 && r.body.data.origine === 'catalogue', r.body);
+      // Bouton « Utiliser le taux de la catégorie » et exonération
+      r = await api('PUT', `/stock/${exc._id}`, o({ body: { tvaSource: 'categorie' } }));
+      check('§2.8 : « Utiliser le taux de la catégorie » → 7 %', r.status === 200 && r.body.data.tauxTVA === 7 && r.body.data.tvaSource === 'categorie', r.body.data && { t: r.body.data.tauxTVA, s: r.body.data.tvaSource });
+      r = await api('PUT', `/stock/${exc._id}`, o({ body: { tvaSource: 'exonere' } }));
+      check('§2.8 : exonération distincte du 0 % (source « exonere »)', r.status === 200 && r.body.data.tauxTVA === 0 && r.body.data.tvaSource === 'exonere', r.body.data && { t: r.body.data.tauxTVA, s: r.body.data.tvaSource });
+      // Reclassement d'un article qui suit sa catégorie : confirmation puis nouveau taux
+      r = await api('POST', '/catalogue/classer', o({ body: { ids: [div._id], noeud: smart._id } }));
+      check('§2.8 : reclasser change le taux → confirmation', r.status === 409 && r.body.code === 'TVA_CONFIRMATION', r.body);
+      r = await api('POST', '/catalogue/classer', o({ body: { ids: [div._id], noeud: divers._id, confirmerTva: true } }));
+      // Entreprise assujettie : facture bloquée tant que la TVA n'est pas qualifiée
+      r = await api('POST', '/ventes', o({ body: { type: 'FACTURE', client: S.cli._id, prixSaisis: 'TTC', lignes: [{ stock: div._id, quantite: 1, prixUnitaire: 20 }] } }));
+      const faDiv = r.body.data;
+      r = await api('POST', `/ventes/${faDiv._id}/valider`, o());
+      check('§2.8 : assujetti → facture refusée (TVA non renseignée), article cité', r.status === 409 && r.body.code === 'TVA_NON_QUALIFIEE' && r.body.details?.articles?.[0]?._id === String(div._id), r.body);
+      const v = await api('POST', '/ventes/comptoir', o({ body: { prixSaisis: 'TTC', lignes: [{ stock: div._id, quantite: 1, prixUnitaire: 20 }], paiements: [{ mode: 'CARTE', montant: 20 }] } }));
+      check('§2.8 : au comptoir, vente acceptée avec un avertissement', v.status === 201 && !!v.body.data?.avertissementTva, v.body);
+      r = await api('PUT', `/stock/${div._id}`, o({ body: { tauxTVA: 0, tvaSource: 'article' } }));
+      check('§2.8 : « 0 % voulu » sur l\'article (taux explicite)', r.status === 200 && r.body.data.tvaSource === 'article' && r.body.data.tauxTVA === 0, r.body.data && r.body.data.tvaSource);
+      r = await api('POST', `/ventes/${faDiv._id}/valider`, o());
+      check('§2.8 : TVA qualifiée → facture validée', r.status === 200, r.body);
+      // Entreprise non assujettie : pas de contrôle
+      const div2 = await art({ designation: 'Article Divers TVA 2', typeArticle: typeSans._id, catalogue: divers._id, prixVente: 10 });
+      const pr0 = (await api('GET', '/atelier/parametres', o())).body.data;
+      await api('PUT', '/atelier/parametres', o({ body: { commerce: { ...pr0.commerce, assujettiTVA: false } } }));
+      r = await api('POST', '/ventes', o({ body: { type: 'FACTURE', client: S.cli._id, prixSaisis: 'TTC', lignes: [{ stock: div2._id, quantite: 1, prixUnitaire: 10 }] } }));
+      r = await api('POST', `/ventes/${r.body.data._id}/valider`, o());
+      check('§2.8 : entreprise non assujettie → pas de contrôle', r.status === 200, r.body);
+      await api('PUT', '/atelier/parametres', o({ body: { commerce: { ...pr0.commerce, assujettiTVA: true } } }));
+    }
+
+    // ---------- §2.6 Résultat après dépenses : l'exemple des 100 câbles (boutique neuve) ----------
+    //   Page existante « Résultat par activité » (/statistiques/financier) complétée pour le §2.6
+    {
+      const Boutique = req('src/models/Boutique');
+      const EcritureRemuneration = req('src/models/EcritureRemuneration');
+      const scenario = async (code, modeStock) => {
+        const bt = await runAsSystem(async () => Boutique.create({ organisation: S.org._id, nom: `Boutique ${code}`, code }));
+        const ob = (extra = {}) => ({ token: T, boutique: String(bt._id), ...extra });
+        if (modeStock) {
+          const p = (await api('GET', '/atelier/parametres', ob())).body.data;
+          await api('PUT', '/atelier/parametres', ob({ body: { ...p, modeStock } }));
+        }
+        const cab = (await api('POST', '/stock', ob({ body: { designation: `Câble résultat ${code}`, typeArticle: S.ta2._id, usage: 'vente', prixVente: 7, quantite: 0, tauxTVA: 19 } }))).body.data;
+        // Achat de 100 câbles à 4 DT HT (stocké : ce n'est PAS une charge)
+        const ach = (await api('POST', '/depenses', ob({ body: { type: 'ACHAT', prixSaisis: 'HT', lignes: [{ stock: cab._id, quantite: 100, prixUnitaire: 4, tauxTVA: 19 }] } }))).body.data;
+        await api('POST', `/depenses/${ach._id}/validate`, ob());
+        // Vente de 30 câbles à 7 DT HT
+        const v = await api('POST', '/ventes/comptoir', ob({ body: { prixSaisis: 'HT', lignes: [{ stock: cab._id, quantite: 30, prixUnitaire: 7, tauxTVA: 19 }], paiements: [{ mode: 'CARTE', montant: 249.9 }] } }));
+        // Charges de 50 DT
+        await api('POST', '/depenses', ob({ body: { type: 'DIVERSE', montant: 50, categorieDiverse: 'Autre', motifDiverse: 'Loyer', modePaiement: 'VIREMENT' } }));
+        return { rr: await api('GET', '/statistiques/financier', ob()), vente: v, ob, bt, cab };
+      };
+
+      let { rr, vente, ob, bt, cab } = await scenario('TSTR1');
+      let x = rr.body.data;
+      check('§2.6 : vente des 30 câbles enregistrée', vente.status === 201, vente.body);
+      check('§2.6 exemple : CA 210, coût des ventes 120, marge 90 (Commerce)', x?.commerce?.ca === 210 && x.commerce.couts_directs === 120 && x.commerce.marge_brute === 90, x?.commerce);
+      check('§2.6 exemple : résultat 40 (les 400 DT des achats ne sont pas déduits)', x?.global?.benefice_final === 40, x?.global);
+      check('§2.6 exemple : 70 câbles restants = 280 DT de stock (information)', x?.stock_valeur === 280, x?.stock_valeur);
+      check('§2.6 : mention « pas le bénéfice net comptable officiel »', /pas le bénéfice net comptable officiel/.test(x?.avertissement || ''), x?.avertissement);
+      // §2.7 exemple : le gérant voit CA HT 210, marge 90, résultat 40 — sans TVA
+      const sc = (await api('GET', '/rapport-commercial', ob())).body.data;
+      check('§2.7 exemple : CA HT 210, marge 90, résultat 40, aucune TVA', sc?.ca?.netHT === 210 && sc.articles?.marge === 90 && sc.resultat?.resultat === 40 && sc.tva === undefined, { ca: sc?.ca?.netHT, marge: sc?.articles?.marge, resultat: sc?.resultat });
+      // Achat HORS stock (ligne sans article) = charge
+      const hs = (await api('POST', '/depenses', ob({ body: { type: 'ACHAT', prixSaisis: 'HT', lignes: [{ designation: 'Sacs plastiques', quantite: 1, prixUnitaire: 10, tauxTVA: 0 }] } }))).body.data;
+      await api('POST', `/depenses/${hs._id}/validate`, ob());
+      x = (await api('GET', '/statistiques/financier', ob())).body.data;
+      check('§2.6 : achat hors stock compté en charge (40 − 10 = 30)', x?.global?.benefice_final === 30, x?.global);
+      // Salaires = charges (choix de l'utilisateur) : rattachés à la boutique
+      const mois = new Date().toISOString().slice(0, 7);
+      await runAsSystem(async () => EcritureRemuneration.create({ organisation: S.org._id, boutique: bt._id, reparateur: cab.createdBy, createdBy: cab.createdBy, type: 'salaire', periode: mois, montant: 5, statut: 'validee', date: new Date(), libelle: 'Salaire test' }));
+      x = (await api('GET', '/statistiques/financier', ob())).body.data;
+      check('§2.6 : salaires déduits du résultat global (30 − 5 = 25)', x?.global?.salaires === 5 && x.global.benefice_final === 25, x?.global);
+      r = await api('GET', '/statistiques/financier', { token: tCaisse, boutique: A });
+      check('§2.6 : réservé (permission statistiques)', r.status === 403, r.status);
+
+      // Même exemple en mode « Atelier sans stock » : le résultat reste juste
+      ({ rr } = await scenario('TSTR2', 'desactive'));
+      x = rr.body.data;
+      check('§2.6 mode sans stock : CA 210, coût 120, résultat 40', x?.commerce?.ca === 210 && x.commerce.couts_directs === 120 && x.global.benefice_final === 40, { c: x?.commerce, g: x?.global });
+    }
+
     // ---------- Cahier Commerce déc. 2026 — lot 2 : bénéfice Commerce, charges communes, vue globale ----------
     {
       const near = (a, b, tol = 0.011) => Math.abs((Number(a) || 0) - (Number(b) || 0)) <= tol;
@@ -2088,6 +2225,77 @@ async function main() {
       check('Bénéfice détaillé (Atelier) : part Atelier des commissions des règles identifiée', near(bf.primes.commissions_regles, partAt), { attendu: partAt, lu: bf.primes });
       x = await api('GET', `/remuneration/historique?mois=${jour.slice(0, 7)}&activite=COMMERCE`, o());
       check('Historique : prime « sur objectif commercial » classée Commerce', x.body.data.some((l) => l.nature === 'prime' && l.calcul === 'Prime sur objectif commercial' && l.activites.join() === 'COMMERCE'), x.body.data?.filter((l) => l.nature === 'prime').slice(0, 2));
+    }
+    // ---------- §3.2 / §3.4 : import Excel (lecture du fichier) + alerte facture en double ----------
+    {
+      const ExcelJS = req('node_modules/exceljs');
+      const envoyer = async (nom, buf) => {
+        const fd = new FormData();
+        fd.append('fichier', new Blob([buf]), nom);
+        const rr = await fetch(BASE + '/import/tableau', { method: 'POST', headers: { Authorization: `Bearer ${T}`, 'X-Boutique-Id': A }, body: fd });
+        return { status: rr.status, body: await rr.json() };
+      };
+      const wb = new ExcelJS.Workbook();
+      const ws = wb.addWorksheet('Bon');
+      ws.addRow(['Désignation', 'Qté', 'Montant']);
+      ws.addRow(['Silicone A15', 50, 150]);
+      ws.addRow(['Glass A16', 100, 120]);
+      ws.addRow(['Chargeur 45W', 20, { formula: '20*25', result: 500 }]);
+      let x = await envoyer('bon.xlsx', Buffer.from(await wb.xlsx.writeBuffer()));
+      const rows = x.body.data?.rows || [];
+      check('§3.2 Import XLSX : en-tête + 3 lignes lues en texte (formule = valeur calculée)',
+        x.status === 200 && rows.length === 4 && rows[0][0] === 'Désignation' && rows[3].join('|') === 'Chargeur 45W|20|500', x.body);
+      x = await envoyer('bon.csv', Buffer.from('﻿Réf;Désignation;Qté;PU\r\nSIL-A15;Silicone A15;50;3,000\r\n'));
+      check('§3.2 Import CSV « ; » (BOM retiré, virgule décimale gardée en texte)', x.status === 200 && x.body.data.rows[0][0] === 'Réf' && x.body.data.rows[1][3] === '3,000', x.body);
+      x = await envoyer('bon.pdf', Buffer.from('%PDF'));
+      check('§3.2 Import : format non pris en charge refusé', x.status === 400, x.body);
+
+      // Format mémorisé par fournisseur
+      let r = await api('POST', '/atelier/fournisseurs', o({ body: { nom: 'Grossiste Import' } }));
+      const fi = r.body.data?._id;
+      r = await api('PUT', `/achats/fournisseurs/${fi}/format-import`, o({ body: { roles: ['designation', 'quantite', 'montant', 'pirate'], entete: true, base: 'TTC' } }));
+      check('§3.2 Format d\'import mémorisé pour le fournisseur (rôle inconnu → ignorer)',
+        r.status === 200 && r.body.data.roles.join() === 'designation,quantite,montant,ignorer' && r.body.data.entete === true && r.body.data.base === 'TTC', r.body);
+
+      // §3.4 Exemple du cahier : 770 DT, puis le même bon saisi une deuxième fois
+      const arts = [];
+      for (const [d, pv] of [['Silicone Import A15', 8], ['Glass Import A16', 4], ['Chargeur Import 45W', 45]]) {
+        r = await api('POST', '/stock', o({ body: { designation: d, typeArticle: S.ta2._id, usage: 'vente', prixVente: pv, quantite: 0, tauxTVA: 0 } }));
+        arts.push(r.body.data?._id);
+      }
+      const lignes = [[arts[0], 50, 3], [arts[1], 100, 1.2], [arts[2], 20, 25]].map(([stock, quantite, prixUnitaire]) => ({ stock, quantite, prixUnitaire, tauxTVA: 0 }));
+      const facture = async (num) => (await api('POST', '/depenses', o({ body: { type: 'ACHAT', fournisseurRef: fi, factureNumero: num, modePaiement: 'VIREMENT', lignes } }))).body.data;
+      const f1 = await facture('BL-770');
+      check('§3.4 Bon fournisseur : total 770 DT', f1 && Math.abs(Number(f1.montant) - 770) < 0.001, f1);
+      r = await api('POST', `/depenses/${f1._id}/validate`, o());
+      check('§3.4 Première saisie validée normalement', r.status === 200, r.body);
+      const f2 = await facture('BL-770');
+      r = await api('POST', `/depenses/${f2._id}/validate`, o());
+      check('§3.4 Même n° de facture pour le même fournisseur : alerte doublon (409), rien n\'est validé',
+        r.status === 409 && r.body.code === 'FACTURE_DOUBLON' && String(r.body.details?.existante) === String(f1._id) && /déjà validée/.test(r.body.message), r.body);
+      const f3 = await facture('BL-771');
+      r = await api('POST', `/depenses/${f3._id}/validate`, o());
+      check('§3.4 Autre n° mais même jour et même montant : alerte doublon aussi', r.status === 409 && r.body.code === 'FACTURE_DOUBLON', r.body);
+      r = await api('POST', `/depenses/${f3._id}/validate`, o({ body: { confirmerDoublon: true } }));
+      check('§3.4 Confirmation explicite : la facture est validée quand même', r.status === 200, r.body);
+      await api('DELETE', `/depenses/${f2._id}`, o());
+    }
+    // ---------- §3.1 Droits sur les coûts : le magasinier (stock seul) ne reçoit jamais le coût d'achat ----------
+    {
+      const lm = (await api('POST', '/auth/login', { body: { username: 'mag_v', password: 'secret123' } })).body;
+      const TMg = lm.accessToken || lm.token || lm.data?.accessToken;
+      let r = await api('POST', '/stock', o({ body: { designation: 'Article Cout Cache', typeArticle: S.ta2._id, usage: 'vente', prixVente: 20, quantite: 2, coutUnitaire: 12, tauxTVA: 0 } }));
+      const idc = r.body.data?._id;
+      r = await api('GET', '/stock?search=Cout%20Cache', o());
+      const adm = (r.body.data || []).find((x) => String(x._id) === String(idc));
+      check('§3.1 Administrateur : coût d\'achat visible dans le stock', adm?.cmp === 12, adm && { cmp: adm.cmp });
+      r = await api('GET', '/stock?search=Cout%20Cache', { token: TMg, boutique: A });
+      const liste = r.body.data || [];
+      check('§3.1 Sans le droit : liste du stock sans coût', r.status === 200 && liste.length >= 1 && liste.every((a) => !('cmp' in a)), liste[0]);
+      r = await api('GET', `/stock/${idc}/cout`, { token: TMg, boutique: A });
+      check('§3.1 Sans le droit : détail du coût refusé (403)', r.status === 403 && r.body.code === 'COUTS_INTERDITS', r.body);
+      r = await api('GET', `/stock/${idc}/mouvements`, { token: TMg, boutique: A });
+      check('§3.1 Sans le droit : mouvements sans coût unitaire', r.status === 200 && !JSON.stringify(r.body).includes('coutUnitaire'), r.status);
     }
   } finally {
     server.kill();

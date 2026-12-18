@@ -25,6 +25,8 @@ caisse.post('/sessions/:id/rouvrir', requirePermission('clotures_rouvrir'), idem
 const rapport = express.Router();
 rapport.use(requireAuth, requireModule('commercial'));
 rapport.get('/', requireAnyPermission(['rapport_commercial', 'rapports']), c.rapport);
+// ✅ §2.7 État TVA séparé : droit spécifique « etat_tva » (l'administrateur l'a toujours)
+rapport.get('/etat-tva', requirePermission('etat_tva'), c.etatTva);
 // Tableau de bord de l'espace Commerce
 rapport.get('/tableau-de-bord', requireAnyPermission(['rapport_commercial', 'rapports', 'ventes', 'ventes:read']), c.tableauDeBord);
 // Vue globale de l'entreprise (atelier + commerce, sans double comptage)

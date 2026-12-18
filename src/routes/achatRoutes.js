@@ -33,6 +33,16 @@ router.get('/compteurs', requireAuth, canUse, h(async (req, res) => {
   res.json({ success: true, data: await achats.compteurs() });
 }));
 
+// ✅ §3.2 Format d'import mémorisé par fournisseur (rôles des colonnes)
+router.put('/fournisseurs/:id/format-import', requireAuth, canUse, h(async (req, res) => {
+  const Fournisseur = require('../models/Fournisseur');
+  const ROLES = ['ignorer', 'reference', 'designation', 'quantite', 'prix', 'montant', 'tva', 'remise'];
+  const roles = (Array.isArray(req.body?.roles) ? req.body.roles : []).slice(0, 30).map((r) => (ROLES.includes(r) ? r : 'ignorer'));
+  const f = await Fournisseur.findByIdAndUpdate(req.params.id, { $set: { formatImport: { roles, entete: !!req.body?.entete, base: ['HT', 'TTC'].includes(req.body?.base) ? req.body.base : null } } }, { new: true });
+  if (!f) return res.status(404).json({ success: false, message: 'Fournisseur introuvable' });
+  res.json({ success: true, message: 'Format mémorisé pour ce fournisseur', data: f.formatImport });
+}));
+
 // Bons de réception
 // ✅ Livraisons du mois : réception directe (sans bon de commande), liste, facture regroupée par fournisseur
 router.get('/receptions', requireAuth, canUse, h(async (req, res) => {

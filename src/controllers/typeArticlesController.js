@@ -15,7 +15,7 @@ exports.getAll = async (req, res) => {
 
     const types = await TypeArticle.find(query)
       .sort({ ordre: 1, nom: 1 })
-      .select('nom ordre isActive prefixeReference');
+      .select('nom ordre isActive prefixeReference tauxTVA');
 
     res.json({ success: true, data: types });
   } catch (error) {
@@ -76,13 +76,26 @@ exports.update = async (req, res) => {
   const { validerPrefixe } = require('../services/referenceArticle');
   const type = await TypeArticle.findById(req.params.id);
   if (!type) return res.status(404).json({ success: false, message: 'Introuvable' });
+  let changesTva = [];
+  const tva = require('../services/tvaArticle');
   try {
     if (req.body.prefixeReference !== undefined) type.prefixeReference = validerPrefixe(req.body.prefixeReference);
+    // ✅ §2.8 Taux de TVA de la catégorie (type d'article) : articles qui suivent leur catégorie mis à jour
+    if (req.body.tauxTVA !== undefined) {
+      const taux = tva.lireTauxCategorie(req.body.tauxTVA);
+      if (String(taux) !== String(type.tauxTVA ?? null)) {
+        const ctx = await tva.chargerContexte(type.organisation, { type: { id: type._id, taux } });
+        changesTva = await tva.changementsHerites(type.organisation, ctx, { filtre: { typeArticle: type._id } });
+        if (changesTva.length && !req.body.confirmerTva) throw tva.erreurConfirmation(changesTva);
+        type.tauxTVA = taux;
+      }
+    }
   } catch (e) {
-    return res.status(400).json({ success: false, message: e.message });
+    return res.status(e.statusCode || 400).json({ success: false, code: e.code, message: e.message, details: e.details });
   }
   await type.save();
-  res.json({ success: true, message: 'Préfixe enregistré (pour les prochains articles)', data: type });
+  const n = await tva.appliquerChangements(changesTva);
+  res.json({ success: true, message: n ? `Enregistré : ${n} article(s) mis à jour` : 'Enregistré (pour les prochains articles)', data: type });
 };
 
 // DELETE — Désactiver un type

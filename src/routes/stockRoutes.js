@@ -50,6 +50,12 @@ router.post('/defectueux/:id/perte', requireAuth, canWrite, idempotent, rep((req
 // ✅ Stock des autres boutiques (consultation seule : quantité et prix de vente, jamais de coût)
 const voirBoutiques = require('../middleware/permissions').requireAnyPermission(['voir_stock_boutiques']);
 const stockBoutiques = require('../services/stockBoutiquesService');
+// ✅ §3.1 Coûts d'achat retirés des réponses du stock pour les personnes sans le droit
+//    (les appareils d'occasion et les défectueux, déclarés plus haut, gardent leurs propres règles)
+const { voitCouts, masquerCouts } = require('../utils/droitsCouts');
+router.use(masquerCouts);
+const droitCouts = (req, res, next) => (voitCouts(req.user) ? next() : res.status(403).json({ success: false, code: 'COUTS_INTERDITS', message: "Vous n'avez pas le droit de voir les coûts d'achat" }));
+
 router.get('/boutiques/disponibilite', requireAuth, voirBoutiques, async (req, res, next) => {
   try { res.json({ success: true, data: await stockBoutiques.rechercher(req.query.search) }); } catch (e) { next(e); }
 });
@@ -60,6 +66,7 @@ router.get('/', requireAuth, canRead, stockController.getAll);
 router.get('/stats', requireAuth, canRead, stockController.getStats);
 router.get('/referentiels', requireAuth, canRead, stockController.getReferentiels); // ✅ NOUVEAU
 router.get('/reference/apercu', requireAuth, canRead, stockController.apercuReference); // ✅ §2.2 prochaine référence
+router.get('/tva/categorie', requireAuth, canRead, stockController.tvaCategorie); // ✅ §2.8 taux de la catégorie
 router.post('/code-barres/generer', requireAuth, canWrite, stockController.genererCodeBarre); // ✅ §2.2 EAN-13 interne
 router.post('/code-barres/completer', requireAuth, canWrite, stockController.completerCodesBarres); // ✅ avant étiquettes
 router.post('/', requireAuth, canWrite, stockController.create);
@@ -81,7 +88,7 @@ router.put('/:id/boutiques', requireAuth, canWrite, async (req, res, next) => {
 });
 router.get('/:id/mouvements', requireAuth, canRead, stockController.getMouvements);
 // ✅ Module atelier : coût, transferts, inventaire
-router.get('/:id/cout', requireAuth, canRead, stockController.getCout);
+router.get('/:id/cout', requireAuth, canRead, droitCouts, stockController.getCout);
 router.post('/transfert', requireAuth, canWrite, idempotent, stockController.transfert);
 router.post('/inventaire', requireAuth, canWrite, idempotent, stockController.inventaire);
 // ✅ Historique des inventaires et des transferts (onglet Transferts / inventaire)

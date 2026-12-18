@@ -80,7 +80,7 @@ async function main() {
     cwd: BACK,
     env: {
       ...process.env, MONGODB_URI: URI, PORT: String(PORT), NODE_ENV: 'test',
-      JWT_SECRET: SECRET, JWT_REFRESH_SECRET: SECRET_R, JWT_EXPIRES_IN: '3s', BACKUP_AUTO: 'false',
+      JWT_SECRET: SECRET, JWT_REFRESH_SECRET: SECRET_R, JWT_EXPIRES_IN: '10s', BACKUP_AUTO: 'false',
     },
     stdio: ['ignore', 'ignore', 'pipe'], // stdout non lu : un tube plein bloque le serveur (Windows)
   });
@@ -94,8 +94,13 @@ async function main() {
       api('POST', '/auth/login', { body: { username, password }, headers: { 'User-Agent': agent } });
 
     // ---------- Index uniques (règles métier garanties par la base) ----------
-    await wait(1500); // le serveur crée les index au démarrage
     const nomsIndex = async (c) => (await mongoose.connection.db.collection(c).indexes().catch(() => [])).map((i) => i.name);
+    // le serveur crée les index au démarrage : on attend qu'ils soient là (jusqu'à 20 s) au lieu d'un délai fixe
+    for (let i = 0; i < 40; i++) {
+      if ((await nomsIndex('sessioncaisses')).includes('caisse_ouverte_unique')
+        && (await nomsIndex('parametresateliers')).includes('parametres_boutique_unique')) break;
+      await wait(500);
+    }
     check('Index unique « une seule caisse ouverte par boutique » créé', (await nomsIndex('sessioncaisses')).includes('caisse_ouverte_unique'), await nomsIndex('sessioncaisses'));
     check('Index unique « un jeu de paramètres par boutique » créé', (await nomsIndex('parametresateliers')).includes('parametres_boutique_unique'), await nomsIndex('parametresateliers'));
 
@@ -124,9 +129,9 @@ async function main() {
     const tel = (await login('vend_s', 'secret123', 'Téléphone')).body.data;
     let u = await getUser(S.vend._id);
     check('Deux appareils = deux sessions (empreintes, jamais le jeton)', u.sessions?.length === 2 && !u.sessions.some((s) => s.hash === pc.refreshToken) && u.sessions.map((s) => s.appareil).sort().join() === 'PC,Téléphone', u.sessions);
-    check('Jeton d\'accès court (expiration configurée)', jwt.decode(pc.accessToken).exp - jwt.decode(pc.accessToken).iat === 3);
+    check('Jeton d\'accès court (expiration configurée)', jwt.decode(pc.accessToken).exp - jwt.decode(pc.accessToken).iat === 10);
 
-    await wait(4000);
+    await wait(11000);
     r = await api('GET', '/auth/me', { token: pc.accessToken });
     check('Jeton expiré → 401 TOKEN_EXPIRED (le frontend renouvelle)', r.status === 401 && r.body?.code === 'TOKEN_EXPIRED', r);
     const [r1, r2] = await Promise.all([

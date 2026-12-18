@@ -529,8 +529,36 @@ exports.changerAffectation = async (req, res) => {
 // ============================================================
 // POST - Valider une facture d'achat → entrées de stock + CMP/lots
 // ============================================================
+/**
+ * ✅ §3.4 Doublon de facture d'achat : même fournisseur ET (même n° de facture, ou même jour et même montant)
+ * parmi les factures déjà validées. Retourne la facture existante ou null.
+ */
+const doublonAchat = async (dep) => {
+  const quiFournisseur = dep.fournisseurRef ? { fournisseurRef: dep.fournisseurRef } : dep.fournisseur ? { fournisseur: dep.fournisseur } : null;
+  if (!quiFournisseur) return null;
+  const autres = await Depense.find({ ...quiFournisseur, type: 'ACHAT', statut: 'validee', isDeleted: false, _id: { $ne: dep._id } })
+    .select('numero factureNumero dateDepense montant').sort({ dateDepense: -1 }).limit(500).lean();
+  const num = String(dep.factureNumero || '').trim().toLowerCase();
+  const jour = (d) => new Date(d).toISOString().slice(0, 10);
+  return autres.find((x) => (num && String(x.factureNumero || '').trim().toLowerCase() === num)
+    || (jour(x.dateDepense) === jour(dep.dateDepense) && Math.abs(Number(x.montant) - Number(dep.montant)) < 0.0005)) || null;
+};
+
 exports.validate = async (req, res) => {
   const userId = req.user._id;
+  // ✅ §3.4 Alerte doublon (bon déjà saisi) : confirmation explicite pour valider quand même
+  if (!req.body?.confirmerDoublon) {
+    const dep0 = await Depense.findById(req.params.id).select('type fournisseurRef fournisseur factureNumero dateDepense montant statut').lean();
+    if (dep0 && dep0.type === 'ACHAT' && dep0.statut === 'brouillon') {
+      const d = await doublonAchat(dep0);
+      if (d) {
+        return res.status(409).json({
+          success: false, code: 'FACTURE_DOUBLON', details: { existante: d._id, numero: d.numero },
+          message: `Cette facture ressemble à ${d.numero}${d.factureNumero ? ` (n° fournisseur ${d.factureNumero})` : ''} du ${new Date(d.dateDepense).toLocaleDateString('fr-FR')}, ${d.montant} DT, déjà validée. Est-ce bien une autre facture ?`,
+        });
+      }
+    }
+  }
   const result = await withTransaction(async (session) => {
     // ✅ Avances déjà payées : une facture « comptant » les compterait deux fois
     const pre = await Depense.findById(req.params.id).select('type paiementDiffere montantRegle').session(session || null).lean();

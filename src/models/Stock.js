@@ -95,6 +95,9 @@ const stockSchema = new mongoose.Schema({
   usage: { type: String, enum: USAGES, default: 'reparation', index: true },
   // ✅ TVA de vente propre à l'article (null = taux de la boutique)
   tauxTVA: { type: Number, default: null, min: 0, max: 100 },
+  // ✅ §2.8 Origine du taux : 'categorie' (suit sa catégorie ; « non renseigné » si elle n'a pas de taux),
+  //    'article' (mis à la main, exception conservée), 'exonere' (0 %, exonération). null = ancien article (explicite).
+  tvaSource: { type: String, enum: ['categorie', 'article', 'exonere', null], default: null },
   // ✅ Appareil d'occasion acheté (usage « occasion ») : une ligne de stock par appareil,
   //    coût exact = prix d'achat + frais (réparation, pièces…) ; sort du stock à la vente.
   occasion: {
@@ -169,6 +172,17 @@ stockSchema.pre('validate', async function () {
   const refNeuve = (this.isNew || this.isModified('reference')) && this.reference;
   if (codeNeuf || refNeuve) {
     await ref.verifierCodeReference(Model, this, { code: codeNeuf ? this.code : null, reference: refNeuve ? this.reference : null });
+  }
+  // ✅ §2.8 TVA : création sans taux = taux de la catégorie (0 % si aucun) ; article qui suit sa
+  //    catégorie dont la catégorie change = nouveau taux ; exonéré = 0 %
+  const tva = require('../services/tvaArticle');
+  if (this.isNew && !this.tvaSource) this.tvaSource = this.tauxTVA === null || this.tauxTVA === undefined ? 'categorie' : 'article';
+  if (this.tvaSource === 'exonere') this.tauxTVA = 0;
+  const recalcul = this.tvaSource === 'categorie'
+    && (this.isNew || this.isModified('tvaSource') || this.isModified('catalogue') || this.isModified('typeArticle'));
+  if (recalcul && this.organisation) {
+    const r = tva.tauxCategorie(this, await tva.chargerContexte(this.organisation));
+    this.tauxTVA = r ? r.taux : 0;
   }
 });
 

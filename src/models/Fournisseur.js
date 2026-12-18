@@ -9,6 +9,12 @@ const fournisseurSchema = new mongoose.Schema({
   adresse: { type: String, trim: true, default: '' },
   matriculeFiscal: { type: String, trim: true, default: '' },
   observation: { type: String, trim: true, default: '' },
+  // ✅ §3.2 Format de ses fichiers / copier-coller Excel (rôles des colonnes, en-tête, prix HT/TTC)
+  formatImport: {
+    roles: { type: [String], default: undefined },
+    entete: { type: Boolean, default: undefined },
+    base: { type: String, enum: ['HT', 'TTC', null], default: undefined },
+  },
   isActive: { type: Boolean, default: true },
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
 }, { timestamps: true });

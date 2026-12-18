@@ -12,7 +12,7 @@ const { AppError } = require('../utils/appError');
 // Seulement les boutiques auxquelles l'utilisateur a accès.
 // ============================================================
 const CHAMPS_COPIES = ['categorie', 'objet', 'typeArticle', 'marque', 'modele', 'qualite', 'designation', 'reference', 'code',
-  'unite', 'prixVente', 'prixIndicatif', 'tauxTVA', 'usage', 'seuilAlerte', 'catalogue', 'commissionActive', 'observation'];
+  'unite', 'prixVente', 'prixIndicatif', 'tauxTVA', 'tvaSource', 'usage', 'seuilAlerte', 'catalogue', 'commissionActive', 'observation'];
 
 const autorisees = () => (getTenant()?.allowed || []).map(String);
 const contexteLarge = () => {
