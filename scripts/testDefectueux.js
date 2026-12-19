@@ -56,6 +56,9 @@ async function seed() {
     const mk = (u) => User.create({ password: 'secret123', firstName: u.username, lastName: 'T', ...u });
     await mk({ username: 'owner_d', role: 'ADMIN', isOwner: true, organisation: org._id });
     await mk({ username: 'caisse_d', role: 'COMMERCIAL', organisation: org._id, boutiques: [A._id], permissions: ['comptoir'] });
+    // ✅ Transferts : employé d'une seule boutique / employé des deux boutiques
+    await mk({ username: 'stock_d', role: 'COMMERCIAL', organisation: org._id, boutiques: [A._id], permissions: ['stock'] });
+    await mk({ username: 'stock_de', role: 'COMMERCIAL', organisation: org._id, boutiques: [A._id, B._id], permissions: ['stock'] });
     const ta = await TypeArticle.create({ organisation: org._id, nom: 'Câble' });
     const cli = await Client.create({ organisation: org._id, boutique: A._id, nom: 'Client Nommé', phone: '20000077' });
     const four = await Fournisseur.create({ organisation: org._id, nom: 'Fournisseur Garantie' });
@@ -239,6 +242,38 @@ async function main() {
     check('Historique des transferts : envoyé, article, quantité, boutique', tr && tr.sens === 'envoye' && tr.reference === 'C-1234' && tr.quantite === 1 && /Boutique E/.test(tr.autreBoutique), r.body.data);
     r = await api('GET', '/stock/historique/transferts', o({ boutique: S.B._id }));
     check('Boutique E : transfert reçu', (r.body.data || []).some((x) => x.sens === 'recu' && /Boutique D/.test(x.autreBoutique) && x.quantite === 1), r.body.data);
+
+    // ---------- ✅ Bon de transfert multi-articles, « De » et « Vers » au choix ----------
+    // Réassort de D (stock de test) pour avoir de quoi transférer
+    await api('POST', '/stock/inventaire', o({ body: { motif: 'Réassort test', lignes: [{ stockId: c1._id, quantiteComptee: 10 }] } }));
+    const k7 = (await mkArt({ designation: 'Kit transfert', reference: 'K-0007', prixVente: 9, quantite: 4, coutUnitaire: 3 })).body.data;
+    const qD1 = await qte('C-1234'); const qD2 = await qte('K-0007');
+    r = await api('POST', '/stock/transfert', o({ body: { boutiqueSource: S.A._id, boutiqueDestination: S.B._id, motif: 'réassort', lignes: [{ stockId: c1._id, quantite: 2 }, { stockId: k7._id, quantite: 1 }] } }));
+    const bon1 = r.body.data;
+    check('Bon multi-articles D → E : numéro TR-, 2 articles', r.status === 200 && /^TR-\d{4}-\d{4}$/.test(bon1?.numero) && bon1.lignes.length === 2, r.body);
+    check('Stock D diminué des deux articles', (await qte('C-1234')) === qD1 - 2 && (await qte('K-0007')) === qD2 - 1);
+    r = await api('GET', '/stock/historique/transferts', o());
+    check('Historique : numéro du bon et boutique séparés', (r.body.data || []).filter((x) => x.bon === bon1?.numero).length === 2
+      && (r.body.data || []).every((x) => x.bon !== bon1?.numero || x.autreBoutique === 'Boutique E'), r.body.data?.slice(0, 3));
+    r = await api('GET', `/stock/historique/transferts?search=${bon1?.numero}`, o());
+    check('Recherche par numéro de bon', r.body.data?.length === 2, r.body.data);
+    // Transfert inverse : connecté à E, on RÉCUPÈRE de D vers E
+    r = await api('GET', `/stock/transfert/articles?boutique=${S.A._id}`, o({ boutique: S.B._id }));
+    check('Depuis E : liste des articles de D (boutique « De »)', r.status === 200 && (r.body.data || []).some((x) => x.reference === 'C-1234'), r.body);
+    r = await api('POST', '/stock/transfert', o({ boutique: S.B._id, body: { boutiqueSource: S.A._id, boutiqueDestination: S.B._id, lignes: [{ stockId: c1._id, quantite: 1 }] } }));
+    check('Connecté à E : transfert inverse D → E accepté', r.status === 200 && r.body.data?.de?.nom === 'Boutique D' && r.body.data?.vers?.nom === 'Boutique E', r.body);
+    check('Stock D diminué par le transfert inverse', (await qte('C-1234')) === qD1 - 3);
+    r = await api('POST', '/stock/transfert', o({ body: { boutiqueSource: S.A._id, boutiqueDestination: S.B._id, lignes: [{ stockId: c1._id, quantite: 99999 }] } }));
+    check('Stock insuffisant dans la boutique « De » : refusé', r.status === 409, r.body);
+    r = await api('POST', '/stock/transfert', o({ body: { boutiqueSource: S.B._id, boutiqueDestination: S.A._id, lignes: [{ stockId: c1._id, quantite: 1 }] } }));
+    check('Article qui n\'est pas dans la boutique « De » : refusé', r.status === 400, r.body);
+    const TS = await login('stock_d'); const TSE = await login('stock_de');
+    r = await api('POST', '/stock/transfert', { token: TS, boutique: S.A._id, body: { boutiqueSource: S.A._id, boutiqueDestination: S.B._id, lignes: [{ stockId: c1._id, quantite: 1 }] } });
+    check('Employé d\'une seule boutique : transfert vers une boutique non accessible refusé (403)', r.status === 403, r.body);
+    r = await api('GET', `/stock/transfert/articles?boutique=${S.B._id}`, { token: TS, boutique: S.A._id });
+    check('Employé d\'une seule boutique : pas la liste de l\'autre boutique', r.status === 403, r.body);
+    r = await api('POST', '/stock/transfert', { token: TSE, boutique: S.B._id, body: { boutiqueSource: S.A._id, boutiqueDestination: S.B._id, lignes: [{ stockId: c1._id, quantite: 1 }] } });
+    check('Employé des deux boutiques : transfert inverse depuis E accepté', r.status === 200, r.body);
 
     // ---------- Référence : plus grande de la société + 1 ; boutiques où l'article est vendu ----------
     r = await mkArt({ designation: 'Câble test réf', reference: 'CAB-0050', prixVente: 5, quantite: 1, coutUnitaire: 2 });

@@ -903,73 +903,139 @@ exports.getCout = async (req, res) => {
 };
 
 // ============================================================
-// ✅ POST - Transfert entre boutiques (stock détaillé)
+// ✅ POST - BON DE TRANSFERT entre boutiques (stock détaillé)
+//  body : { boutiqueSource?, boutiqueDestination, lignes: [{ stockId, quantite }], motif? }
+//         (ancien format accepté : { stockId, quantite, boutiqueDestination })
+//  - « De » et « Vers » au choix : depuis Lycée on peut ENVOYER (Lycée → Centre Ville) ou
+//    RÉCUPÉRER (Centre Ville → Lycée), à condition d'avoir accès aux DEUX boutiques
+//    (administrateur ou employé affecté aux deux).
+//  - Plusieurs articles en une seule opération (tout ou rien), numéro TR-AAAA-0001 par société.
 // ============================================================
 exports.transfert = async (req, res) => {
-  const { stockId, boutiqueDestination, quantite, motif = '' } = req.body;
-  const qte = Number(quantite);
-  if (!stockId || !boutiqueDestination || !(qte >= 1) || !Number.isInteger(qte)) {
-    throw new AppError('stockId, boutiqueDestination et quantité entière requis');
-  }
+  const { boutiqueDestination, motif = '' } = req.body;
   const ctx = getTenant();
+  const boutiqueSource = req.body.boutiqueSource || ctx.boutique || null;
+  const brutes = Array.isArray(req.body.lignes) ? req.body.lignes : [{ stockId: req.body.stockId, quantite: req.body.quantite }];
+  if (!boutiqueSource || !boutiqueDestination) throw new AppError('Choisissez la boutique de départ et la boutique d\'arrivée');
+  if (String(boutiqueSource) === String(boutiqueDestination)) throw new AppError('Boutique de destination identique');
   const allowed = (ctx.allowed || []).map(String);
-  if (!allowed.includes(String(boutiqueDestination))) throw new AppError('Boutique de destination non autorisée', 403);
+  for (const [b, role] of [[boutiqueSource, 'de départ'], [boutiqueDestination, 'de destination']]) {
+    if (!mongoose.isValidObjectId(b) || !allowed.includes(String(b))) throw new AppError(`Boutique ${role} non autorisée : vous devez avoir accès aux deux boutiques`, 403);
+  }
+  // Lignes : même article saisi deux fois → quantités additionnées
+  const parArticle = new Map();
+  for (const l of brutes) {
+    const q = Number(l?.quantite);
+    if (!l?.stockId || !mongoose.isValidObjectId(l.stockId) || !(q >= 1) || !Number.isInteger(q)) {
+      throw new AppError('Chaque ligne demande un article et une quantité entière (≥ 1)');
+    }
+    parArticle.set(String(l.stockId), (parArticle.get(String(l.stockId)) || 0) + q);
+  }
+  if (!parArticle.size) throw new AppError('Ajoutez au moins un article');
+  if (parArticle.size > 300) throw new AppError('300 articles au maximum par bon de transfert');
   const userId = req.user._id;
 
-  const src = await Stock.findById(stockId).lean();
-  if (!src) throw new AppError('Article introuvable', 404);
-  if (String(src.boutique) === String(boutiqueDestination)) throw new AppError('Boutique de destination identique');
-  // ✅ Appareil d'occasion : sa fiche (n° de série, vendeur, frais) ne suit pas le transfert
-  if (src.usage === 'occasion') throw new AppError("Les appareils d'occasion ne se transfèrent pas entre boutiques", 409);
-
-  // Noms des boutiques (historique lisible)
   const Boutique = require('../models/Boutique');
-  const noms = await Boutique.find({ _id: { $in: [src.boutique, boutiqueDestination] } }).select('nom').lean();
+  const noms = await Boutique.find({ _id: { $in: [boutiqueSource, boutiqueDestination] } }).select('nom').lean();
   const nomDe = (id) => noms.find((b) => String(b._id) === String(id))?.nom || 'autre boutique';
 
   // Contexte élargi aux deux boutiques pour la durée de l'opération
-  const wide = { ...ctx, boutiques: [src.boutique, boutiqueDestination].map((b) => new mongoose.Types.ObjectId(String(b))) };
-  const result = await runWithTenant(wide, () => withTransaction(async (session) => {
-    // ⚠️ Lectures l'une après l'autre : deux opérations en parallèle sur la même session
-    //    de transaction font échouer MongoDB (« Only servers in a sharded cluster… »)
-    const pSrc = await getParametres(src.boutique, session);
-    const pDst = await getParametres(boutiqueDestination, session);
-    if (pSrc.modeStock !== 'detaille') throw new AppError('Les transferts nécessitent le mode de stock détaillé (boutique source)', 409);
-    // ✅ Destination en stock désactivé : la quantité n'y serait pas ajoutée (stock perdu)
-    if (pDst.modeStock === 'desactive') throw new AppError(`La boutique « ${nomDe(boutiqueDestination)} » a le stock désactivé : transfert impossible`, 409);
-    await assertPeriodeOuverte(src.boutique, new Date(), session);
-    await assertPeriodeOuverte(boutiqueDestination, new Date(), session);
-
-    const combo = { categorie: src.categorie, objet: src.objet || null, typeArticle: src.typeArticle, marque: src.marque || null, modele: src.modele || null, qualite: src.qualite || null };
-    // ✅ Même produit dans l'autre boutique : même référence (sinon même combinaison + désignation)
-    let dst = src.reference
-      ? await Stock.findOne({ reference: src.reference, boutique: boutiqueDestination }).session(session || null)
-      : null;
-    if (!dst) dst = await Stock.findOne({ ...combo, designation: src.designation || null, boutique: boutiqueDestination }).session(session || null);
-    if (!dst) {
-      [dst] = await Stock.create([{
-        ...combo, designation: src.designation || null, reference: src.reference || '', code: src.code || null,
-        boutique: boutiqueDestination, quantite: 0, seuilAlerte: src.seuilAlerte,
-        prixIndicatif: src.prixIndicatif, prixVente: src.prixVente, tauxTVA: src.tauxTVA, unite: src.unite,
-        catalogue: src.catalogue || null, tvaSource: src.tvaSource || null, // ✅ §2.8 la copie suit la même catégorie TVA
-        commissionActive: src.commissionActive, usage: src.usage || 'reparation', createdBy: userId,
-      }], so(session));
+  const wide = { ...ctx, boutiques: [boutiqueSource, boutiqueDestination].map((b) => new mongoose.Types.ObjectId(String(b))) };
+  const result = await runWithTenant(wide, async () => {
+    const sources = await Stock.find({ _id: { $in: [...parArticle.keys()] } }).lean();
+    for (const id of parArticle.keys()) {
+      const src = sources.find((x) => String(x._id) === id);
+      if (!src) throw new AppError('Article introuvable', 404);
+      if (String(src.boutique) !== String(boutiqueSource)) throw new AppError(`« ${Stock.nomDe(src)} » n'est pas dans la boutique ${nomDe(boutiqueSource)}`);
+      // ✅ Appareil d'occasion : sa fiche (n° de série, vendeur, frais) ne suit pas le transfert
+      if (src.usage === 'occasion') throw new AppError("Les appareils d'occasion ne se transfèrent pas entre boutiques", 409);
+      if ((Number(src.quantite) || 0) < parArticle.get(id)) {
+        throw new AppError(`Stock insuffisant à ${nomDe(boutiqueSource)} pour « ${Stock.nomDe(src)} » : ${src.quantite} disponible(s), ${parArticle.get(id)} demandé(s)`, 409);
+      }
     }
+    const Counter = require('../models/Counter');
+    const annee = new Date().getFullYear();
+    const numero = `TR-${annee}-${String(await Counter.next(`transfert:${ctx.organisation}:${annee}`)).padStart(4, '0')}`;
+    const suffixe = [numero, String(motif || '').trim()].filter(Boolean).join(' · ');
 
-    const out = await valorisation.sortie({
-      stockId: src._id, quantite: qte, params: pSrc, session, userId, type: 'TRANSFERT_SORTIE',
-      motif: `Transfert vers ${nomDe(boutiqueDestination)} ${motif}`.trim(), sourceType: 'Transfert', sourceId: dst._id,
-    });
-    const inn = await valorisation.entree({
-      stockId: dst._id, quantite: qte, coutUnitaire: out.coutUnitaire, params: pDst, session, userId,
-      type: 'TRANSFERT_ENTREE', motif: `Transfert depuis ${nomDe(src.boutique)} ${motif}`.trim(),
-      sourceType: 'Transfert', sourceId: src._id, lotSource: `TRANSFERT:${src._id}:${Date.now()}`,
-    });
-    return { out, inn, destination: dst._id };
-  }));
+    return withTransaction(async (session) => {
+      // ⚠️ Lectures l'une après l'autre : deux opérations en parallèle sur la même session
+      //    de transaction font échouer MongoDB (« Only servers in a sharded cluster… »)
+      const pSrc = await getParametres(boutiqueSource, session);
+      const pDst = await getParametres(boutiqueDestination, session);
+      if (pSrc.modeStock !== 'detaille') throw new AppError(`Les transferts nécessitent le mode de stock détaillé (boutique ${nomDe(boutiqueSource)})`, 409);
+      // ✅ Destination en stock désactivé : la quantité n'y serait pas ajoutée (stock perdu)
+      if (pDst.modeStock === 'desactive') throw new AppError(`La boutique « ${nomDe(boutiqueDestination)} » a le stock désactivé : transfert impossible`, 409);
+      await assertPeriodeOuverte(boutiqueSource, new Date(), session);
+      await assertPeriodeOuverte(boutiqueDestination, new Date(), session);
 
-  await logAction({ entityType: 'Stock', entityId: src._id, action: 'TRANSFER', userId, req, comment: `${qte} → ${nomDe(boutiqueDestination)}`, newValue: { coutUnitaire: result.out.coutUnitaire } });
-  res.json({ success: true, message: `Transfert de ${qte} unité(s) effectué`, data: { destinationStock: result.destination, coutUnitaire: result.out.coutUnitaire } });
+      const lignes = [];
+      for (const [id, qte] of parArticle) {
+        const src = sources.find((x) => String(x._id) === id);
+        const combo = { categorie: src.categorie, objet: src.objet || null, typeArticle: src.typeArticle, marque: src.marque || null, modele: src.modele || null, qualite: src.qualite || null };
+        // ✅ Même produit dans l'autre boutique : même référence (sinon même combinaison + désignation)
+        let dst = src.reference
+          ? await Stock.findOne({ reference: src.reference, boutique: boutiqueDestination }).session(session || null)
+          : null;
+        if (!dst) dst = await Stock.findOne({ ...combo, designation: src.designation || null, boutique: boutiqueDestination }).session(session || null);
+        if (!dst) {
+          [dst] = await Stock.create([{
+            ...combo, designation: src.designation || null, reference: src.reference || '', code: src.code || null,
+            boutique: boutiqueDestination, quantite: 0, seuilAlerte: src.seuilAlerte,
+            prixIndicatif: src.prixIndicatif, prixVente: src.prixVente, tauxTVA: src.tauxTVA, unite: src.unite,
+            catalogue: src.catalogue || null, tvaSource: src.tvaSource || null, // ✅ §2.8 la copie suit la même catégorie TVA
+            commissionActive: src.commissionActive, usage: src.usage || 'reparation', createdBy: userId,
+          }], so(session));
+        }
+        const out = await valorisation.sortie({
+          stockId: src._id, quantite: qte, params: pSrc, session, userId, type: 'TRANSFERT_SORTIE',
+          motif: `Transfert vers ${nomDe(boutiqueDestination)} · ${suffixe}`, sourceType: 'Transfert', sourceId: dst._id,
+        });
+        await valorisation.entree({
+          stockId: dst._id, quantite: qte, coutUnitaire: out.coutUnitaire, params: pDst, session, userId,
+          type: 'TRANSFERT_ENTREE', motif: `Transfert depuis ${nomDe(boutiqueSource)} · ${suffixe}`,
+          sourceType: 'Transfert', sourceId: src._id, lotSource: `TRANSFERT:${src._id}:${Date.now()}`,
+        });
+        lignes.push({ stockId: src._id, destinationStock: dst._id, nom: Stock.nomDe(src), reference: src.reference || '', quantite: qte, coutUnitaire: out.coutUnitaire });
+      }
+      return { numero, lignes };
+    });
+  });
+
+  const total = result.lignes.reduce((t, l) => t + l.quantite, 0);
+  const sens = `${nomDe(boutiqueSource)} → ${nomDe(boutiqueDestination)}`;
+  for (const l of result.lignes) {
+    await logAction({ entityType: 'Stock', entityId: l.stockId, action: 'TRANSFER', userId, req, comment: `${result.numero} : ${l.quantite} ${sens}`, newValue: { coutUnitaire: l.coutUnitaire } });
+  }
+  const premiere = result.lignes[0];
+  res.json({
+    success: true,
+    message: `Transfert ${result.numero} effectué : ${total} unité(s), ${result.lignes.length} article(s), ${sens}`,
+    data: {
+      numero: result.numero, de: { _id: boutiqueSource, nom: nomDe(boutiqueSource) }, vers: { _id: boutiqueDestination, nom: nomDe(boutiqueDestination) },
+      lignes: result.lignes,
+      // ancien format (un seul article)
+      destinationStock: premiere.destinationStock, coutUnitaire: premiere.coutUnitaire,
+    },
+  });
+};
+
+// ============================================================
+// ✅ GET - Articles d'une boutique accessible (« De » d'un transfert fait depuis une autre boutique)
+// ============================================================
+exports.articlesPourTransfert = async (req, res) => {
+  const ctx = getTenant();
+  const b = String(req.query.boutique || '');
+  if (!mongoose.isValidObjectId(b) || !(ctx.allowed || []).map(String).includes(b)) {
+    throw new AppError('Boutique non autorisée : vous devez y avoir accès', 403);
+  }
+  const wide = { ...ctx, boutiques: [new mongoose.Types.ObjectId(b)] };
+  // ⚠️ La requête doit s'exécuter DANS le contexte élargi (await à l'intérieur)
+  const data = await runWithTenant(wide, async () => await Stock.find({ boutique: b, usage: { $ne: 'occasion' }, isActive: { $ne: false } })
+    .select('code reference designation quantite typeArticle marque modele objet usage isActive')
+    .populate('typeArticle', 'nom').populate('marque', 'nom').populate('modele', 'nom').populate('objet', 'nom')
+    .sort({ designation: 1 }).limit(5000).lean());
+  res.json({ success: true, data });
 };
 
 // ============================================================

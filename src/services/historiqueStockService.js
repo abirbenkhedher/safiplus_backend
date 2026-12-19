@@ -61,18 +61,23 @@ const transferts = async (query = {}) => {
     .populate('createdBy', 'username firstName lastName').lean();
   const infos = await infosStocks(mvs.map((m) => m.stock));
   const s = String(query.search || '').trim().toLowerCase();
+  // (la recherche trouve aussi le numéro du bon : TR-2026-0001)
   return mvs.map((m) => {
     const i = infos.get(String(m.stock)) || {};
     const envoye = m.type === 'TRANSFERT_SORTIE';
-    // « Transfert vers Boutique B motif » / « Transfert depuis Boutique A motif »
-    const autre = String(m.motif || '').replace(/^Transfert (vers|depuis)\s+/i, '');
+    // « Transfert vers Boutique B · TR-2026-0001 · motif » (anciens : « Transfert vers Boutique B motif »)
+    const texte = String(m.motif || '').replace(/^Transfert (vers|depuis)\s+/i, '');
+    const morceaux = texte.split(' · ');
+    const bonTrouve = morceaux.length > 1 && /^TR-\d{4}-\d+$/.test(morceaux[1]);
+    const autre = bonTrouve ? morceaux[0] : texte;
+    const bon = bonTrouve ? morceaux[1] : '';
     return {
       _id: m._id, date: m.createdAt, sens: envoye ? 'envoye' : 'recu', stock: m.stock,
       designation: i.designation || '', reference: i.reference || '', quantite: Math.abs(m.quantite),
       coutUnitaire: m.coutUnitaire || 0, valeur: money.mul(m.coutUnitaire || 0, Math.abs(m.quantite)),
-      avant: m.quantiteAvant, apres: m.quantiteApres, autreBoutique: autre, motif: m.motif, par: nomUser(m.createdBy),
+      avant: m.quantiteAvant, apres: m.quantiteApres, autreBoutique: autre, bon, motif: m.motif, par: nomUser(m.createdBy),
     };
-  }).filter((x) => !s || `${x.designation} ${x.reference} ${x.autreBoutique} ${x.par}`.toLowerCase().includes(s));
+  }).filter((x) => !s || `${x.designation} ${x.reference} ${x.autreBoutique} ${x.bon} ${x.par}`.toLowerCase().includes(s));
 };
 
 module.exports = { inventaires, transferts };

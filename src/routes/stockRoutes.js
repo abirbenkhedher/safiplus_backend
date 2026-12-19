@@ -90,6 +90,8 @@ router.get('/:id/mouvements', requireAuth, canRead, stockController.getMouvement
 // ✅ Module atelier : coût, transferts, inventaire
 router.get('/:id/cout', requireAuth, canRead, droitCouts, stockController.getCout);
 router.post('/transfert', requireAuth, canWrite, idempotent, stockController.transfert);
+// ✅ Articles de la boutique « De » d'un transfert (accès aux deux boutiques requis)
+router.get('/transfert/articles', requireAuth, canWrite, stockController.articlesPourTransfert);
 router.post('/inventaire', requireAuth, canWrite, idempotent, stockController.inventaire);
 // ✅ Historique des inventaires et des transferts (onglet Transferts / inventaire)
 const historiqueStock = require('../services/historiqueStockService');
