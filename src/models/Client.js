@@ -3,6 +3,9 @@ const tenantPlugin = require('./plugins/tenantPlugin');
 const Counter = require('./Counter');
 const { getTenant } = require('../config/tenantContext');
 
+/** Clients professionnels (gouvernementaux GOV…, sociétés STE…) : téléphone facultatif. */
+const telephoneFacultatif = (code) => /^(GOV|STE)\d+$/i.test(String(code || '').trim());
+
 const clientSchema = new mongoose.Schema({
   code: {
     type: String,
@@ -29,8 +32,10 @@ const clientSchema = new mongoose.Schema({
   },
   phone: {
     type: String,
-    required: [true, 'Le téléphone est obligatoire'],
+    // ✅ Facultatif pour les clients professionnels (code GOV… gouvernementaux / STE… sociétés)
+    required: [function () { return !telephoneFacultatif(this.code); }, 'Le téléphone est obligatoire'],
     trim: true,
+    default: '',
   },
   phone2: {
     type: String,
@@ -166,5 +171,7 @@ clientSchema.index({
   codeFidelite: 'text',
 });
 
+
+clientSchema.statics.telephoneFacultatif = telephoneFacultatif;
 
 module.exports = mongoose.model('Client', clientSchema);

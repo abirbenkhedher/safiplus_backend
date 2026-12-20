@@ -12,6 +12,7 @@ router.put('/parametres', requirePermission('parametres_atelier'), c.updateParam
 
 const readF = requireAnyPermission(['fournisseurs', 'achats', 'depenses']);
 router.get('/fournisseurs', readF, c.listFournisseurs);
+router.get('/fournisseurs/prochaine-reference', requireAnyPermission(['fournisseurs', 'achats']), c.prochaineReferenceFournisseur);
 router.post('/fournisseurs', requireAnyPermission(['fournisseurs', 'achats']), c.createFournisseur);
 router.put('/fournisseurs/:id', requirePermission('fournisseurs'), c.updateFournisseur);
 router.delete('/fournisseurs/:id', requirePermission('fournisseurs'), c.deleteFournisseur);

@@ -777,7 +777,9 @@ exports.update = async (req, res) => {
     }
 
     client.nom = nom || client.nom;
-    client.phone = phone || client.phone;
+    // Client professionnel (GOV… / STE…) : le téléphone peut être effacé
+    if (phone === '' && Client.telephoneFacultatif(client.code)) client.phone = '';
+    else client.phone = phone || client.phone;
     client.adresse = adresse !== undefined ? adresse : client.adresse;
     client.zone = zone !== undefined ? zone : client.zone;
     if (req.body.matriculeFiscal !== undefined) client.matriculeFiscal = String(req.body.matriculeFiscal || '').trim();

@@ -163,26 +163,45 @@ exports.updateParametres = async (req, res) => {
 // ============================================================
 // ✅ FOURNISSEURS (partagés par l'organisation)
 // ============================================================
-const FOURNISSEUR_FIELDS = ['nom', 'telephone', 'email', 'adresse', 'matriculeFiscal', 'observation', 'isActive'];
+const FOURNISSEUR_FIELDS = ['reference', 'nom', 'telephone', 'email', 'adresse', 'matriculeFiscal', 'observation', 'isActive'];
 const pick = (body) => Object.fromEntries(FOURNISSEUR_FIELDS.filter((k) => body[k] !== undefined).map((k) => [k, body[k]]));
+// ✅ Doublon : nom ou référence déjà utilisés dans la société
+const erreurDoublonFournisseur = (err) => (err?.keyPattern?.reference || /reference/.test(err?.message || '')
+  ? new AppError('Cette référence est déjà utilisée par un autre fournisseur', 409, 'REFERENCE_DEJA_UTILISEE')
+  : new AppError('Ce fournisseur existe déjà'));
 
 exports.listFournisseurs = async (req, res) => {
   const q = {};
   if (req.query.actifs === 'true') q.isActive = true;
-  if (req.query.search) q.nom = { $regex: String(req.query.search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' };
+  if (req.query.search) {
+    const rx = { $regex: String(req.query.search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' };
+    q.$or = [{ nom: rx }, { reference: rx }];
+  }
   const data = await Fournisseur.find(q).sort({ nom: 1 }).lean();
   res.json({ success: true, data });
 };
 
+// ✅ Référence proposée pour un nouveau fournisseur (sans la réserver)
+exports.prochaineReferenceFournisseur = async (req, res) => {
+  res.json({ success: true, data: { reference: await Fournisseur.prochaineReference() } });
+};
+
 exports.createFournisseur = async (req, res) => {
   if (!req.body.nom) throw new AppError('Nom obligatoire');
-  try {
-    const f = await Fournisseur.create({ ...pick(req.body), createdBy: req.user._id });
-    await logAction({ entityType: 'Fournisseur', entityId: f._id, action: 'CREATE', userId: req.user._id, req });
-    res.status(201).json({ success: true, data: f });
-  } catch (err) {
-    if (err.code === 11000) throw new AppError('Ce fournisseur existe déjà');
-    throw err;
+  const donnees = pick(req.body);
+  const auto = !String(donnees.reference || '').trim();
+  // Référence vide = la suivante ; deux créations en même temps : on reprend la suivante
+  for (let essai = 0; ; essai += 1) {
+    if (auto) donnees.reference = await Fournisseur.prochaineReference();
+    try {
+      const f = await Fournisseur.create({ ...donnees, createdBy: req.user._id });
+      await logAction({ entityType: 'Fournisseur', entityId: f._id, action: 'CREATE', userId: req.user._id, req });
+      return res.status(201).json({ success: true, data: f });
+    } catch (err) {
+      if (err.code !== 11000) throw err;
+      const e = erreurDoublonFournisseur(err);
+      if (!(auto && e.code === 'REFERENCE_DEJA_UTILISEE' && essai < 5)) throw e;
+    }
   }
 };
 
@@ -190,7 +209,12 @@ exports.updateFournisseur = async (req, res) => {
   const f = await Fournisseur.findById(req.params.id);
   if (!f) throw new AppError('Fournisseur introuvable', 404);
   f.set(pick(req.body));
-  await f.save();
+  try {
+    await f.save();
+  } catch (err) {
+    if (err.code === 11000) throw erreurDoublonFournisseur(err);
+    throw err;
+  }
   await logAction({ entityType: 'Fournisseur', entityId: f._id, action: 'UPDATE', userId: req.user._id, changes: pick(req.body), req });
   res.json({ success: true, data: f });
 };

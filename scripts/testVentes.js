@@ -2257,6 +2257,24 @@ async function main() {
       check('§3.2 Format d\'import mémorisé pour le fournisseur (rôle inconnu → ignorer)',
         r.status === 200 && r.body.data.roles.join() === 'designation,quantite,montant,ignorer' && r.body.data.entete === true && r.body.data.base === 'TTC', r.body);
 
+      // Référence fournisseur : attribuée (plus grande + 1), unique, cherchable
+      r = await api('POST', '/atelier/fournisseurs', o({ body: { nom: 'Grossiste Référence Auto' } }));
+      const refAuto = r.body.data?.reference;
+      check('Fournisseur sans référence : référence attribuée automatiquement (nombre)', r.status === 201 && /^\d+$/.test(refAuto || ''), r.body);
+      r = await api('GET', '/atelier/fournisseurs/prochaine-reference', o());
+      check('Référence fournisseur proposée = plus grande + 1, même largeur',
+        r.status === 200 && r.body.data.reference === String(Number(refAuto) + 1).padStart(refAuto.length, '0'), r.body);
+      r = await api('POST', '/atelier/fournisseurs', o({ body: { nom: 'Grossiste Même Référence', reference: refAuto } }));
+      check('Référence fournisseur déjà utilisée : refusée (409)', r.status === 409 && r.body.code === 'REFERENCE_DEJA_UTILISEE', r.body);
+      r = await api('GET', `/atelier/fournisseurs?search=${encodeURIComponent(refAuto)}`, o());
+      check('Recherche fournisseur par référence', r.status === 200 && r.body.data.some((x) => x.reference === refAuto), r.body);
+      {
+        const ClientM = require('../src/models/Client');
+        const orgT = new mongoose.Types.ObjectId();
+        const valide = (code) => !new ClientM({ organisation: orgT, nom: 'Test', code, phone: '' }).validateSync()?.errors?.phone;
+        check('Client GOV… / STE… : téléphone facultatif ; autre client : obligatoire', valide('GOV001') && valide('STE012') && !valide('C005'), null);
+      }
+
       // §3.4 Exemple du cahier : 770 DT, puis le même bon saisi une deuxième fois
       const arts = [];
       for (const [d, pv] of [['Silicone Import A15', 8], ['Glass Import A16', 4], ['Chargeur Import 45W', 45]]) {
