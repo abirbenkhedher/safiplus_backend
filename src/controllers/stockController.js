@@ -164,6 +164,47 @@ async function categorieProduitsParDefaut() {
   return cat._id;
 }
 
+// ✅ Valeurs par défaut du modèle Stock pour une lecture lean (champs absents des anciens articles)
+let DEFAUTS_STOCK = null;
+function avecDefautsStock(doc) {
+  if (!DEFAUTS_STOCK) {
+    DEFAUTS_STOCK = [];
+    Stock.schema.eachPath((p, t) => {
+      if (p.includes('.') || p === '_id' || p === '__v') return;
+      if (t.instance === 'Array') { DEFAUTS_STOCK.push([p, () => []]); return; }
+      const v = t.defaultValue;
+      if (v !== undefined && typeof v !== 'function') DEFAUTS_STOCK.push([p, () => v]);
+    });
+  }
+  for (const [p, v] of DEFAUTS_STOCK) if (doc[p] === undefined) doc[p] = v();
+  return doc;
+}
+
+// ============================================================
+// GET - Alertes de stock (bouton de l'en-tête) : nombres + 50 premiers articles, sans tout charger
+// ============================================================
+exports.getAlertes = async (req, res) => {
+  const base = { $nor: [{ usage: 'occasion', quantite: { $lte: 0 } }] };
+  const rupture = { quantite: 0 };
+  const faible = { $expr: { $and: [{ $gt: ['$quantite', 0] }, { $lte: ['$quantite', '$seuilAlerte'] }] } };
+  const limite = Math.min(Math.max(Number(req.query.limit) || 50, 1), 200);
+  const [ruptures, faibles, items] = await Promise.all([
+    Stock.countDocuments({ ...base, ...rupture }),
+    Stock.countDocuments({ ...base, ...faible }),
+    Stock.find({ ...base, $or: [rupture, faible] })
+      .select('code reference designation quantite seuilAlerte typeArticle categorie marque modele qualite boutique')
+      .populate('typeArticle categorie marque modele qualite', 'nom')
+      .sort({ quantite: 1, designation: 1 }).limit(limite).lean(),
+  ]);
+  res.json({
+    success: true,
+    data: {
+      total: ruptures + faibles, ruptures, faibles,
+      items: items.map((s) => ({ ...s, etat: s.quantite === 0 ? 'rupture' : 'faible' })),
+    },
+  });
+};
+
 // ============================================================
 // GET - Liste du stock avec filtres MULTI-CRITÈRES (CSV supporté)
 // ============================================================
@@ -227,11 +268,13 @@ exports.getAll = async (req, res) => {
       }
     }
 
-    const stocks = await populateStock(
+    // ✅ Lecture simple (lean) : 3 à 4 fois plus rapide sur des milliers d'articles ;
+    //    les valeurs par défaut du modèle sont remises (comme toObject())
+    const stocks = (await populateStock(
       Stock.find(query)
         .populate('createdBy', 'username firstName lastName')
         .sort({ quantite: 1, createdAt: -1 })
-    );
+    ).lean()).map(avecDefautsStock);
 
     let filtered = stocks;
     if (search) {
@@ -251,7 +294,7 @@ exports.getAll = async (req, res) => {
     const vendus = (req.query.vendusDu || req.query.vendusAu)
       ? await require('../services/stockVendusService').quantitesVendues(filtered.map((s) => s._id), req.query) : null;
     const data = filtered.map((s) => {
-      const obj = { ...s.toObject(), tvaVerrouillee: figes.has(String(s._id)), ...(vendus ? { vendus: vendus.get(String(s._id)) || { vendu: 0, reparation: 0 } } : {}) };
+      const obj = { ...s, tvaVerrouillee: figes.has(String(s._id)), ...(vendus ? { vendus: vendus.get(String(s._id)) || { vendu: 0, reparation: 0 } } : {}) };
       let etatCalc = 'ok';
       if (s.quantite === 0) etatCalc = 'rupture';
       else if (s.quantite <= s.seuilAlerte) etatCalc = 'faible';

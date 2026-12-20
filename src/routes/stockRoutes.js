@@ -64,6 +64,7 @@ router.get('/:id/autres-boutiques', requireAuth, voirBoutiques, async (req, res,
 });
 router.get('/', requireAuth, canRead, stockController.getAll);
 router.get('/stats', requireAuth, canRead, stockController.getStats);
+router.get('/alertes', requireAuth, canRead, stockController.getAlertes); // ✅ bouton « Alertes de stock » (léger)
 router.get('/referentiels', requireAuth, canRead, stockController.getReferentiels); // ✅ NOUVEAU
 router.get('/reference/apercu', requireAuth, canRead, stockController.apercuReference); // ✅ §2.2 prochaine référence
 router.get('/tva/categorie', requireAuth, canRead, stockController.tvaCategorie); // ✅ §2.8 taux de la catégorie
