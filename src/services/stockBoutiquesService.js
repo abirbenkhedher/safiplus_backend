@@ -83,4 +83,34 @@ const parArticle = async (stockId) => {
   });
 };
 
-module.exports = { rechercher, parArticle, boutiquesOrganisation };
+/**
+ * ✅ « Ajouter ici » : fiche d'un article de MÊME RÉFÉRENCE dans une autre boutique de
+ * l'organisation, pour créer la même fiche dans la boutique courante (formulaire pré-rempli,
+ * tout reste modifiable). Le prix d'achat n'est donné qu'aux personnes qui voient les coûts.
+ * Rien n'est créé ici : la création passe par la route normale (lot, coût, historique).
+ */
+const modele = async (reference, user) => {
+  const ref = String(reference || '').trim();
+  if (!ref) throw new AppError('Référence manquante');
+  const { requireBoutiqueId } = require('./atelierService');
+  const ici = String(requireBoutiqueId());
+  // Déjà dans la boutique courante ? (contexte normal : seulement cette boutique)
+  const deja = await Stock.findOne({ reference: ref }).select('designation isActive').lean();
+  if (deja) return { dejaIci: { _id: deja._id, designation: deja.designation, actif: deja.isActive !== false } };
+  const { voitCouts } = require('../utils/droitsCouts');
+  return enLecture(async (bouts) => {
+    const fiches = await Stock.find({ reference: ref, boutique: { $ne: new mongoose.Types.ObjectId(ici) }, usage: { $ne: 'occasion' } }).lean();
+    if (!fiches.length) return { introuvable: true };
+    // La fiche la plus « vivante » : vendue, puis la plus grande quantité
+    fiches.sort((a, b) => ((b.isActive !== false) - (a.isActive !== false)) || ((b.quantite || 0) - (a.quantite || 0)));
+    const s = fiches[0];
+    const nom = bouts.find((b) => String(b._id) === String(s.boutique))?.nom || '?';
+    const champs = ['designation', 'reference', 'code', 'categorie', 'objet', 'typeArticle', 'marque', 'modele', 'qualite', 'catalogue',
+      'unite', 'usage', 'tauxTVA', 'tvaSource', 'prixVente', 'prixIndicatif', 'seuilAlerte', 'observation'];
+    const fiche = Object.fromEntries(champs.map((k) => [k, s[k] ?? null]));
+    if (voitCouts(user)) fiche.prixAchat = s.dernierCoutAchat ?? s.cmp ?? null; // HT
+    return { source: { boutique: s.boutique, nom }, fiche };
+  });
+};
+
+module.exports = { rechercher, parArticle, boutiquesOrganisation, modele };

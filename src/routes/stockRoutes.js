@@ -56,6 +56,10 @@ const { voitCouts, masquerCouts } = require('../utils/droitsCouts');
 router.use(masquerCouts);
 const droitCouts = (req, res, next) => (voitCouts(req.user) ? next() : res.status(403).json({ success: false, code: 'COUTS_INTERDITS', message: "Vous n'avez pas le droit de voir les coûts d'achat" }));
 
+// ✅ « Ajouter ici » : fiche de même référence d'une autre boutique (droit de créer des produits)
+router.get('/boutiques/modele', requireAuth, canWrite, async (req, res, next) => {
+  try { res.json({ success: true, data: await stockBoutiques.modele(req.query.reference, req.user) }); } catch (e) { next(e); }
+});
 router.get('/boutiques/disponibilite', requireAuth, voirBoutiques, async (req, res, next) => {
   try { res.json({ success: true, data: await stockBoutiques.rechercher(req.query.search) }); } catch (e) { next(e); }
 });

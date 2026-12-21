@@ -459,6 +459,22 @@ async function main() {
       check('Au comptoir : article A disponible ailleurs (Atelier B : 5)', r.status === 200 && r.body.data.autres.length === 1 && r.body.data.autres[0].boutique.nom === 'Atelier B' && r.body.data.autres[0].quantite === 5, r.body.data);
       r = await api('GET', '/stock?search=DISPO-1', dv({ boutique: B }));
       check("Le vendeur n'a toujours pas accès à la boutique B elle-même", r.status === 403 || (r.body.data || []).every((x) => String(x.boutique) !== B), r.status);
+      // ✅ « Ajouter ici » : article présent en A, absent de B → même fiche créée en B (sans transfert)
+      await api('POST', '/stock', o({ body: { typeArticle: S.ta2._id, usage: 'vente', prixVente: 5, quantite: 10, coutUnitaire: 2, designation: 'Sim Modele', reference: 'MODELE-1' } }));
+      r = await api('GET', '/stock/boutiques/modele?reference=MODELE-1', dv());
+      check('Ajouter ici : réservé au droit de créer des produits', r.status === 403, r.status);
+      r = await api('GET', '/stock/boutiques/modele?reference=MODELE-1', o({ boutique: B }));
+      const mod = r.body.data;
+      check('Ajouter ici : fiche de l\'autre boutique (nom, classement, prix de vente ET prix d\'achat)',
+        r.status === 200 && mod?.fiche?.designation === 'Sim Modele' && mod.fiche.prixVente === 5 && mod.fiche.prixAchat === 2 && mod.source?.nom === 'Atelier A', mod);
+      const fm1 = mod.fiche;
+      r = await api('POST', '/stock', o({ boutique: B, body: { designation: fm1.designation, reference: fm1.reference, typeArticle: fm1.typeArticle, categorie: fm1.categorie, objet: fm1.objet, marque: fm1.marque, modele: fm1.modele, usage: fm1.usage, prixVente: 6, quantite: 4, coutUnitaire: 2.5 } }));
+      const copieB = r.body.data;
+      check('Ajouter ici : créée en B avec la même référence, quantité et prix d\'achat à soi (sans transfert)', r.status === 201 && copieB?.reference === 'MODELE-1' && copieB.quantite === 4 && copieB.prixVente === 6, r.body);
+      r = await api('PUT', `/stock/${copieB._id}`, o({ boutique: B, body: { designation: 'Sim Modele B' } }));
+      check('Ajouter ici : le nom reste modifiable ensuite (cette boutique seulement)', r.status === 200 && r.body.data?.designation === 'Sim Modele B', r.body);
+      r = await api('GET', '/stock/boutiques/modele?reference=MODELE-1', o({ boutique: B }));
+      check('Ajouter ici : déjà présent → signalé (pas de doublon)', r.body.data?.dejaIci?._id === copieB._id, r.body.data);
     }
     r = await api('GET', '/ventes', c());
     check('Caissier (permission comptoir seule) : pas d\'accès aux factures', r.status === 403, r.status);
