@@ -319,7 +319,7 @@ async function restaurerStockPourReparation(reparation, userId, motif) {
 // ============================================================
 // ✅ Définition UNIQUE d'une réparation « en retard » : services/retardService.js
 //    (partagée avec les notifications push)
-const { heuresRetard, critereRetard, rappelPour, sansObservationApresRetard } = require('../services/retardService');
+const { heuresRetard, critereRetard, rappelPour, sansObservationApresRetard, RETARD_HEURES_DEFAUT } = require('../services/retardService');
 
 // ✅ GET /reparations/rappel-config — réglage du rappel des retards pour l'utilisateur connecté
 //    (Paramètres → Atelier : employés choisis et délai, par boutique)
@@ -656,6 +656,27 @@ const masquerTel = (t) => {
 };
 
 /**
+ * ✅ Observation montrée au client sur le suivi QR, seulement si :
+ *    - statut « en cours » depuis plus de 48 h (même règle que les retards), ou
+ *    - statut « non réparé » (NON REPARE, SORTIE NON REPARE, SAV NON REPARE…).
+ * On prend la dernière observation écrite (sinon l'ancien champ « observation »).
+ */
+const sansAccents = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const observationPublique = (reparation) => {
+  const label = sansAccents(reparation.status?.label);
+  const nonRepare = label.includes('non repar');
+  const debut = new Date(reparation.dateReception || reparation.createdAt).getTime();
+  const enCoursRetard = !nonRepare && label.includes('cours')
+    && Number.isFinite(debut) && Date.now() - debut > RETARD_HEURES_DEFAUT * 3600 * 1000;
+  if (!nonRepare && !enCoursRetard) return null;
+  const derniere = (reparation.observations || [])
+    .filter((o) => String(o?.text || '').trim())
+    .sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0))[0];
+  const texte = String(derniere?.text || reparation.observation || '').trim();
+  return texte ? { texte, date: derniere?.date || null } : null;
+};
+
+/**
  * Données publiques d'un dossier.
  * complet = lien secret (/s/<code>) : état, appareil, dates, montants, prénom/nom du client, téléphone masqué.
  * sinon (ancien QR code par numéro, devinable) : état et appareil seulement, aucune donnée personnelle ni montant.
@@ -685,6 +706,7 @@ const donneesPubliques = (reparation, complet) => {
   const prixTotal = (reparation.prix || 0) + totalImprevusAcceptes;
   return {
     ...base,
+    observationClient: observationPublique(reparation), // lien secret uniquement (le numéro se devine)
     client: { nom: reparation.client?.nom || '', phoneMasque: masquerTel(reparation.client?.phone) },
     panneType: reparation.panneType || [],
     problemeDeclare: reparation.problemeDeclare,
