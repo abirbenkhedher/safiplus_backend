@@ -706,7 +706,7 @@ const donneesPubliques = (reparation, complet) => {
     observationClient: observationPublique(reparation), // lien secret uniquement (le numéro se devine)
     client: { nom: reparation.client?.nom || '', phoneMasque: masquerTel(reparation.client?.phone) },
     panneType: reparation.panneType || [],
-    problemeDeclare: reparation.problemeDeclare,
+    // problemeDeclare : envoyé seulement via observationClient (en cours > 48 h ou non réparé)
     dateFinReelle: reparation.dateFinReelle,
     dateLivraison: reparation.dateLivraison,
     prix: reparation.prix,
