@@ -43,6 +43,9 @@ const parametresSchema = new mongoose.Schema({
     delaiPaiementJours: { type: Number, default: 0, min: 0 },
     // Espèces refusées tant qu'aucune caisse n'est ouverte
     caisseObligatoire: { type: Boolean, default: false },
+    // ✅ Cahier V1.9 §18 : traites / chèques reçus mais pas encore encaissés comptés comme
+    //    encore dus dans la limite de crédit des employés (false = déduits dès leur réception)
+    titresDansPlafond: { type: Boolean, default: false },
     // ✅ Les fournisseurs sont payés avec un autre argent que le tiroir : factures d'achat,
     //    règlements et avances fournisseur ne sortent jamais de la caisse
     fournisseursHorsCaisse: { type: Boolean, default: false },

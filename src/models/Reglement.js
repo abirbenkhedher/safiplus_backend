@@ -28,7 +28,23 @@ const reglementSchema = new mongoose.Schema({
   reference: { type: String, trim: true, default: '' }, // n° chèque, virement...
   banque: { type: String, trim: true, default: '' },
   dateEcheance: { type: Date, default: null },          // chèque
-  etatCheque: { type: String, enum: ['en_portefeuille', 'encaisse', 'impaye', null], default: null },
+  // ✅ Cahier V1.9 §6 / §18 : cycle du titre (chèque / traite)
+  //   en_portefeuille (reçu) → remis_banque → encaisse ; impaye = rejeté (règlement annulé, le
+  //   montant revient dans le crédit libre) ; remplace = remplacé par un autre titre / paiement
+  //   (règlement annulé, lié au nouveau). « À échéance » / « échu non encaissé » : calculés.
+  etatCheque: { type: String, enum: ['en_portefeuille', 'remis_banque', 'encaisse', 'impaye', 'remplace', null], default: null },
+  dateEmission: { type: Date, default: null },      // date écrite sur le titre
+  dateRemise: { type: Date, default: null },        // remis à la banque
+  compteBancaire: { type: String, trim: true, default: '' }, // compte de destination
+  dateEncaissement: { type: Date, default: null },  // date réelle de l'encaissement (une seule fois)
+  dateRejet: { type: Date, default: null },
+  motifRejet: { type: String, trim: true, default: '' },
+  remplacePar: { type: mongoose.Schema.Types.ObjectId, ref: 'Reglement', default: null },
+  remplaceTitre: { type: mongoose.Schema.Types.ObjectId, ref: 'Reglement', default: null }, // titre que celui-ci remplace
+  suiviTitre: [{
+    _id: false, date: { type: Date, default: Date.now }, etat: String, note: { type: String, default: '' },
+    par: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  }],
   // Espèces : session de caisse ouverte au moment du règlement
   sessionCaisse: { type: mongoose.Schema.Types.ObjectId, ref: 'SessionCaisse', default: null, index: true },
 

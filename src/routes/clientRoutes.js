@@ -89,6 +89,21 @@ router.get(
   clientController.getAll
 );
 
+// ✅ Cahier V1.9 §5 : compte détaillé (crédit libre, titres, créance totale, documents)
+router.get('/:id/compte', requireAuth, requirePermission('clients'), async (req, res, next) => {
+  try {
+    const svc = require('../services/compteClientService');
+    const data = await svc.detail(req.params.id, req.query);
+    if (req.query.format !== 'xlsx') return res.json({ success: true, data });
+    // §9 : relevé Excel (les seules opérations de ce client)
+    const client = await require('../models/Client').findById(req.params.id).select('code nom').lean();
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="releve-${String(client?.code || client?.nom || 'client').replace(/[^\w-]+/g, '_')}.xlsx"`);
+    await svc.excelReleve(data, client, req.query).xlsx.write(res);
+    res.end();
+  } catch (e) { next(e); }
+});
+
 router.get(
   '/:id',
   requireAuth,

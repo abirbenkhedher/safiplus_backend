@@ -47,6 +47,23 @@ const restesActuels = async (lignes) => {
     if (docs.length) {
       const infos = await require('./venteService').infosPaiementMany(docs);
       docs.forEach((d) => map.set(String(d._id), d.statut !== 'valide' || d.isDeleted ? 0 : toM(infos.get(String(d._id))?.reste)));
+      // ✅ V1.9 §18 : réglage de la boutique « titres en cours dans les plafonds »
+      const { getParametres } = require('./atelierService');
+      const avecTitres = new Set();
+      for (const b of [...new Set(docs.map((d) => String(d.boutique)))]) {
+        if ((await getParametres(b))?.commerce?.titresDansPlafond) avecTitres.add(b);
+      }
+      const cibles = docs.filter((d) => avecTitres.has(String(d.boutique)) && d.statut === 'valide');
+      if (cibles.length) {
+        const regs = await require('../models/Reglement').find({
+          'affectations.document': { $in: cibles.map((d) => d._id) }, statut: 'valide',
+          mode: { $in: ['CHEQUE', 'TRAITE'] }, etatCheque: { $in: ['en_portefeuille', 'remis_banque'] },
+        }).select('affectations').lean();
+        const ids = new Set(cibles.map((d) => String(d._id)));
+        regs.forEach((r) => r.affectations.forEach((a) => {
+          if (ids.has(String(a.document))) map.set(String(a.document), (map.get(String(a.document)) || 0) + toM(a.montant));
+        }));
+      }
     }
   });
   return map;

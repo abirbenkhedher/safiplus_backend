@@ -98,6 +98,45 @@ router.post('/reglements/:id/annuler', requireAuth, canUse, idempotent, h(async 
   res.json({ success: true, message: `${reg.numero} annulé`, data: reg });
 }));
 
+// ✅ Cahier V1.9 §11–17 : comptes fournisseurs, traites / chèques émis, échéances
+const comptesF = require('../services/compteFournisseurService');
+const titresF = require('../services/titresFournisseurService');
+const envoyerExcel = async (res, wb, nom) => {
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="${nom}.xlsx"`);
+  await wb.xlsx.write(res);
+  res.end();
+};
+router.get('/fournisseurs/comptes', requireAuth, canUse, h(async (req, res) => {
+  res.json({ success: true, data: await comptesF.comptes(req.query) });
+}));
+router.get('/fournisseurs/:id/compte', requireAuth, canUse, h(async (req, res) => {
+  const data = await comptesF.detail(req.params.id, req.query);
+  if (req.query.format !== 'xlsx') return res.json({ success: true, data });
+  return envoyerExcel(res, comptesF.excelReleve(data, req.query), `releve-${String(data.fournisseur.reference || data.fournisseur.nom || 'fournisseur').replace(/[^\w-]+/g, '_')}`);
+}));
+router.get('/echeances-fournisseurs', requireAuth, canUse, h(async (req, res) => {
+  const r = await comptesF.echeances(req.query);
+  if (req.query.format !== 'xlsx') return res.json({ success: true, data: r });
+  return envoyerExcel(res, comptesF.excelEcheances(r), 'echeances-fournisseurs');
+}));
+router.get('/titres', requireAuth, canUse, h(async (req, res) => {
+  res.json({ success: true, data: await titresF.lister(req.query) });
+}));
+const ACTIONS_TITRE = { remettre: ['remettre', 'remis au fournisseur'], debiter: ['debiter', 'débité'], rejeter: ['rejeter', 'rejeté'] };
+router.post('/reglements/:id/titre/:action', requireAuth, canUse, idempotent, h(async (req, res) => {
+  const a = ACTIONS_TITRE[req.params.action];
+  if (!a) return res.status(400).json({ success: false, message: 'Action inconnue' });
+  const reg = await titresF[a[0]](req.params.id, req.body || {}, req.user._id);
+  await log(req, reg._id, 'UPDATE', `${reg.mode === 'TRAITE' ? 'Traite' : 'Chèque'} fournisseur ${reg.reference || reg.numero} ${a[1]}${reg.motifRejet ? ` : ${reg.motifRejet}` : ''}`);
+  res.json({ success: true, message: `${reg.reference || reg.numero} ${a[1]}`, data: reg });
+}));
+router.post('/reglements/:id/remplacer', requireAuth, canUse, idempotent, h(async (req, res) => {
+  const r = await titresF.remplacer(req.params.id, req.body || {}, req.user._id);
+  await log(req, r.ancien._id, 'UPDATE', `Titre fournisseur ${r.ancien.reference || r.ancien.numero} remplacé par ${r.nouveau.numero}`);
+  res.json({ success: true, message: `Remplacé par ${r.nouveau.numero}`, data: r });
+}));
+
 // Factures d'achat : suivi, retour / avoir fournisseur
 router.get('/factures/:id/suivi', requireAuth, canUse, h(async (req, res) => {
   res.json({ success: true, data: await achats.suiviFacture(req.params.id) });

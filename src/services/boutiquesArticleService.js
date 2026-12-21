@@ -1,6 +1,8 @@
 const mongoose = require('mongoose');
 const Stock = require('../models/Stock');
 const Boutique = require('../models/Boutique');
+const MouvementStock = require('../models/MouvementStock');
+const LotStock = require('../models/LotStock');
 const { getTenant, runWithTenant } = require('../config/tenantContext');
 const { AppError } = require('../utils/appError');
 
@@ -12,7 +14,8 @@ const { AppError } = require('../utils/appError');
 // Seulement les boutiques auxquelles l'utilisateur a accès.
 // ============================================================
 const CHAMPS_COPIES = ['categorie', 'objet', 'typeArticle', 'marque', 'modele', 'qualite', 'designation', 'reference', 'code',
-  'unite', 'prixVente', 'prixIndicatif', 'tauxTVA', 'tvaSource', 'usage', 'seuilAlerte', 'catalogue', 'commissionActive', 'observation'];
+  'unite', 'prixVente', 'prixIndicatif', 'tauxTVA', 'tvaSource', 'usage', 'seuilAlerte', 'catalogue', 'commissionActive', 'observation',
+  'cmp', 'dernierCoutAchat', 'coutManuel']; // ✅ même coût que la fiche d'origine
 
 const autorisees = () => (getTenant()?.allowed || []).map(String);
 const contexteLarge = () => {
@@ -54,8 +57,9 @@ const etat = async (stockId) => {
   };
 };
 
-/** Applique le choix : boutiques = ids des boutiques où l'article est vendu. */
-const appliquer = async (stockId, boutiquesVoulues, userId) => {
+/** Applique le choix : boutiques = ids des boutiques où l'article est vendu.
+ *  quantites (facultatif) = { boutiqueId: quantité de départ } pour les fiches créées (sinon 0). */
+const appliquer = async (stockId, boutiquesVoulues, userId, quantites = {}) => {
   const st = await chargerArticle(stockId);
   if (!st.reference) throw new AppError("L'article n'a pas de référence : enregistrez-le d'abord (la référence relie les boutiques)");
   const ids = autorisees();
@@ -71,8 +75,16 @@ const appliquer = async (stockId, boutiquesVoulues, userId) => {
         if (voulues.has(b)) {
           if (!f) {
             const copie = Object.fromEntries(CHAMPS_COPIES.filter((k) => st[k] !== undefined).map((k) => [k, st[k]]));
-            await Stock.create({ ...copie, organisation: st.organisation, boutique: b, quantite: 0, isActive: true, createdBy: userId });
-            res.crees.push(nom);
+            const q = Math.max(0, Math.floor(Number(quantites?.[b]) || 0));
+            const neuf = await Stock.create({ ...copie, organisation: st.organisation, boutique: b, quantite: q, cmpQuantiteBase: q, isActive: true, createdBy: userId });
+            if (neuf.cmp !== null && neuf.cmp !== undefined && q > 0) {
+              await LotStock.create({ stock: neuf._id, boutique: b, quantiteInitiale: q, quantiteRestante: q, coutUnitaire: neuf.cmp, source: 'CREATION' });
+            }
+            await MouvementStock.create({
+              stock: neuf._id, boutique: b, type: 'CREATION', quantite: q, quantiteAvant: 0, quantiteApres: q,
+              motif: 'Création de la ligne de stock (copie depuis une autre boutique)', createdBy: userId,
+            });
+            res.crees.push(q ? `${nom} (stock ${q})` : nom);
           } else if (f.isActive === false) {
             f.isActive = true; await f.save(); res.reactives.push(nom);
           }
@@ -85,7 +97,7 @@ const appliquer = async (stockId, boutiquesVoulues, userId) => {
     }
   });
   const parts = [];
-  if (res.crees.length) parts.push(`ajouté à ${res.crees.join(', ')} (stock 0)`);
+  if (res.crees.length) parts.push(`ajouté à ${res.crees.join(', ')}`);
   if (res.reactives.length) parts.push(`de nouveau vendu à ${res.reactives.join(', ')}`);
   if (res.desactives.length) parts.push(`plus vendu à ${res.desactives.join(', ')} (stock et historique gardés)`);
   if (res.erreurs.length) parts.push(`impossible : ${res.erreurs.join(' ; ')}`);

@@ -110,7 +110,7 @@ const entree = async ({
     const mv = await createOne(MouvementStock, {
       stock: s._id, boutique: s.boutique, type, quantite: q,
       quantiteAvant: s.quantite, quantiteApres: s.quantite + q,
-      coutUnitaire: c, reparationId, sourceType, sourceId, motif, createdBy: userId,
+      coutUnitaire: c, cmpApres: newCmp ?? null, reparationId, sourceType, sourceId, motif, createdBy: userId,
     }, session);
     mouvementId = mv._id;
   }

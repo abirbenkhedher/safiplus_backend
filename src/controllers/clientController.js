@@ -474,6 +474,41 @@ exports.getAll = async (req, res) => {
       }
     }
 
+    // ✅ Cahier V1.9 §4 : « Reste à payer » = crédit libre ; filtres et tri sur le compte,
+    //    total du crédit libre de TOUS les clients filtrés (pas seulement la page)
+    if (String(req.query.avecCompte) === '1') {
+      const cc = require('../services/compteClientService');
+      const comptes = await cc.calculer();
+      const tous = await Client.find(query).select('_id createdAt').sort({ createdAt: -1 }).lean();
+      let lignes = tous.map((c) => {
+        const brut = comptes.get(String(c._id));
+        return { _id: c._id, brut, compte: brut ? cc.formater(brut) : cc.COMPTE_VIDE };
+      });
+      if (cc.filtreActif(req.query)) lignes = lignes.filter((l) => cc.garder(l.compte, l.brut, req.query));
+      if (req.query.tri === 'reste_desc') lignes.sort((a, b) => b.compte.creditLibre - a.compte.creditLibre);
+      if (req.query.tri === 'reste_asc') lignes.sort((a, b) => a.compte.creditLibre - b.compte.creditLibre);
+      const money = require('../utils/money');
+      const totaux = {
+        creditLibre: money.sum(lignes.map((l) => l.compte.creditLibre)),
+        titres: money.sum(lignes.map((l) => money.sum([l.compte.traites, l.compte.cheques]))),
+        creanceTotale: money.sum(lignes.map((l) => l.compte.creanceTotale)),
+        avance: money.sum(lignes.map((l) => l.compte.avance)),
+        nbAvecCredit: lignes.filter((l) => l.compte.creditLibre > 0).length,
+      };
+      const pageIds = showAll ? lignes : lignes.slice(skip, skip + safeLimit);
+      const docs = await Client.find({ _id: { $in: pageIds.map((l) => l._id) } }).lean();
+      const parId = new Map(docs.map((c) => [String(c._id), c]));
+      const ordonnes = pageIds.map((l) => parId.get(String(l._id))).filter(Boolean);
+      const avec = String(req.query.stats) === '0' ? ordonnes : await avecStats(ordonnes);
+      const compteDe = new Map(pageIds.map((l) => [String(l._id), l.compte]));
+      return res.json({
+        success: true,
+        data: avec.map((c) => ({ ...c, compte: compteDe.get(String(c._id)) })),
+        totaux,
+        pagination: { total: lignes.length, page: safePage, limit: safeLimit, pages: showAll ? (lignes.length ? 1 : 0) : Math.ceil(lignes.length / safeLimit) },
+      });
+    }
+
     const [clients, total] = await Promise.all([
       Client.find(query)
         .sort({ createdAt: -1 })

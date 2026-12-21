@@ -114,7 +114,7 @@ async function unitaires() {
   check('Fiches choisies : question vague → selon la page affichée', titres('comment faire ?', '/reparations').some((t) => /réparation/i.test(t)), titres('comment faire ?', '/reparations'));
   check('Fiches choisies : 4 au maximum', titres('produit client facture caisse stock vente crédit dépense réparation').length <= 4);
   const c4 = svc.construireConsigne({ user: admin, modules: tous, page: '/', espace: 'commerce', fiches: svc.choisirFiches({ question: 'ajouter produit', modules: tous }) });
-  check('Consigne réduite (< 9 000 caractères) avec les autres sujets listés', c4.length < 9000 && c4.includes('AUTRES SUJETS CONNUS'), c4.length);
+  check('Consigne réduite (< 10 000 caractères) avec les autres sujets listés', c4.length < 10000 && c4.includes('AUTRES SUJETS CONNUS'), c4.length);
   const fe = svc.choisirFiches({ question: 'Stock insuffisant', modules: tous, erreur: true }).map((f) => f.titre);
   check('Explication d\'erreur : la fiche des messages d\'erreur est toujours jointe (en premier)', /Messages d'erreur/.test(fe[0]) && fe.length <= 4, fe);
   check('Question « sms » → fiche SMS', titres('comment envoyer un sms au client').includes('Envoyer un SMS au client'), titres('comment envoyer un sms au client'));

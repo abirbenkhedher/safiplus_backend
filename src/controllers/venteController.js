@@ -482,7 +482,7 @@ exports.annulerReglement = async (req, res) => {
 
 // POST /api/reglements/:id/cheque  { etat }
 exports.etatCheque = async (req, res) => {
-  const r = await svc.changerEtatCheque(oid(req.params.id), req.body.etat, req.user._id);
+  const r = await svc.changerEtatCheque(oid(req.params.id), req.body.etat, req.user._id, { motif: req.body.motif, date: req.body.date, compteBancaire: req.body.compteBancaire });
   await logR(req, r, req.body.etat === 'impaye' ? 'CANCEL' : 'UPDATE', `Chèque ${r.numero} : ${req.body.etat}`);
   res.json({ success: true, data: r });
 };

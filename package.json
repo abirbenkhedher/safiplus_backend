@@ -29,7 +29,11 @@
     "restore": "node scripts/restore.js",
     "test:occasion": "node scripts/testTout.js occasion",
     "test:sms": "node scripts/testTout.js sms",
-    "test:defectueux": "node scripts/testTout.js defectueux"
+    "test:defectueux": "node scripts/testTout.js defectueux",
+    "test:vendus": "node scripts/testTout.js vendus",
+    "test:compte": "node scripts/testTout.js compte",
+    "test:comptefournisseur": "node scripts/testTout.js comptefournisseur",
+    "test:boutiquesarticle": "node scripts/testTout.js boutiquesarticle"
   },
   "keywords": [],
   "author": "",

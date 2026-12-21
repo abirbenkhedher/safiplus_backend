@@ -68,6 +68,21 @@ const champsFactureAchat = (body) => {
   }
   if (body.dateEcheance !== undefined) out.dateEcheance = body.dateEcheance ? new Date(body.dateEcheance) : null;
   if (body.conditionsPaiement !== undefined) out.conditionsPaiement = String(body.conditionsPaiement || '').trim();
+  // ✅ Acompte / traite / chèque saisi avec la facture (créé à la validation)
+  if (body.reglementSaisi !== undefined) {
+    const r = body.reglementSaisi;
+    if (!r || !r.mode) out.reglementSaisi = { montant: null, mode: null };
+    else {
+      if (!['ESPECES', 'CHEQUE', 'TRAITE', 'VIREMENT', 'CARTE'].includes(r.mode)) throw new AppError("Mode de l'acompte invalide");
+      const m = r.montant === null || r.montant === undefined || r.montant === '' ? null : Number(r.montant);
+      if (m !== null && !(m > 0)) throw new AppError("Montant de l'acompte invalide");
+      out.reglementSaisi = {
+        montant: m === null ? null : Math.round(m * 1000) / 1000, mode: r.mode, reference: String(r.reference || '').trim(),
+        banque: String(r.banque || '').trim(), compteBancaire: String(r.compteBancaire || '').trim(),
+        dateEcheance: r.dateEcheance ? new Date(r.dateEcheance) : null, nonRemis: r.nonRemis === true,
+      };
+    }
+  }
   return out;
 };
 
@@ -578,6 +593,10 @@ exports.validate = async (req, res) => {
     if (dep.paiementDiffere && !dep.fournisseurRef) {
       throw new AppError('Facture à crédit : choisissez le fournisseur dans la liste (sa dette est suivie sur sa fiche)');
     }
+    if (dep.reglementSaisi?.mode && !dep.paiementDiffere) throw new AppError('Acompte saisi : la facture doit être « À crédit »');
+    if (dep.reglementSaisi?.mode && dep.reglementSaisi.montant !== null && Math.round(dep.reglementSaisi.montant * 1000) > Math.round((Number(dep.montant) - Number(dep.montantRegle || 0)) * 1000)) {
+      throw new AppError(`Acompte (${dep.reglementSaisi.montant}) supérieur au reste à payer de la facture (${Math.round((Number(dep.montant) - Number(dep.montantRegle || 0)) * 1000) / 1000})`);
+    }
     const params = await getParametres(dep.boutique, session);
     for (const l of dep.lignes || []) {
       if (!l.stock) continue;
@@ -605,6 +624,27 @@ exports.validate = async (req, res) => {
   });
 
   await logAction({ entityType: 'Depense', entityId: result._id, action: 'VALIDATE', userId, req, comment: `Facture ${result.numero} validée` });
+  // ✅ Acompte / traite / chèque saisi avec la facture → règlement fournisseur affecté à la facture
+  const rs = result.reglementSaisi;
+  if (result.type === 'ACHAT' && rs?.mode && !rs.reglement) {
+    const resteM = Math.round((Number(result.montant) - Number(result.montantRegle || 0)) * 1000);
+    const montant = rs.montant === null ? resteM / 1000 : rs.montant;
+    if (montant > 0) {
+      try {
+        const reg = await achats.creerReglement({
+          fournisseurRef: result.fournisseurRef, sens: 'PAIEMENT', mode: rs.mode, montant, date: result.dateDepense,
+          reference: rs.reference, banque: rs.banque, compteBancaire: rs.compteBancaire, dateEcheance: rs.dateEcheance, nonRemis: rs.nonRemis,
+          observation: rs.montant === null ? `Paiement de la facture ${result.numero}` : `Acompte sur la facture ${result.numero}`,
+          affectations: [{ depense: result._id, montant }],
+        }, userId);
+        await Depense.updateOne({ _id: result._id }, { $set: { 'reglementSaisi.reglement': reg._id } });
+        await logAction({ entityType: 'Depense', entityId: reg._id, action: 'CREATE', userId, req, comment: `Règlement fournisseur ${reg.numero} (${reg.mode}) : ${reg.montant} DT, avec la facture ${result.numero}` });
+        return res.json({ success: true, message: `Facture validée : stock et coûts mis à jour ; ${rs.montant === null ? 'paiement' : 'acompte'} ${reg.numero} de ${reg.montant} DT enregistré`, data: result, reglement: reg });
+      } catch (e) {
+        return res.json({ success: true, message: `Facture validée, mais le règlement n'a pas pu être enregistré (${e.message}) : payez-la depuis « Ce que je dois »`, data: result, avertissement: true });
+      }
+    }
+  }
   res.json({ success: true, message: 'Facture validée : stock et coûts mis à jour', data: result });
 };
 

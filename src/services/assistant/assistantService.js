@@ -103,6 +103,12 @@ const SYNONYMES = [
   [/^(contre|ecritur|negati|annul|effac|supprim|n7i|na7i|نحي|الغاء)/, 'contre ecriture annuler'],
   [/^(salair|commiss|paye|khlas|5las|خلاص|راتب|avance|solde)/, 'remuneration soldes commissions'],
   [/^(histori|referen)/, 'historique mois reference correction commissions primes'],
+  // ✅ Cahier V1.9 : traites, chèques, relevé, compte client / fournisseur
+  [/^(trait|cheq|chek|chik|شيك|كمبيال|kambial|effet|titre|banq|bank|بنك|rejet|impaye|debit|remis)/, 'traites cheques echeances titres'],
+  [/^(relev|compte|solde|kachf|كشف|reste|rest|9adech|قداش|yetsal|nets?al)/, 'compte releve reste payer'],
+  [/^(acompt|avanc|tasbi9|تسبقة|partiel)/, 'acompte avance'],
+  [/^(vendu|qte|quantit|kadech.?tba3|تباع)/, 'quantite vendue'],
+  [/^(transf|na9l|نقل|ba3th|بعث)/, 'bon transfert boutiques'],
 ];
 const PAGE_MOTS = {
   '/comptoir': 'vendre comptoir', '/ventes': 'facture devis', '/reglements': 'encaisser doit', '/stock': 'produit stock',

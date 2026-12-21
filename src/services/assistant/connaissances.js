@@ -378,6 +378,49 @@ Sur les listes (Réparations, Vente occasion, Stock, Dépenses, Statistiques…)
   { module: 'achats', titre: 'Achats et fournisseurs', texte: `
 Menu « Achats » : onglet « Commandes & factures d'achat » (« Nouvelle facture » : fournisseur, n° de sa facture, mode de paiement, lignes avec article, quantité, prix, remise ; les factures en brouillon sont à valider ; pièces jointes possibles) et onglet « Fournisseurs ». Les bons de commande fournisseur sont dans la même page.`, videos: ['facture-achat'] },
 
+  // ---------------- Cahier V1.9 : comptes clients / fournisseurs (2026-12-21) ----------------
+  { titre: 'Qté vendue des articles', texte: `
+Produits / Pièces & stock : la colonne « Qté vendue » montre combien de pièces de chaque article ont été vendues sur la période choisie (filtre de dates en haut). Les retours sont déduits. Avec « Toutes les boutiques », la quantité additionne les boutiques autorisées.` },
+  { titre: "Fiche article multi-boutiques", texte: `
+Double-cliquez sur un article (ou bouton 👁) pour ouvrir sa fiche : stock, prix d'achat moyen et prix de vente dans chaque boutique (même référence), puis l'historique complet en onglets : ventes, achats, mouvements de stock (avec le coût moyen après chaque entrée), transferts, retours, changements de prix. Choisissez une boutique ou « Toutes ».` },
+  { module: 'commercial', titre: 'Compte client, reste à payer', texte: `
+Dans la liste Clients, la colonne « Reste à payer » est le crédit libre du client : ce qu'il doit encore, moins ce qui est couvert par des traites ou chèques pas encore encaissés. Filtres : clients qui doivent, avec titres en attente. Double-cliquez sur un client → « Compte client » : onglets Documents, Règlements, Échéances (traites/chèques), Relevé (solde au fil des opérations) et Articles achetés. Boutons rapides : Encaisser, Nouvelle vente, Imprimer le relevé (PDF) ou Excel, sur une période. Le sélecteur de boutique montre le compte d'une boutique, ou de toutes avec un tableau par boutique.` },
+  { module: 'commercial', titre: 'Traites/chèques clients', texte: `
+Un règlement par traite ou chèque reste « en attente » jusqu'à son encaissement. Paiements & créances → onglet « Chèques & traites » : pour chaque titre, « Remettre à la banque », « Encaissé », « Rejeté » (motif ; la somme redevient due par le client) ou « Remplacer » (nouveau titre ou espèces à la place d'un titre rejeté). Le relevé du client suit chaque étape. Paramètres atelier → « Compter les traites/chèques en attente dans la limite de crédit » décide si un titre non encaissé occupe encore la limite de crédit du vendeur.` },
+  { module: 'commercial', titre: 'Échéances clients', texte: `
+Paiements & créances → onglet « Échéances » : la liste des traites et chèques clients par date d'échéance, avec la boutique, le client, la banque et l'état ; filtres période, boutique, état ; totaux ; export Excel. Sert à préparer les remises en banque.` },
+  { module: 'achats', titre: 'Compte fournisseur', texte: `
+Achats → Fournisseurs : la colonne « Reste à payer » montre ce que vous devez à chaque fournisseur (factures non réglées, moins les avances) ; filtres et totaux en bas. Double-cliquez sur un fournisseur (ou 👁) → son compte : factures, règlements, traites/chèques émis, relevé avec solde progressif, imprimable en PDF ou Excel sur une période. Bouton « Payer » : un ou plusieurs factures à la fois, ou une avance sans facture.` },
+  { module: 'achats', titre: 'Traites/chèques fournisseurs', texte: `
+Un paiement fournisseur par traite ou chèque a un état : émis (pas encore remis au fournisseur, case « pas encore remis »), remis (par défaut), débité (l'argent est sorti de la banque), rejeté (la somme redevient due) ou remplacé. Achats → onglet « Traites & chèques émis » pour faire avancer chaque titre ; onglet « Échéances fournisseurs » pour voir ce qui sera débité et quand (filtres, totaux, Excel). Saisissez la banque, le compte bancaire, la date d'émission et l'échéance.` },
+  { module: 'achats', titre: "Acompte sur facture d'achat", texte: `
+Dans la facture d'achat, mode de paiement « À crédit » : tout reste dû au fournisseur. Pour payer une partie tout de suite, remplissez le cadre « Acompte / règlement » (montant, mode, référence, banque, échéance) : à la validation, ce règlement est enregistré et affecté à la facture, le reste apparaît dans « Reste à payer ». Mode « Traite » ou « Chèque » avec un fournisseur : la facture est payée par ce titre, qui suit son cycle (remis → débité) dans « Traites & chèques émis ». L'acompte ne peut pas dépasser le total.` },
+  // ---------------- Nouveautés précédentes (retirées du message d'accueil) ----------------
+  { module: 'atelier', titre: 'Description sur le suivi QR', texte: `
+Quand une réparation est « en cours » depuis plus de 48 h ou au statut « non réparé », la page de suivi ouverte avec le QR code du ticket affiche au client la « Description du problème » du dossier (Modifier la réparation → Description). Les observations ne sont jamais montrées au client.` },
+  { titre: "Ajouter ici (autre boutique)", texte: `
+Produits → « Stock des boutiques » → « Ajouter ici » dans la colonne de votre boutique : le formulaire « Nouveau produit » s'ouvre rempli (même référence, nom, classement, TVA, prix). Saisissez votre quantité. Aucun transfert : l'autre boutique ne bouge pas. En tapant une référence qui existe ailleurs, « Reprendre sa fiche » fait la même chose. À la création d'un produit, les boutiques sont toutes cochées et on peut saisir la quantité de chacune.` },
+  { titre: 'Pagination', texte: `
+Sous chaque tableau : « Lignes par page » (20, 50, 100 ou Tous) et flèches pour changer de page (« 1-20 sur 80 »).` },
+  { module: 'achats', titre: 'Référence fournisseur, GOV/STE', texte: `
+Chaque fournisseur a une référence (001, 002…) en première colonne, utilisable dans la recherche ; un nouveau fournisseur reçoit la suivante (plus grande + 1), modifiable mais unique. Les clients gouvernementaux (code GOV…) et sociétés (STE…) peuvent être enregistrés sans téléphone.` },
+  { titre: 'Bon de transfert', texte: `
+Stock → onglet « Transferts / inventaire » → « Bon de transfert » : choisissez « De » (départ) et « Vers » (arrivée), ajoutez les articles (chaque scan = +1), validez une fois. On peut aussi récupérer du stock d'une autre boutique (De = l'autre, Vers = la vôtre). Il faut avoir accès aux deux boutiques. Chaque bon a un numéro TR-AAAA-NNNN, visible dans l'historique et imprimable.` },
+  { titre: 'Limite crédit employé', texte: `
+Utilisateurs → Modifier → limite de crédit : le maximum que les clients d'un employé peuvent lui devoir (vide = pas de limite). Compte : sortie de réparation, vente comptoir ou remise d'occasion avec un reste à payer. Quand un client paie, la limite se libère. Au-delà, l'opération est bloquée ; l'administrateur reçoit une alerte une fois ; l'employé voit sa marge restante sur son tableau de bord. Les administrateurs ne sont jamais limités.` },
+  { module: 'atelier', titre: 'Tranches occasion', texte: `
+Vente occasion → ✏️ Modifier : chaque tranche non payée a « Encaisser » (montant proposé = reste de la tranche). Pour diviser une échéance, baissez son montant : la différence passe sur la tranche suivante (ou une nouvelle tranche un mois après).` },
+  { module: 'atelier', titre: 'Prix à définir', texte: `
+À la réception, cochez « Prix à définir (après diagnostic) » : le client peut verser un acompte, une estimation facultative s'imprime sur le ticket, la liste affiche « À définir » (filtre « Prix »). La sortie est bloquée tant que le prix n'est pas saisi. Si le prix final est inférieur à l'acompte (ou réparation refusée) : « Rembourser » (sortie de caisse) ou « Garder en avoir client ».` },
+  { titre: 'Stock des autres boutiques', texte: `
+Droit « Voir le stock des autres boutiques » : l'employé voit la quantité et le prix de vente d'un article dans chaque boutique (onglet « Stock des boutiques »), sans coûts ni ventes des autres. Au comptoir : « Disponible ailleurs : Boutique B (3) ».` },
+  { module: 'achats', titre: 'BL fournisseur, facture du mois', texte: `
+Achats → « Bons de livraison » → « Nouveau bon de livraison » : les articles entrent en stock tout de suite. En fin de mois, cochez les bons du fournisseur → « Créer la facture » : une seule facture regroupe tout, sans refaire l'entrée en stock. Les documents d'achat ont les mêmes boutons et la même saisie que les ventes (onglets, filtres, Finaliser, Marquer payée, Retours & avoirs, touches F1-F6).` },
+  { module: 'commercial', titre: "Commercial d\'une vente", texte: `
+Chaque facture, ticket, devis ou BL a son « Commercial » (celui qui a vendu), distinct du caissier. Au comptoir, choisissez-le dans « Commercial (vendeur) » : il reste choisi pour les ventes suivantes. Un responsable peut le corriger sur la fiche. Sert aux commissions Commerce.` },
+  { titre: 'Messages en bas', texte: `
+Quand un message apparaît en haut de la page alors que vous êtes plus bas, une copie s'affiche en bas de l'écran. Au comptoir, les erreurs s'affichent juste au-dessus du bouton « Encaisser ».` },
+
   // ---------------- Messages d'erreur (bouton « Pourquoi ? ») ----------------
   { erreurs: true, titre: "Messages d'erreur fréquents", texte: `
 - « Une caisse est déjà ouverte » : une seule caisse ouverte par boutique ; continuer avec elle, ou la fermer dans Caisse → « 1. Caisse ».

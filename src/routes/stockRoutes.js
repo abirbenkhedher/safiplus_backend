@@ -87,11 +87,19 @@ router.get('/:id/boutiques', requireAuth, canRead, async (req, res, next) => {
 });
 router.put('/:id/boutiques', requireAuth, canWrite, async (req, res, next) => {
   try {
-    const r = await boutiquesArticle.appliquer(req.params.id, req.body?.boutiques, req.user._id);
+    const r = await boutiquesArticle.appliquer(req.params.id, req.body?.boutiques, req.user._id, req.body?.quantites || {});
     res.json({ success: true, message: r.message, data: r });
   } catch (e) { next(e); }
 });
 router.get('/:id/mouvements', requireAuth, canRead, stockController.getMouvements);
+// ✅ Cahier V1.9 §2–3 : fiche article (stock par boutique, en-tête) et onglets de l'historique
+const ficheArticle = require('../services/ficheArticleService');
+router.get('/:id/fiche', requireAuth, canRead, async (req, res, next) => {
+  try { res.json({ success: true, data: await ficheArticle.fiche(req.params.id, req.query, { voitCouts: voitCouts(req.user) }) }); } catch (e) { next(e); }
+});
+router.get('/:id/historique/:onglet', requireAuth, canRead, async (req, res, next) => {
+  try { res.json({ success: true, data: await ficheArticle.historique(req.params.id, req.params.onglet, req.query, { voitCouts: voitCouts(req.user) }) }); } catch (e) { next(e); }
+});
 // ✅ Module atelier : coût, transferts, inventaire
 router.get('/:id/cout', requireAuth, canRead, droitCouts, stockController.getCout);
 router.post('/transfert', requireAuth, canWrite, idempotent, stockController.transfert);

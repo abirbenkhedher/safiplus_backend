@@ -1305,6 +1305,12 @@ const enregistrerReglement = async (session, args) => {
     etatCheque: Reglement.MODES_ECHEANCE.includes(body.mode) ? (['encaisse', 'en_portefeuille'].includes(body.etatCheque) ? body.etatCheque : 'en_portefeuille') : null,
     observation: String(body.observation || '').trim(), createdBy: userId, sessionCaisse,
   });
+  // ✅ V1.9 §6 : date d'émission du titre et premier pas de son suivi
+  if (Reglement.MODES_ECHEANCE.includes(body.mode) && sens === 'ENCAISSEMENT') {
+    if (body.dateEmission) r.dateEmission = new Date(body.dateEmission);
+    if (r.etatCheque === 'encaisse') r.dateEncaissement = date;
+    r.suiviTitre = [{ date, etat: r.etatCheque === 'encaisse' ? 'encaisse' : 'recu', par: userId }];
+  }
   if (sens === 'ENCAISSEMENT') {
     r.affectations = await repartir(r, montantM, {
       affectations: body.affectations, auto: body.auto !== false, session, userId, cloturees,
@@ -1699,9 +1705,13 @@ const annulerReglement = async (id, motif, userId) => {
   return res;
 };
 
-const changerEtatCheque = async (id, etat, userId) => {
-  if (etat === 'impaye') return annulerReglement(id, 'Chèque impayé', userId);
-  if (!['encaisse', 'en_portefeuille'].includes(etat)) throw new AppError('État de chèque invalide');
+const changerEtatCheque = async (id, etat, userId, extra = {}) => {
+  // ✅ V1.9 §6 : cycle complet dans titresClientService (date réelle, suivi, rejet = crédit libre rétabli)
+  const titres = require('./titresClientService');
+  if (etat === 'impaye') return titres.rejeter(id, { motif: extra.motif || 'Chèque impayé', date: extra.date }, userId);
+  if (etat === 'encaisse') return titres.encaisser(id, extra, userId);
+  if (etat === 'remis_banque') return titres.remettre(id, extra, userId);
+  if (!['en_portefeuille'].includes(etat)) throw new AppError('État de chèque invalide');
   const r = await Reglement.findOneAndUpdate(
     { _id: id, mode: { $in: Reglement.MODES_ECHEANCE }, statut: 'valide' }, { $set: { etatCheque: etat } }, { new: true }
   );

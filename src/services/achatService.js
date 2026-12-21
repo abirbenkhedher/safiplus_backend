@@ -485,7 +485,10 @@ const facturesFournisseur = (fournisseurRef, session = null) => ws(Depense.find(
 
 const remboursementsRecusM = async (fournisseurRef, session = null) => {
   const regs = await ws(ReglementFournisseur.find({ fournisseurRef, sens: 'REMBOURSEMENT', statut: 'valide' }).select('montant').lean(), session);
-  return regs.reduce((s, r) => s + toM(r.montant), 0);
+  // ✅ Cahier V1.9 §17 : avances payées sans facture (ni bon de livraison) déduites de ce que je dois
+  const avs = await ws(ReglementFournisseur.find({ fournisseurRef, sens: 'PAIEMENT', statut: 'valide', avance: true, reception: null }).select('montant montantAffecte affectations').lean(), session);
+  const avancesM = avs.reduce((s, r) => s + toM(r.montant) - (r.affectations || []).reduce((t, a) => t + toM(a.montant), 0), 0);
+  return regs.reduce((s, r) => s + toM(r.montant), 0) - avancesM;
 };
 
 /** Solde d'un fournisseur : > 0 = ce que je lui dois ; < 0 = il me doit (crédit). */
@@ -569,6 +572,23 @@ const creerReglement = async (body, userId) => {
       reference: String(body.reference || '').trim(), dateEcheance: body.dateEcheance ? new Date(body.dateEcheance) : null,
       observation: String(body.observation || '').trim(), createdBy: userId,
     });
+    // ✅ Cahier V1.9 §13 : traite / chèque émis au fournisseur (remis tout de suite, sauf « pas encore remis »)
+    if (sens === 'PAIEMENT' && ['CHEQUE', 'TRAITE'].includes(body.mode)) {
+      const emis = body.nonRemis === true || body.etatTitre === 'emis';
+      reg.etatTitre = emis ? 'emis' : 'remis';
+      reg.banque = String(body.banque || '').trim();
+      reg.compteBancaire = String(body.compteBancaire || '').trim();
+      reg.dateEmission = body.dateEmission ? new Date(body.dateEmission) : reg.date;
+      reg.dateRemise = emis ? null : reg.date;
+      reg.suiviTitre = [{ date: new Date(), etat: emis ? 'emis' : 'remis', note: emis ? 'Émis, pas encore remis au fournisseur' : 'Remis au fournisseur', par: userId }];
+    }
+    if (sens === 'PAIEMENT' && body.avance === true) {
+      // Avance sans facture : aucune affectation, déduite du solde du fournisseur
+      if (Array.isArray(body.affectations) && body.affectations.length) throw new AppError('Une avance ne s\'affecte pas à une facture');
+      reg.avance = true;
+      await reg.save(so(session));
+      return reg;
+    }
     if (sens === 'REMBOURSEMENT') {
       const s = await soldeFournisseur(fournisseurRef, session);
       if (montantM > toM(s.credit)) throw new AppError(`Remboursement (${fromM(montantM)}) supérieur au crédit chez ce fournisseur (${s.credit})`);

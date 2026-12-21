@@ -32,6 +32,30 @@ const reglementFournisseurSchema = new mongoose.Schema({
   motifAnnulation: { type: String, trim: true, default: '' },
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   annuleLe: { type: Date, default: null },
+  // ✅ Cahier V1.9 §13 — traites et chèques émis au fournisseur
+  //   etatTitre : emis (préparé, pas encore remis : le crédit libre n'est pas encore couvert),
+  //   remis (remis au fournisseur, en attente du débit), debite (débit confirmé, définitif),
+  //   rejete / remplace (règlement annulé). null = ancien titre ou autre mode : définitif.
+  //   « à échéance » et « échu non débité » se calculent avec la date d'échéance.
+  etatTitre: { type: String, enum: ['emis', 'remis', 'debite', 'rejete', 'remplace', null], default: null },
+  banque: { type: String, trim: true, default: '' },
+  compteBancaire: { type: String, trim: true, default: '' }, // compte débité (texte libre)
+  dateEmission: { type: Date, default: null },
+  dateRemise: { type: Date, default: null },
+  dateDebit: { type: Date, default: null },
+  dateRejet: { type: Date, default: null },
+  motifRejet: { type: String, trim: true, default: '' },
+  remplacePar: { type: mongoose.Schema.Types.ObjectId, ref: 'ReglementFournisseur', default: null },
+  remplaceTitre: { type: mongoose.Schema.Types.ObjectId, ref: 'ReglementFournisseur', default: null },
+  // ✅ Avance payée au fournisseur sans facture (pas de réception) : diminue ce que je lui dois
+  avance: { type: Boolean, default: false },
+  suiviTitre: [{
+    _id: false,
+    date: { type: Date, default: Date.now },
+    etat: { type: String, trim: true },
+    note: { type: String, trim: true, default: '' },
+    par: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  }],
 }, { timestamps: true });
 
 reglementFournisseurSchema.plugin(tenantPlugin, { scope: 'boutique', requireBoutique: true });

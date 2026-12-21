@@ -19,7 +19,7 @@ const DEFAULTS = {
   commerce: {
     raisonSociale: '', matriculeFiscal: '', registreCommerce: '', adresse: '', telephone: '', telephone2: '',
     email: '', rib: '', piedPage: '', timbreFiscal: 1, validiteDevisJours: 15, delaiPaiementJours: 0,
-    caisseObligatoire: false, fournisseursHorsCaisse: false, prixTTC: true, modeComplet: false,
+    caisseObligatoire: false, fournisseursHorsCaisse: false, titresDansPlafond: false, prixTTC: true, modeComplet: false,
   },
   rappelRetard: { actif: true, intervalleMinutes: 5, tous: true, utilisateurs: [] },
 };

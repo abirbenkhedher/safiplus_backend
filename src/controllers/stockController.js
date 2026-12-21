@@ -290,11 +290,11 @@ exports.getAll = async (req, res) => {
     const figes = new Set((await MouvementStock.distinct('stock', {
       stock: { $in: filtered.map((s) => s._id) }, type: { $ne: 'CREATION' },
     })).map(String));
-    // ✅ Quantités vendues sur la période choisie (?vendusDu&vendusAu)
-    const vendus = (req.query.vendusDu || req.query.vendusAu)
-      ? await require('../services/stockVendusService').quantitesVendues(filtered.map((s) => s._id), req.query) : null;
+    // ✅ Cahier V1.9 §1 : quantités vendues sur la période (?vendusDu&vendusAu), portée ?vendusBoutique
+    const vendus = (req.query.vendusDu || req.query.vendusAu || req.query.vendusBoutique)
+      ? await require('../services/stockVendusService').quantitesVendues(filtered, req.query) : null;
     const data = filtered.map((s) => {
-      const obj = { ...s, tvaVerrouillee: figes.has(String(s._id)), ...(vendus ? { vendus: vendus.get(String(s._id)) || { vendu: 0, reparation: 0 } } : {}) };
+      const obj = { ...s, tvaVerrouillee: figes.has(String(s._id)), ...(vendus ? { vendus: vendus.get(String(s._id)) || { vendu: 0 } } : {}) };
       let etatCalc = 'ok';
       if (s.quantite === 0) etatCalc = 'rupture';
       else if (s.quantite <= s.seuilAlerte) etatCalc = 'faible';
@@ -303,6 +303,7 @@ exports.getAll = async (req, res) => {
 
     res.json({ success: true, data });
   } catch (error) {
+    if (error instanceof AppError) return res.status(error.statusCode || error.status || 400).json({ success: false, message: error.message });
     logger.error('Erreur getAll stock:', error);
     res.status(500).json({ success: false, message: 'Erreur lors du chargement' });
   }
@@ -560,7 +561,7 @@ exports.update = async (req, res) => {
     // ✅ « Modifier tous les champs » (ADMIN ou permission stock_modifier_tout) :
     //    classement, TVA même figée, CMP (historisé). Sinon ces champs sont ignorés / refusés comme avant.
     const peutTout = ['ADMIN', 'SUPER_ADMIN'].includes(req.user.role) || (req.user.permissions || []).includes('stock_modifier_tout');
-    const avantTout = { categorie: stock.categorie, typeArticle: stock.typeArticle, objet: stock.objet, marque: stock.marque, modele: stock.modele, qualite: stock.qualite, cmp: stock.cmp, tauxTVA: stock.tauxTVA };
+    const avantTout = { categorie: stock.categorie, typeArticle: stock.typeArticle, objet: stock.objet, marque: stock.marque, modele: stock.modele, qualite: stock.qualite, cmp: stock.cmp, tauxTVA: stock.tauxTVA, prixVente: stock.prixVente, prixIndicatif: stock.prixIndicatif }; // ✅ V1.9 §3 : prix suivis
     if (peutTout) {
       const refs = [['categorie', Categorie, true], ['typeArticle', TypeArticle, true], ['objet', Objet, false], ['marque', Marque, false], ['modele', Modele, false]];
       for (const [champ, Modele_, obligatoire] of refs) {

@@ -65,6 +65,19 @@ const depenseSchema = new mongoose.Schema({
   timbreFiscal: { type: Number, default: 0, min: 0 },
   dateEcheance: { type: Date, default: null },
   conditionsPaiement: { type: String, trim: true, default: '' },
+  // ✅ Règlement saisi AVEC la facture d'achat (à crédit) : acompte payé maintenant, ou traite /
+  //    chèque pour toute la facture (montant null = tout le reste). Créé à la validation comme un
+  //    règlement fournisseur affecté à la facture (traite / chèque suivi jusqu'au débit).
+  reglementSaisi: {
+    montant: { type: Number, default: null, min: 0 },
+    mode: { type: String, enum: ['ESPECES', 'CHEQUE', 'TRAITE', 'VIREMENT', 'CARTE', null], default: null },
+    reference: { type: String, trim: true, default: '' },
+    banque: { type: String, trim: true, default: '' },
+    compteBancaire: { type: String, trim: true, default: '' },
+    dateEcheance: { type: Date, default: null },
+    nonRemis: { type: Boolean, default: false },
+    reglement: { type: mongoose.Schema.Types.ObjectId, ref: 'ReglementFournisseur', default: null },
+  },
   // Statut : les dépenses simples sont validées à la saisie (comportement existant)
   statut: {
     type: String,
