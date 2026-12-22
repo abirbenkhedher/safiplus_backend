@@ -69,6 +69,8 @@ const stockSchema = new mongoose.Schema({
   //    Même base que les prix de la boutique (TTC par défaut). null = ancien
   //    article : on reprend prixIndicatif.
   prixVente: { type: Number, default: null, min: 0 },
+  // ✅ Prix de GROS (même base que le prix de vente) : appliqué aux clients « revendeur ». null = pas de prix de gros.
+  prixGros: { type: Number, default: null, min: 0 },
   observation: { type: String, trim: true, default: '' },
 
   // ============================================================

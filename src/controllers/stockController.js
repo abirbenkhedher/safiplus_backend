@@ -301,7 +301,8 @@ exports.getAll = async (req, res) => {
       return { ...obj, etat: etatCalc };
     });
 
-    res.json({ success: true, data });
+    // ✅ Prix promotionnel en cours (affiché dans la liste, proposé à la vente)
+    res.json({ success: true, data: await require('../services/promotionService').enrichir(data) });
   } catch (error) {
     if (error instanceof AppError) return res.status(error.statusCode || error.status || 400).json({ success: false, message: error.message });
     logger.error('Erreur getAll stock:', error);
@@ -480,6 +481,7 @@ exports.create = async (req, res) => {
       seuilAlerte: Number(seuilAlerte) || 2,
       prixIndicatif: Number(prixIndicatif) || 0,
       prixVente: vide(req.body.prixVente) ? null : Number(req.body.prixVente),
+      prixGros: vide(req.body.prixGros) ? null : Number(req.body.prixGros), // ✅ clients revendeurs
       observation: observation || '',
       // ✅ Fiche article
       code: code ? String(code).trim().toUpperCase() : null,
@@ -561,7 +563,7 @@ exports.update = async (req, res) => {
     // ✅ « Modifier tous les champs » (ADMIN ou permission stock_modifier_tout) :
     //    classement, TVA même figée, CMP (historisé). Sinon ces champs sont ignorés / refusés comme avant.
     const peutTout = ['ADMIN', 'SUPER_ADMIN'].includes(req.user.role) || (req.user.permissions || []).includes('stock_modifier_tout');
-    const avantTout = { categorie: stock.categorie, typeArticle: stock.typeArticle, objet: stock.objet, marque: stock.marque, modele: stock.modele, qualite: stock.qualite, cmp: stock.cmp, tauxTVA: stock.tauxTVA, prixVente: stock.prixVente, prixIndicatif: stock.prixIndicatif }; // ✅ V1.9 §3 : prix suivis
+    const avantTout = { categorie: stock.categorie, typeArticle: stock.typeArticle, objet: stock.objet, marque: stock.marque, modele: stock.modele, qualite: stock.qualite, cmp: stock.cmp, tauxTVA: stock.tauxTVA, prixVente: stock.prixVente, prixIndicatif: stock.prixIndicatif, prixGros: stock.prixGros }; // ✅ V1.9 §3 : prix suivis
     if (peutTout) {
       const refs = [['categorie', Categorie, true], ['typeArticle', TypeArticle, true], ['objet', Objet, false], ['marque', Marque, false], ['modele', Modele, false]];
       for (const [champ, Modele_, obligatoire] of refs) {
@@ -652,6 +654,9 @@ exports.update = async (req, res) => {
     if (prixIndicatif !== undefined) stock.prixIndicatif = Number(prixIndicatif);
     if (req.body.prixVente !== undefined) {
       stock.prixVente = req.body.prixVente === null || req.body.prixVente === '' ? null : Number(req.body.prixVente);
+    }
+    if (req.body.prixGros !== undefined) {
+      stock.prixGros = req.body.prixGros === null || req.body.prixGros === '' ? null : Number(req.body.prixGros);
     }
     if (observation !== undefined) stock.observation = observation;
 
@@ -1026,7 +1031,7 @@ exports.transfert = async (req, res) => {
           [dst] = await Stock.create([{
             ...combo, designation: src.designation || null, reference: src.reference || '', code: src.code || null,
             boutique: boutiqueDestination, quantite: 0, seuilAlerte: src.seuilAlerte,
-            prixIndicatif: src.prixIndicatif, prixVente: src.prixVente, tauxTVA: src.tauxTVA, unite: src.unite,
+            prixIndicatif: src.prixIndicatif, prixVente: src.prixVente, prixGros: src.prixGros ?? null, tauxTVA: src.tauxTVA, unite: src.unite,
             catalogue: src.catalogue || null, tvaSource: src.tvaSource || null, // ✅ §2.8 la copie suit la même catégorie TVA
             commissionActive: src.commissionActive, usage: src.usage || 'reparation', createdBy: userId,
           }], so(session));

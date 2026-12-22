@@ -59,6 +59,8 @@ const reglementSchema = new mongoose.Schema({
     }],
   }],
   montantAffecte: { type: Number, default: 0 },
+  // ✅ Cahier V1.9 §14 : règlement d'un ancien solde (créance sans document) ; montantAffecte = montant
+  ancienSolde: { type: mongoose.Schema.Types.ObjectId, ref: 'AncienSolde', default: null, index: true },
 
   statut: { type: String, enum: ['valide', 'annule'], default: 'valide', index: true },
   motifAnnulation: { type: String, trim: true, default: '' },

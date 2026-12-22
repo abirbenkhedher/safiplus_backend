@@ -33,7 +33,9 @@
     "test:vendus": "node scripts/testTout.js vendus",
     "test:compte": "node scripts/testTout.js compte",
     "test:comptefournisseur": "node scripts/testTout.js comptefournisseur",
-    "test:boutiquesarticle": "node scripts/testTout.js boutiquesarticle"
+    "test:anciens": "node scripts/testTout.js anciens",
+    "test:boutiquesarticle": "node scripts/testTout.js boutiquesarticle",
+    "test:promotions": "node scripts/testTout.js promotions"
   },
   "keywords": [],
   "author": "",

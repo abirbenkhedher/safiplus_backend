@@ -14,7 +14,7 @@ const { AppError } = require('../utils/appError');
 // Seulement les boutiques auxquelles l'utilisateur a accès.
 // ============================================================
 const CHAMPS_COPIES = ['categorie', 'objet', 'typeArticle', 'marque', 'modele', 'qualite', 'designation', 'reference', 'code',
-  'unite', 'prixVente', 'prixIndicatif', 'tauxTVA', 'tvaSource', 'usage', 'seuilAlerte', 'catalogue', 'commissionActive', 'observation',
+  'unite', 'prixVente', 'prixGros', 'prixIndicatif', 'tauxTVA', 'tvaSource', 'usage', 'seuilAlerte', 'catalogue', 'commissionActive', 'observation',
   'cmp', 'dernierCoutAchat', 'coutManuel']; // ✅ même coût que la fiche d'origine
 
 const autorisees = () => (getTenant()?.allowed || []).map(String);

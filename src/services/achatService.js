@@ -496,13 +496,19 @@ const soldeFournisseur = async (fournisseurRef, session = null) => {
   const fs = await facturesFournisseur(fournisseurRef, session);
   const resteM = fs.reduce((s, f) => s + toM(infosFacture(f).reste), 0);
   const aPayerM = fs.reduce((s, f) => s + Math.max(0, toM(infosFacture(f).reste)), 0);
-  const soldeM = resteM + await remboursementsRecusM(fournisseurRef, session);
-  return { solde: fromM(soldeM), aPayer: fromM(aPayerM), credit: fromM(Math.max(0, -soldeM)), factures: fs };
+  // ✅ Cahier V1.9 §14 : anciennes dettes sans document (reste à payer)
+  const anciens = (await require('./ancienSoldeService').parTiers('fournisseur', [fournisseurRef], session)).get(String(fournisseurRef)) || [];
+  const ancienM = anciens.reduce((s, a) => s + require('./ancienSoldeService').resteM(a), 0);
+  const soldeM = resteM + ancienM + await remboursementsRecusM(fournisseurRef, session);
+  return { solde: fromM(soldeM), aPayer: fromM(aPayerM + Math.max(0, ancienM)), ancien: fromM(ancienM), credit: fromM(Math.max(0, -soldeM)), factures: fs };
 };
 
 /** « Ce que je dois aux fournisseurs » : un résumé par fournisseur (solde ≠ 0). */
 const dettes = async () => {
-  const ids = await Depense.distinct('fournisseurRef', { type: 'ACHAT', statut: 'validee', isDeleted: false, fournisseurRef: { $ne: null } });
+  const ids = [
+    ...await Depense.distinct('fournisseurRef', { type: 'ACHAT', statut: 'validee', isDeleted: false, fournisseurRef: { $ne: null } }),
+    ...await require('../models/AncienSolde').distinct('fournisseurRef', { tiers: 'fournisseur', statut: 'valide' }),
+  ];
   // ✅ Livraisons reçues pas encore facturées (réceptions) : dette à venir, affichée à part
   const nonFacture = await nonFactureParFournisseur();
   const tous = [...new Set([...ids.map(String), ...nonFacture.keys()])];
@@ -582,6 +588,15 @@ const creerReglement = async (body, userId) => {
       reg.dateRemise = emis ? null : reg.date;
       reg.suiviTitre = [{ date: new Date(), etat: emis ? 'emis' : 'remis', note: emis ? 'Émis, pas encore remis au fournisseur' : 'Remis au fournisseur', par: userId }];
     }
+    if (sens === 'PAIEMENT' && body.ancienSolde) {
+      // ✅ Cahier V1.9 §14 : paiement d'une ancienne dette sans document
+      if (body.avance === true || (Array.isArray(body.affectations) && body.affectations.length)) throw new AppError("Le paiement d'un ancien solde ne s'affecte pas à une facture");
+      await require('./ancienSoldeService').imputer(session, body.ancienSolde, montantM, { tiers: 'fournisseur', tiersId: fournisseurRef, boutique });
+      reg.ancienSolde = body.ancienSolde;
+      await reg.save(so(session));
+      return reg;
+    }
+    if (body.ancienSolde) throw new AppError("Un ancien solde se règle par un paiement au fournisseur");
     if (sens === 'PAIEMENT' && body.avance === true) {
       // Avance sans facture : aucune affectation, déduite du solde du fournisseur
       if (Array.isArray(body.affectations) && body.affectations.length) throw new AppError('Une avance ne s\'affecte pas à une facture');
@@ -637,6 +652,7 @@ const annulerReglement = async (id, motif) => {
     for (const a of reg.affectations) {
       await Depense.updateOne({ _id: a.depense }, { $inc: { montantRegle: -a.montant } }, so(session));
     }
+    if (reg.ancienSolde) await require('./ancienSoldeService').desimputer(session, reg.ancienSolde, reg.montant);
     return reg;
   });
 };

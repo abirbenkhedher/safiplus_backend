@@ -36,7 +36,7 @@ const nonAffecteM = (r) => toM(r.montant) - (r.affectations || []).reduce((t, a)
 
 const vide = (id) => ({
   fournisseur: String(id), achatsM: 0, avoirsM: 0, soldeM: 0, emisM: 0, traitesM: 0, chequesM: 0, echuM: 0,
-  prochaineEcheance: null, nbDocumentsCredit: 0, dernierAchat: null, dernierReglement: null, nonFactureM: 0,
+  prochaineEcheance: null, nbDocumentsCredit: 0, dernierAchat: null, dernierReglement: null, nonFactureM: 0, anciensM: 0,
 });
 
 /** Map fournisseurId → compte (millimes). ids absent = tous. */
@@ -44,8 +44,10 @@ const calculer = async (ids = null) => {
   const par = ids ? { fournisseurRef: { $in: ids } } : { fournisseurRef: { $ne: null } };
   const [facts, regs] = await Promise.all([
     Depense.find({ type: 'ACHAT', statut: 'validee', isDeleted: false, ...par }).select('fournisseurRef montant montantAvoirs montantRegle paiementDiffere dateDepense dateEcheance').lean(),
-    ReglementFournisseur.find({ statut: 'valide', ...par }).select('fournisseurRef sens mode montant affectations etatTitre statut dateEcheance date avance reception').lean(),
+    ReglementFournisseur.find({ statut: 'valide', ...par }).select('fournisseurRef sens mode montant affectations etatTitre statut dateEcheance date avance reception ancienSolde').lean(),
   ]);
+  const AS = require('./ancienSoldeService');
+  const anciens = [...(await AS.parTiers('fournisseur', ids)).values()].flat();
   const m = new Map();
   const get = (id) => { const k = String(id); if (!m.has(k)) m.set(k, vide(k)); return m.get(k); };
   const auj = debutJour();
@@ -72,10 +74,22 @@ const calculer = async (ids = null) => {
     else if (r.avance && !r.reception) x.soldeM -= nonAffecteM(r);
     x.dernierReglement = maxDate(x.dernierReglement, r.date);
     // Titre émis pas encore remis : ne couvre rien (rajouté au crédit libre)
-    if (estEmis(r)) x.emisM += r.avance ? toM(r.montant) : (r.affectations || []).reduce((t, a) => t + toM(a.montant), 0);
+    if (estEmis(r)) x.emisM += r.avance || r.ancienSolde ? toM(r.montant) : (r.affectations || []).reduce((t, a) => t + toM(a.montant), 0);
     if (estTitreEnAttente(r)) {
       if (r.mode === 'TRAITE') x.traitesM += toM(r.montant); else x.chequesM += toM(r.montant);
       if (r.dateEcheance && new Date(r.dateEcheance) >= auj) x.prochaineEcheance = minDate(x.prochaineEcheance, r.dateEcheance);
+    }
+  }
+  // ✅ V1.9 §14 : anciennes dettes sans document
+  for (const a of anciens) {
+    const x = get(a.fournisseurRef);
+    const resteM = AS.resteM(a);
+    x.soldeM += resteM;
+    x.anciensM += a.sens === 'DIMINUE' ? -toM(a.montant) : toM(a.montant);
+    if (resteM > 0) {
+      x.nbDocumentsCredit += 1;
+      if (a.dateEcheance && new Date(a.dateEcheance) < auj) x.echuM += resteM;
+      else if (a.dateEcheance) x.prochaineEcheance = minDate(x.prochaineEcheance, a.dateEcheance);
     }
   }
   // Reçu, pas encore facturé (information à part)
@@ -98,7 +112,8 @@ const formater = (x) => {
     achats: fromM(x.achatsM),
     avoirs: fromM(x.avoirsM),
     // Règlements définitifs = acheté, moins avoirs, moins ce qui reste dû ou couvert par un titre
-    regle: fromM(x.achatsM - x.avoirsM - creditLibreM - titresM + avanceM),
+    regle: fromM(x.achatsM + (x.anciensM || 0) - x.avoirsM - creditLibreM - titresM + avanceM),
+    anciensSoldes: fromM(x.anciensM || 0), // ✅ §14 : repris sans document (net des régularisations)
     traites: fromM(x.traitesM),
     cheques: fromM(x.chequesM),
     creditLibre: fromM(creditLibreM),
@@ -160,10 +175,12 @@ const detailPortee = async (id) => {
       .populate('lignes.stock', 'reference code').populate('createdBy', 'username firstName lastName').sort({ dateDepense: -1 }).lean(),
     ReglementFournisseur.find({ fournisseurRef: id }).populate('createdBy', 'username firstName lastName')
       .populate('affectations.depense', 'numero factureNumero boutique').populate('reception', 'numero')
-      .populate('remplacePar remplaceTitre', 'numero reference mode').sort({ date: 1, createdAt: 1 }).lean(),
+      .populate('remplacePar remplaceTitre', 'numero reference mode').populate('ancienSolde', 'numero').sort({ date: 1, createdAt: 1 }).lean(),
     AvoirFournisseur.find({ fournisseurRef: id }).populate('facture', 'numero factureNumero').sort({ date: -1 }).lean(),
   ]);
-  const bouts = new Map((await Boutique.find({ _id: { $in: [...facts, ...regs, ...avoirs].map((x) => x.boutique).filter(Boolean) } }).select('nom').lean()).map((b) => [String(b._id), b.nom]));
+  const AS = require('./ancienSoldeService');
+  const anciens = await AS.historique('fournisseur', id);
+  const bouts = new Map((await Boutique.find({ _id: { $in: [...facts, ...regs, ...avoirs, ...anciens].map((x) => x.boutique).filter(Boolean) } }).select('nom').lean()).map((b) => [String(b._id), b.nom]));
   const bn = (x) => bouts.get(String(x)) || '';
 
   // Part des titres (remis non débités / émis) sur chaque facture
@@ -179,6 +196,14 @@ const detailPortee = async (id) => {
       t.echeance = minDate(t.echeance, r.dateEcheance);
       parFacture.set(k, t);
     });
+    if (r.ancienSolde) {
+      const k = String(r.ancienSolde?._id || r.ancienSolde);
+      const t = parFacture.get(k) || { traitesM: 0, chequesM: 0, emisM: 0, echeance: null };
+      if (emis) t.emisM += toM(r.montant);
+      else if (r.mode === 'TRAITE') t.traitesM += toM(r.montant); else t.chequesM += toM(r.montant);
+      t.echeance = minDate(t.echeance, r.dateEcheance);
+      parFacture.set(k, t);
+    }
   });
 
   const documents = facts.map((f) => {
@@ -202,7 +227,25 @@ const detailPortee = async (id) => {
     };
   });
 
-  const nomsDocs = (r) => (r.affectations || []).map((a) => a.depense?.numero).filter(Boolean);
+  // ✅ V1.9 §14 : anciennes dettes sans document
+  for (const a of anciens) {
+    const t = parFacture.get(String(a._id)) || { traitesM: 0, chequesM: 0, emisM: 0, echeance: null };
+    const diminue = a.sens === 'DIMINUE';
+    const resteM = Math.max(0, AS.resteM(a));
+    const libreM = a.statut === 'valide' && !diminue ? resteM + t.emisM : 0;
+    documents.push({
+      _id: a._id, source: 'AncienSolde', type: 'ANCIEN_SOLDE', libelleType: AS.LIBELLES[a.type], date: a.dateOrigine, numero: a.numero,
+      factureNumero: a.referenceExterne || '', boutique: bn(a.boutique), total: diminue ? -a.montant : a.montant, avoirs: 0,
+      regle: diminue ? 0 : fromM(Math.max(0, toM(a.montantRegle) - t.traitesM - t.chequesM - t.emisM)),
+      traites: fromM(t.traitesM), cheques: fromM(t.chequesM), creditLibre: fromM(libreM),
+      echeance: t.echeance || a.dateEcheance || null, echeanceFacture: a.dateEcheance || null, motif: a.motif, observation: a.observation || '', sens: a.sens, statutAncien: a.statut,
+      statut: a.statut === 'annule' ? 'Annulé' : diminue ? 'Régularisation (diminution)' : libreM > 0 ? (a.dateEcheance && new Date(a.dateEcheance) < debutJour() ? 'En retard' : 'Crédit libre') : (t.traitesM + t.chequesM > 0 ? 'Couverte par titre' : 'Soldée'),
+      par: nomUser(a.createdBy), lignes: [],
+    });
+  }
+  documents.sort((a, b) => new Date(b.date) - new Date(a.date));
+
+  const nomsDocs = (r) => [...(r.affectations || []).map((a) => a.depense?.numero), r.ancienSolde?.numero].filter(Boolean);
   const reglements = regs.map((r) => {
     const titre = TITRES.includes(r.mode) && r.sens !== 'REMBOURSEMENT' && !!r.etatTitre;
     const st = titre ? statutTitre(r) : (r.statut === 'annule' ? 'annule' : 'valide');
@@ -237,7 +280,7 @@ const detailPortee = async (id) => {
   // Échéances : titres à débiter / émis, factures dues
   const echeances = [];
   regs.filter((r) => estTitreEnAttente(r) || estEmis(r)).forEach((r) => echeances.push({ date: r.dateEcheance, type: r.mode === 'TRAITE' ? 'Traite' : 'Chèque', numero: r.reference || r.numero, montant: r.montant, documents: nomsDocs(r), statut: STATUTS[statutTitre(r)], boutique: bn(r.boutique), banque: r.banque || '' }));
-  documents.filter((d) => d.creditLibre > 0).forEach((d) => echeances.push({ date: d.echeanceFacture, type: 'Crédit libre', numero: d.numero, montant: d.creditLibre, documents: [d.numero], statut: d.statut, boutique: d.boutique }));
+  documents.filter((d) => d.creditLibre > 0).forEach((d) => echeances.push({ date: d.echeanceFacture, type: d.source === 'AncienSolde' ? 'Ancien solde' : 'Crédit libre', numero: d.numero, montant: d.creditLibre, documents: [d.numero], statut: d.statut, boutique: d.boutique }));
   echeances.sort((a, b) => (a.date ? new Date(a.date) : 8.64e15) - (b.date ? new Date(b.date) : 8.64e15));
 
   // §15 Relevé chronologique : crédit libre, titres non débités, total dû
@@ -247,6 +290,12 @@ const detailPortee = async (id) => {
     const base = { document: f.numero, boutique: bn(f.boutique) };
     push(f.dateDepense, `Achat ${f.numero}${f.factureNumero ? ` (facture ${f.factureNumero})` : ''} de ${fromM(toM(f.montant))}`, toM(f.montant), 0, base);
     if (!f.paiementDiffere) push(f.dateDepense, `Payé comptant, ${fromM(toM(f.montant))}`, -toM(f.montant), 0, base);
+  }
+  for (const a of anciens) {
+    const m = a.sens === 'DIMINUE' ? -toM(a.montant) : toM(a.montant);
+    const base = { document: a.numero, boutique: bn(a.boutique), par: nomUser(a.createdBy) };
+    push(a.dateOrigine, `${AS.libelle(a)}${a.sens === 'DIMINUE' ? ' (diminution)' : ''} : ${a.motif}, ${fromM(Math.abs(m))}`, m, 0, base);
+    if (a.statut === 'annule') push(a.annuleLe || a.dateOrigine, `Annulation ${a.numero}${a.motifAnnulation ? ` : ${a.motifAnnulation}` : ''}`, -m, 0, base);
   }
   for (const v of avoirs) push(v.date, `${v.nature === 'retour' ? 'Retour' : 'Avoir'} ${v.numero}${v.facture?.numero ? ` (${v.facture.numero})` : ''}, ${fromM(toM(v.montant))}`, -toM(v.montant), 0, { document: v.numero, boutique: bn(v.boutique) });
   const MODES_TXT = { ESPECES: 'Espèces versées', VIREMENT: 'Virement', CARTE: 'Carte bancaire', CHEQUE: 'Chèque', TRAITE: 'Traite' };
@@ -293,6 +342,7 @@ const detailPortee = async (id) => {
 
   return {
     compte, documents, reglements, echeances, releve,
+    anciensSoldes: anciens.map((a) => AS.formater(a, nomUser)),
     avoirs: avoirs.map((v) => ({ _id: v._id, date: v.date, numero: v.numero, nature: v.nature, facture: v.facture?.numero || '', factureNumero: v.facture?.factureNumero || '', motif: v.motif, montant: v.montant, boutique: bn(v.boutique) })),
     articles: [...articles.values()].map((a) => ({ ...a, total: fromM(a.totalM), totalM: undefined })).sort((a, b) => new Date(b.dernier) - new Date(a.dernier)),
   };
@@ -364,7 +414,7 @@ const excelReleve = (data, q = {}) => {
 // §16 — Tableau des dettes et échéances fournisseurs
 // ------------------------------------------------------------
 const STATUTS_ECH = { echu: 'Échu', aujourdhui: "Aujourd'hui", a_venir: 'À venir', sans_echeance: 'Sans échéance' };
-const TYPES_ECH = { TRAITE: 'Traite', CHEQUE: 'Chèque', CREDIT: 'Crédit libre' };
+const TYPES_ECH = { TRAITE: 'Traite', CHEQUE: 'Chèque', CREDIT: 'Crédit libre', ANCIEN: 'Ancien solde' };
 const jour = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };
 const statutDate = (date, auj) => { if (!date) return 'sans_echeance'; const d = jour(date); if (d < auj) return 'echu'; return d.getTime() === auj.getTime() ? 'aujourdhui' : 'a_venir'; };
 
@@ -374,20 +424,27 @@ const echeances = async (q = {}) => dansPortee(q.boutique, async () => {
   const [facts, regs] = await Promise.all([
     Depense.find({ type: 'ACHAT', statut: 'validee', isDeleted: false, paiementDiffere: true, ...par }).select('numero factureNumero fournisseurRef montant montantAvoirs montantRegle paiementDiffere dateDepense dateEcheance boutique').lean(),
     ReglementFournisseur.find({ statut: 'valide', sens: 'PAIEMENT', mode: { $in: TITRES }, etatTitre: { $in: ['emis', 'remis'] }, ...par })
-      .select('numero reference fournisseurRef mode montant banque compteBancaire dateEcheance etatTitre statut boutique affectations date avance').populate('affectations.depense', 'numero').lean(),
+      .select('numero reference fournisseurRef mode montant banque compteBancaire dateEcheance etatTitre statut boutique affectations date avance ancienSolde').populate('affectations.depense', 'numero').populate('ancienSolde', 'numero').lean(),
   ]);
+  const AS = require('./ancienSoldeService');
+  const anciens = [...(await AS.parTiers('fournisseur', idF ? [idF] : null)).values()].flat();
   const auj = jour(new Date());
   const emis = new Map();
   regs.filter(estEmis).forEach((r) => (r.affectations || []).forEach((a) => emis.set(String(a.depense?._id || a.depense), (emis.get(String(a.depense?._id || a.depense)) || 0) + toM(a.montant))));
   let lignes = [];
   regs.forEach((r) => {
     const st = statutTitre(r);
-    lignes.push({ _id: r._id, type: r.mode, date: r.dateEcheance || null, montantM: toM(r.montant), fournisseur: String(r.fournisseurRef), numero: r.reference || r.numero, documents: (r.affectations || []).map((a) => a.depense?.numero).filter(Boolean), boutique: String(r.boutique || ''), banque: r.banque || '', compteBancaire: r.compteBancaire || '', etatTitre: st, libelleEtat: STATUTS[st], statut: statutDate(r.dateEcheance, auj) });
+    lignes.push({ _id: r._id, type: r.mode, date: r.dateEcheance || null, montantM: toM(r.montant), fournisseur: String(r.fournisseurRef), numero: r.reference || r.numero, documents: [...(r.affectations || []).map((a) => a.depense?.numero), r.ancienSolde?.numero].filter(Boolean), boutique: String(r.boutique || ''), banque: r.banque || '', compteBancaire: r.compteBancaire || '', etatTitre: st, libelleEtat: STATUTS[st], statut: statutDate(r.dateEcheance, auj) });
   });
   facts.forEach((f) => {
     const libreM = resteFactureM(f); // un titre émis (pas encore remis) est listé à part, à sa date
     if (libreM <= 0) return;
     lignes.push({ _id: f._id, type: 'CREDIT', date: f.dateEcheance || null, montantM: libreM, fournisseur: String(f.fournisseurRef), numero: f.numero, documents: [f.factureNumero].filter(Boolean), boutique: String(f.boutique || ''), banque: '', compteBancaire: '', statut: statutDate(f.dateEcheance, auj), dateDocument: f.dateDepense });
+  });
+  anciens.forEach((a) => {
+    const resteM = AS.resteM(a);
+    if (resteM <= 0) return;
+    lignes.push({ _id: a._id, type: 'ANCIEN', date: a.dateEcheance || null, montantM: resteM, fournisseur: String(a.fournisseurRef), numero: a.numero, documents: [a.referenceExterne].filter(Boolean), boutique: String(a.boutique || ''), banque: '', compteBancaire: '', statut: statutDate(a.dateEcheance, auj), dateDocument: a.dateOrigine });
   });
   lignes = lignes.filter((l) => {
     if (q.banque && !l.banque.toLowerCase().includes(String(q.banque).toLowerCase())) return false;
@@ -413,7 +470,7 @@ const echeances = async (q = {}) => dansPortee(q.boutique, async () => {
   const bouts = new Map((await Boutique.find({ _id: { $in: [...new Set(lignes.map((l) => l.boutique).filter(Boolean))] } }).select('nom').lean()).map((b) => [String(b._id), b.nom]));
   return {
     kpis: {
-      creditLibre: fromM(somme((l) => l.type === 'CREDIT')), traites: fromM(somme((l) => l.type === 'TRAITE')), cheques: fromM(somme((l) => l.type === 'CHEQUE')),
+      creditLibre: fromM(somme((l) => l.type === 'CREDIT' || l.type === 'ANCIEN')), traites: fromM(somme((l) => l.type === 'TRAITE')), cheques: fromM(somme((l) => l.type === 'CHEQUE')),
       engagementTotal: fromM(somme(() => true)), avance: fromM(avanceM), echu: fromM(somme((l) => l.statut === 'echu')), sansEcheance: fromM(somme((l) => !l.date)),
       nbFournisseurs: new Set(lignes.map((l) => l.fournisseur)).size, nbLignes: lignes.length,
     },

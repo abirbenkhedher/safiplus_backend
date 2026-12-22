@@ -109,6 +109,8 @@ const SYNONYMES = [
   [/^(acompt|avanc|tasbi9|تسبقة|partiel)/, 'acompte avance'],
   [/^(vendu|qte|quantit|kadech.?tba3|تباع)/, 'quantite vendue'],
   [/^(transf|na9l|نقل|ba3th|بعث)/, 'bon transfert boutiques'],
+  [/^(ancien|9dim|qdim|قديم|ouvertur|reprise|carnet|kona[sš]|كناش|regulari)/, 'ancien solde ouverture'],
+  [/^(tri$|trie|ordre|position|mobil|double.?clic|dbl.?clic|consult)/, 'liste position consulter mobile'],
 ];
 const PAGE_MOTS = {
   '/comptoir': 'vendre comptoir', '/ventes': 'facture devis', '/reglements': 'encaisser doit', '/stock': 'produit stock',

@@ -55,6 +55,10 @@ const ligneSchema = new mongoose.Schema({
   origineDocument: { type: mongoose.Schema.Types.ObjectId, ref: 'DocumentVente', default: null },
   // ✅ Transformation partielle : _id de la ligne du document d'origine (devis / BC / BL)
   ligneOrigine: { type: mongoose.Schema.Types.ObjectId, default: null },
+  // ✅ Prix promotionnel : promotion appliquée et prix normal (base du document) au moment de la vente
+  promotion: { type: mongoose.Schema.Types.ObjectId, ref: 'Promotion', default: null },
+  prixNormal: { type: Number, default: null },
+  tarifGros: { type: Boolean, default: false }, // ✅ vendu au prix de gros (client revendeur)
 }, { _id: true });
 
 const documentVenteSchema = new mongoose.Schema({

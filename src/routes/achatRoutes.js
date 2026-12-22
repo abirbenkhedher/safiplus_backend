@@ -2,7 +2,9 @@ const express = require('express');
 const router = express.Router();
 const achats = require('../services/achatService');
 const { requireAuth } = require('../middleware/auth');
-const { requireAnyPermission } = require('../middleware/permissions');
+const { requireAnyPermission, requirePermission } = require('../middleware/permissions');
+// ✅ V1.9 §19 : annuler une opération validée = droit « operations_annuler » (comme côté client)
+const peutAnnuler = requirePermission('operations_annuler');
 const { idempotent } = require('../middleware/idempotency');
 const { logAction } = require('../services/historyService');
 
@@ -92,7 +94,7 @@ router.post('/reglements', requireAuth, canUse, idempotent, h(async (req, res) =
   await log(req, reg._id, 'CREATE', `Règlement fournisseur ${reg.numero} (${reg.sens}) : ${reg.montant} DT`);
   res.status(201).json({ success: true, message: `${reg.numero} enregistré`, data: reg });
 }));
-router.post('/reglements/:id/annuler', requireAuth, canUse, idempotent, h(async (req, res) => {
+router.post('/reglements/:id/annuler', requireAuth, canUse, peutAnnuler, idempotent, h(async (req, res) => {
   const reg = await achats.annulerReglement(req.params.id, req.body?.motif);
   await log(req, reg._id, 'CANCEL', `Règlement fournisseur ${reg.numero} annulé : ${reg.motifAnnulation}`);
   res.json({ success: true, message: `${reg.numero} annulé`, data: reg });
@@ -114,6 +116,17 @@ router.get('/fournisseurs/:id/compte', requireAuth, canUse, h(async (req, res) =
   const data = await comptesF.detail(req.params.id, req.query);
   if (req.query.format !== 'xlsx') return res.json({ success: true, data });
   return envoyerExcel(res, comptesF.excelReleve(data, req.query), `releve-${String(data.fournisseur.reference || data.fournisseur.nom || 'fournisseur').replace(/[^\w-]+/g, '_')}`);
+}));
+// ✅ Cahier V1.9 §14 : anciennes dettes sans document
+router.post('/fournisseurs/:id/anciens-soldes', requireAuth, canUse, idempotent, h(async (req, res) => {
+  const a = await require('../services/ancienSoldeService').creer('fournisseur', req.params.id, req.body || {}, req.user);
+  logAction({ entityType: 'Fournisseur', entityId: a.fournisseurRef, action: 'UPDATE', userId: req.user._id, req, comment: `Ancien solde ${a.numero} : ${a.montant} DT (${a.type}${a.sens === 'DIMINUE' ? ', diminution' : ''}) · ${a.motif}` }).catch(() => {});
+  res.status(201).json({ success: true, message: `${a.numero} enregistré`, data: a });
+}));
+router.post('/anciens-soldes/:id/annuler', requireAuth, canUse, peutAnnuler, idempotent, h(async (req, res) => {
+  const a = await require('../services/ancienSoldeService').annuler(req.params.id, req.body?.motif, req.user);
+  logAction({ entityType: 'Fournisseur', entityId: a.fournisseurRef, action: 'UPDATE', userId: req.user._id, req, comment: `Ancien solde ${a.numero} annulé : ${a.motifAnnulation}` }).catch(() => {});
+  res.json({ success: true, message: `${a.numero} annulé`, data: a });
 }));
 router.get('/echeances-fournisseurs', requireAuth, canUse, h(async (req, res) => {
   const r = await comptesF.echeances(req.query);

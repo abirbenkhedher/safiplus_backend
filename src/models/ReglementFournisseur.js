@@ -49,6 +49,8 @@ const reglementFournisseurSchema = new mongoose.Schema({
   remplaceTitre: { type: mongoose.Schema.Types.ObjectId, ref: 'ReglementFournisseur', default: null },
   // ✅ Avance payée au fournisseur sans facture (pas de réception) : diminue ce que je lui dois
   avance: { type: Boolean, default: false },
+  // ✅ Cahier V1.9 §14 : paiement d'une ancienne dette sans document (pas d'affectation)
+  ancienSolde: { type: mongoose.Schema.Types.ObjectId, ref: 'AncienSolde', default: null, index: true },
   suiviTitre: [{
     _id: false,
     date: { type: Date, default: Date.now },

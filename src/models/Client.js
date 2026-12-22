@@ -72,6 +72,11 @@ const clientSchema = new mongoose.Schema({
     trim: true,
     default: ''
   },
+  // ✅ Client revendeur : paie le prix de gros des articles qui en ont un
+  revendeur: {
+    type: Boolean,
+    default: false
+  },
   // ✅ Client technique des ventes comptoir sans client (un par organisation)
   comptoir: {
     type: Boolean,

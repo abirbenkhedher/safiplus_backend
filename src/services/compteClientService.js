@@ -43,11 +43,13 @@ const lireDonnees = async (ids = null) => {
   ]);
   const factures = docs.filter((d) => PAYABLES.includes(d.type));
   const infos = await infosPaiementMany(factures);
-  return { docs, factures, infos, regs, reps, occs };
+  // ✅ V1.9 §14 : anciennes créances sans document
+  const anciens = [...(await require('./ancienSoldeService').parTiers('client', ids)).values()].flat();
+  return { docs, factures, infos, regs, reps, occs, anciens };
 };
 
 const vide = (id) => ({
-  client: String(id), achatsM: 0, avoirsM: 0, soldeVentesM: 0, repResteM: 0, occResteM: 0,
+  client: String(id), achatsM: 0, avoirsM: 0, soldeVentesM: 0, repResteM: 0, occResteM: 0, ancienM: 0, anciensM: 0,
   traitesM: 0, chequesM: 0, echuM: 0, prochaineEcheance: null, nbDocumentsCredit: 0,
   dernierAchat: null, dernierReglement: null, vendeurs: new Set(), caissiers: new Set(),
 });
@@ -117,13 +119,29 @@ const calculer = async (ids = null) => {
       else x.prochaineEcheance = minDate(x.prochaineEcheance, e.date);
     }
   }
+
+  // ✅ V1.9 §14 : anciens soldes (reprise, crédit sans facture, régularisation)
+  const { resteM: resteAncienM } = require('./ancienSoldeService');
+  for (const a of d.anciens || []) {
+    const x = get(a.client);
+    const resteM = resteAncienM(a);
+    x.ancienM += resteM;
+    x.anciensM += a.sens === 'DIMINUE' ? -toM(a.montant) : toM(a.montant);
+    if (resteM > 0) {
+      x.nbDocumentsCredit += 1;
+      if (a.dateEcheance && new Date(a.dateEcheance) < aujourdhui) x.echuM += resteM;
+      else if (a.dateEcheance) x.prochaineEcheance = minDate(x.prochaineEcheance, a.dateEcheance);
+    }
+  }
   return m;
 };
 
 /** Compte lisible (dinars) : crédit libre, titres, créance totale, avance, état. */
 const formater = (x) => {
-  const libreVentesM = Math.max(0, x.soldeVentesM);
-  const avanceM = Math.max(0, -x.soldeVentesM);
+  // Anciens soldes (§14) comptés avec les ventes : une avance les couvre, une régularisation en trop devient une avance
+  const baseM = x.soldeVentesM + (x.ancienM || 0);
+  const libreVentesM = Math.max(0, baseM);
+  const avanceM = Math.max(0, -baseM);
   const creditLibreM = libreVentesM + x.repResteM + x.occResteM;
   const titresM = x.traitesM + x.chequesM;
   const etat = creditLibreM > 0 ? (x.echuM > 0 ? 'retard' : 'credit')
@@ -132,7 +150,8 @@ const formater = (x) => {
     achats: fromM(x.achatsM),
     avoirs: fromM(x.avoirsM),
     // Encaissements définitifs = ce qui a été acheté et n'est plus dû ni couvert par un titre
-    encaisse: fromM(x.achatsM - x.avoirsM - creditLibreM - titresM + avanceM),
+    encaisse: fromM(x.achatsM + (x.anciensM || 0) - x.avoirsM - creditLibreM - titresM + avanceM),
+    anciensSoldes: fromM(x.anciensM || 0), // ✅ §14 : repris sans document (net des régularisations)
     traites: fromM(x.traitesM),
     cheques: fromM(x.chequesM),
     creditLibre: fromM(creditLibreM),
@@ -189,12 +208,14 @@ const detailPortee = async (clientId) => {
       .populate('commercial createdBy', 'username firstName lastName').sort({ date: -1, createdAt: -1 }).lean(),
     // Tous les règlements (annulés compris : onglet Règlements, titres rejetés / remplacés, relevé)
     Reglement.find({ client: id }).populate('createdBy', 'username firstName lastName').populate('affectations.document', 'numero type boutique')
-      .populate('remplacePar remplaceTitre', 'numero reference mode').lean(),
+      .populate('remplacePar remplaceTitre', 'numero reference mode').populate('ancienSolde', 'numero').lean(),
     Reparation.find({ client: id, isDeleted: { $ne: true } }).select('numero prix acompte diagnosticImprevus dateReception createdAt boutique').lean(),
     VenteOccasion.find({ client: id, isDeleted: { $ne: true } }).select('numero prix paiements echeances statut createdAt dateVente boutique marque modele').populate('marque modele', 'nom').lean(),
   ]);
   const infos = await infosPaiementMany(docs.filter((x) => PAYABLES.includes(x.type)));
-  const bouts = new Map((await Boutique.find({ _id: { $in: [...docs, ...reps, ...occs, ...regs].map((x) => x.boutique).filter(Boolean) } }).select('nom').lean()).map((b) => [String(b._id), b.nom]));
+  const AS = require('./ancienSoldeService');
+  const anciens = await AS.historique('client', id);
+  const bouts = new Map((await Boutique.find({ _id: { $in: [...docs, ...reps, ...occs, ...regs, ...anciens].map((x) => x.boutique).filter(Boolean) } }).select('nom').lean()).map((b) => [String(b._id), b.nom]));
 
   // Part des traites / chèques en attente affectée à chaque document
   const titresParDoc = new Map();
@@ -204,6 +225,13 @@ const detailPortee = async (clientId) => {
     t.echeance = minDate(t.echeance, r.dateEcheance);
     titresParDoc.set(String(a.document?._id || a.document), t);
   }));
+  regs.filter((r) => estTitreEnAttente(r) && r.ancienSolde).forEach((r) => {
+    const k = String(r.ancienSolde?._id || r.ancienSolde);
+    const t = titresParDoc.get(k) || { traitesM: 0, chequesM: 0, echeance: null };
+    if (r.mode === 'TRAITE') t.traitesM += toM(r.montant); else t.chequesM += toM(r.montant);
+    t.echeance = minDate(t.echeance, r.dateEcheance);
+    titresParDoc.set(k, t);
+  });
   // BL facturé : n° de la facture
   const factureDuBL = new Map();
   docs.filter((x) => x.type === 'FACTURE').forEach((f) => (f.origines || []).forEach((o) => factureDuBL.set(String(o), f.numero)));
@@ -255,11 +283,26 @@ const detailPortee = async (clientId) => {
       lignes: [{ reference: '', designation: [o.marque?.nom, o.modele?.nom].filter(Boolean).join(' ') || 'Appareil d\'occasion', quantite: 1, prixUnitaire: o.prix || 0, remise: 0, total: o.prix || 0 }],
     });
   }
+  // ✅ V1.9 §14 : anciennes créances sans document
+  for (const a of anciens) {
+    const t = titresParDoc.get(String(a._id)) || { traitesM: 0, chequesM: 0, echeance: null };
+    const resteM = Math.max(0, AS.resteM(a));
+    const diminue = a.sens === 'DIMINUE';
+    documents.push({
+      _id: a._id, source: 'AncienSolde', date: a.dateOrigine, type: 'ANCIEN_SOLDE', libelleType: AS.LIBELLES[a.type], numero: a.numero,
+      referenceExterne: a.referenceExterne || '', boutique: bouts.get(String(a.boutique)) || '', vendeur: '', caissier: nomUser(a.createdBy),
+      total: diminue ? -a.montant : a.montant, encaisse: diminue ? 0 : fromM(Math.max(0, toM(a.montantRegle) - t.traitesM - t.chequesM)),
+      traites: fromM(t.traitesM), cheques: fromM(t.chequesM), avoirs: 0, creditLibre: fromM(resteM),
+      echeance: t.echeance || a.dateEcheance || null, motif: a.motif, observation: a.observation || '', sens: a.sens, statutAncien: a.statut,
+      statut: a.statut === 'annule' ? 'Annulé' : diminue ? 'Régularisation (diminution)' : resteM > 0 ? (a.dateEcheance && new Date(a.dateEcheance) < debutJour() ? 'En retard' : 'Crédit libre') : (t.traitesM + t.chequesM > 0 ? 'Couvert par titre' : 'Soldé'),
+      lignes: [],
+    });
+  }
   documents.sort((a, b) => new Date(b.date) - new Date(a.date));
 
   // ---------- Onglets complémentaires (§6) ----------
   const { statutTitre, STATUTS } = require('./titresClientService');
-  const nomsDocs = (r) => (r.affectations || []).map((a) => a.document?.numero).filter(Boolean);
+  const nomsDocs = (r) => [...(r.affectations || []).map((a) => a.document?.numero), r.ancienSolde?.numero].filter(Boolean);
   const reglements = regs.filter((r) => r.mode !== 'AVOIR').map((r) => {
     const titre = TITRES.includes(r.mode) && r.sens !== 'REMBOURSEMENT';
     const st = titre ? statutTitre(r) : (r.statut === 'annule' ? 'annule' : 'valide');
@@ -294,6 +337,7 @@ const detailPortee = async (clientId) => {
   // Échéances : titres à encaisser, factures datées non réglées, tranches occasion
   const echeances = [];
   regs.filter(estTitreEnAttente).forEach((r) => echeances.push({ date: r.dateEcheance, type: r.mode === 'TRAITE' ? 'Traite' : 'Chèque', numero: r.reference || r.numero, montant: r.montant, documents: nomsDocs(r), statut: STATUTS[statutTitre(r)], boutique: bouts.get(String(r.boutique)) || '', banque: r.banque || '' }));
+  documents.filter((x) => x.source === 'AncienSolde' && x.creditLibre > 0).forEach((x) => echeances.push({ date: x.echeance, type: 'Ancien solde', numero: x.numero, montant: x.creditLibre, documents: [x.numero], statut: x.statut, boutique: x.boutique }));
   documents.filter((x) => x.source === 'DocumentVente' && x.creditLibre > 0).forEach((x) => echeances.push({ date: x.echeance, type: 'Crédit libre', numero: x.numero, montant: x.creditLibre, documents: [x.numero], statut: x.statut, boutique: x.boutique }));
   occs.filter((o) => o.statut !== 'annule').forEach((o) => (o.echeances || []).forEach((e) => {
     const resteM = toM(e.montant) - toM(e.montantPaye);
@@ -325,6 +369,12 @@ const detailPortee = async (clientId) => {
   for (const o of occs.filter((y) => y.statut !== 'annule')) {
     push(o.dateVente || o.createdAt, `Vente occasion ${o.numero || ''} de ${fromM(toM(o.prix))}`, toM(o.prix), 0, { document: o.numero, boutique: bouts.get(String(o.boutique)) || '' });
     (o.paiements || []).forEach((p) => push(p.date, `Paiement occasion ${o.numero || ''}, ${fromM(toM(p.montant))}`, -toM(p.montant), 0, { document: o.numero, boutique: bouts.get(String(o.boutique)) || '' }));
+  }
+  for (const a of anciens) {
+    const m = a.sens === 'DIMINUE' ? -toM(a.montant) : toM(a.montant);
+    const base = { document: a.numero, boutique: bouts.get(String(a.boutique)) || '', par: nomUser(a.createdBy) };
+    push(a.dateOrigine, `${AS.libelle(a)}${a.sens === 'DIMINUE' ? ' (diminution)' : ''} : ${a.motif}, ${fromM(Math.abs(m))}`, m, 0, base);
+    if (a.statut === 'annule') push(a.annuleLe || a.dateOrigine, `Annulation ${a.numero}${a.motifAnnulation ? ` : ${a.motifAnnulation}` : ''}`, -m, 0, base);
   }
   const MODES_TXT = { ESPECES: 'Espèces reçues', CHEQUE: 'Chèque reçu', TRAITE: 'Traite reçue', VIREMENT: 'Virement reçu', CARTE: 'Carte bancaire', AUTRE: 'Paiement reçu' };
   for (const r of regs.filter((y) => y.mode !== 'AVOIR')) {
@@ -360,6 +410,7 @@ const detailPortee = async (clientId) => {
 
   return {
     compte, documents, reglements, echeances, releve,
+    anciensSoldes: anciens.map((a) => AS.formater(a, nomUser)),
     articles: [...articles.values()].map((a) => ({ ...a, total: fromM(a.totalM), totalM: undefined })).sort((a, b) => new Date(b.dernier) - new Date(a.dernier)),
   };
 };

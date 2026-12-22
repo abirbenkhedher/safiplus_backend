@@ -15,6 +15,7 @@ const { withTransaction, so } = require('./transaction');
 const { toM, fromM, round3 } = require('../utils/money');
 const { prixTotalReparation, doitEtreCloturee } = require('../utils/statutReparation');
 const { AppError } = require('../utils/appError');
+const promotionService = require('./promotionService');
 const logger = require('../config/logger');
 
 // ============================================================
@@ -87,12 +88,21 @@ const prixArticle = (st, params, prixSaisis, tva) => versBaseDocument(Stock.prix
  * Les lignes « article » doivent appartenir à la boutique ; les lignes
  * « réparation » au même client et à la même boutique.
  */
-const buildLignes = async (raw, { boutique, client, params, type, nature = null, origines = {}, prixSaisis = baseCommerce(params) }) => {
+const buildLignes = async (raw, { boutique, client, params, type, nature = null, origines = {}, prixSaisis = baseCommerce(params), date = new Date() }) => {
   if (!Array.isArray(raw)) throw new AppError('Lignes invalides');
   const tvaDefaut = Number(params.tauxTVA) || 0;
   const coutsBL = origines.coutsBL || new Map();         // `${blId}:${stockId}` → coût (stock déjà sorti)
   const coutsFacture = origines.coutsFacture || new Map(); // avoir : stockId → coût figé de la facture
   const lignesOrigine = origines.lignesOrigine || new Set(); // _id des lignes des documents d'origine
+  // ✅ Prix de gros : client « revendeur » (lu une seule fois, seulement si une ligne article le demande)
+  let revendeur;
+  const estRevendeur = async () => {
+    if (revendeur === undefined) {
+      revendeur = type !== 'AVOIR' && !!client && mongoose.isValidObjectId(client)
+        && !!(await Client.findById(client).select('revendeur').lean())?.revendeur;
+    }
+    return revendeur;
+  };
   const out = [];
   for (const l of raw) {
     const quantite = num(l.quantite, 1);
@@ -147,10 +157,25 @@ const buildLignes = async (raw, { boutique, client, params, type, nature = null,
       if (!Number.isInteger(quantite)) throw new AppError('La quantité d\'un article doit être un nombre entier');
       const sansTVA = l.tauxTVA === undefined || l.tauxTVA === null || l.tauxTVA === '';
       const tvaLigne = sansTVA && st.tauxTVA !== null && st.tauxTVA !== undefined ? st.tauxTVA : base.tauxTVA;
-      const prixUnitaire = num(l.prixUnitaire, prixArticle(st, params, prixSaisis, tvaLigne));
+      // ✅ Prix promotionnel : promotion en cours à la date du document (ou déjà portée par la ligne)
+      const promo = type !== 'AVOIR' ? await promotionService.promoDeLigne(st, l, date) : null;
+      const prixPromoDoc = promo ? versBaseDocument(promotionService.prixPromo(promo, st), params, prixSaisis, tvaLigne) : null;
+      // ✅ Prix de gros (client revendeur) ; avec une promo en même temps : le plus bas des deux
+      const avecGros = st.prixGros !== null && st.prixGros !== undefined && await estRevendeur();
+      const prixGrosDoc = avecGros ? versBaseDocument(st.prixGros, params, prixSaisis, tvaLigne) : null;
+      const normal = prixArticle(st, params, prixSaisis, tvaLigne);
+      const candidats = [prixPromoDoc, prixGrosDoc].filter((p) => p !== null);
+      const prixUnitaire = num(l.prixUnitaire, candidats.length ? Math.min(...candidats) : normal);
       if (!(prixUnitaire >= 0)) throw new AppError('Prix unitaire invalide');
+      // La ligne est « en promo » seulement si elle est vendue au prix promo (prix changé à la main = pas de promo)
+      const enPromo = promo && Math.abs(prixUnitaire - prixPromoDoc) < 0.0005;
+      const enGros = !enPromo && prixGrosDoc !== null && (Math.abs(prixUnitaire - prixGrosDoc) < 0.0005 || l.tarifGros === true);
+      const garde = (enPromo && l.promotion && sameId(l.promotion, promo._id)) || (enGros && l.tarifGros === true);
       out.push({
         ...base,
+        promotion: enPromo ? promo._id : null,
+        tarifGros: !!enGros,
+        prixNormal: enPromo || enGros ? (garde && num(l.prixNormal, null) !== null ? num(l.prixNormal, null) : normal) : null,
         // TVA propre à l'article si la ligne n'en précise pas
         tauxTVA: tvaLigne,
         type: 'article', stock: st._id, reparation: null, code: st.code || '',
@@ -372,7 +397,7 @@ const appliquerChamps = async (doc, body, params, { creation }) => {
   ['conditionsPaiement', 'observation'].forEach((k) => { if (body[k] !== undefined) doc[k] = String(body[k] || ''); });
   if (body.lignes !== undefined) {
     doc.lignes = await buildLignes(body.lignes, {
-      boutique: doc.boutique, client: doc.client, params, type: doc.type, nature: doc.nature, origines: await contexteOrigines(doc), prixSaisis: doc.prixSaisis,
+      boutique: doc.boutique, client: doc.client, params, type: doc.type, nature: doc.nature, origines: await contexteOrigines(doc), prixSaisis: doc.prixSaisis, date: doc.date || new Date(),
     });
   }
   const c = params.commerce || {};
@@ -549,6 +574,7 @@ const copieLignes = (src, restes = null) => src.lignes.flatMap((l) => {
     stockSorti: src.type === 'BL' && l.stockSorti, coutUnitaire: l.coutUnitaire,
     origineDocument: src.type === 'BL' ? src._id : null,
     ligneOrigine: l._id,
+    promotion: l.promotion || null, prixNormal: l.prixNormal ?? null, tarifGros: !!l.tarifGros, // ✅ prix promo / gros du devis / BL conservé
   }];
 });
 
@@ -637,7 +663,7 @@ const depuis = async ({ type = 'FACTURE', client, reparations = [], bls = [] }, 
   const doc = new DocumentVente({ type, boutique, client: clientId, createdBy: userId, origines, suiviLignes: true, commercial: commercialBl });
   await appliquerChamps(doc, { lignes: [] }, params, { creation: true });
   // buildLignes : réparations normalisées, lignes de BL conservées (stock déjà sorti)
-  doc.lignes = await buildLignes(lignes, { boutique, client: clientId, params, type, origines: await contexteOrigines(doc), prixSaisis: doc.prixSaisis });
+  doc.lignes = await buildLignes(lignes, { boutique, client: clientId, params, type, origines: await contexteOrigines(doc), prixSaisis: doc.prixSaisis, date: doc.date || new Date() });
   doc.reparations = [...new Set(doc.lignes.filter((l) => l.reparation).map((l) => String(l.reparation)))];
   await doc.save();
   return doc;
@@ -1282,6 +1308,7 @@ const dateOperation = (v) => {
 
 /** Création d'un règlement dans une transaction existante. */
 const enregistrerReglement = async (session, args) => {
+  if (args.body.ancienSolde && (args.body.mode === 'AVOIR' || args.sens !== 'ENCAISSEMENT')) throw new AppError('Un ancien solde se règle par un encaissement (espèces, chèque, traite…)');
   if (args.body.mode === 'AVOIR') return enregistrerParCredit(session, args);
   const { boutique, clientId, sens, montantM, body, userId, cloturees } = args;
   const date = dateOperation(body.date);
@@ -1311,7 +1338,12 @@ const enregistrerReglement = async (session, args) => {
     if (r.etatCheque === 'encaisse') r.dateEncaissement = date;
     r.suiviTitre = [{ date, etat: r.etatCheque === 'encaisse' ? 'encaisse' : 'recu', par: userId }];
   }
-  if (sens === 'ENCAISSEMENT') {
+  if (sens === 'ENCAISSEMENT' && body.ancienSolde) {
+    // ✅ V1.9 §14 : règlement d'un ancien solde — aucune facture, pas d'avance disponible
+    await require('./ancienSoldeService').imputer(session, body.ancienSolde, montantM, { tiers: 'client', tiersId: clientId, boutique });
+    r.ancienSolde = body.ancienSolde;
+    r.montantAffecte = r.montant;
+  } else if (sens === 'ENCAISSEMENT') {
     r.affectations = await repartir(r, montantM, {
       affectations: body.affectations, auto: body.auto !== false, session, userId, cloturees,
     });
@@ -1695,6 +1727,7 @@ const annulerReglement = async (id, motif, userId) => {
       }
     }
     await majRegleLe([...touches], session);
+    if (r.ancienSolde) await require('./ancienSoldeService').desimputer(session, r.ancienSolde, r.montant);
     if (Reglement.MODES_ECHEANCE.includes(r.mode) && /impay/i.test(motif)) {
       r.etatCheque = 'impaye';
       await r.save(so(session));
@@ -1733,10 +1766,12 @@ const donneesClients = async (clientIds = null) => {
   ]);
   const factures = docs.filter((d) => PAYABLES.includes(d.type));
   const infos = await infosPaiementMany(factures);
-  return { docs, factures, regs, infos };
+  // ✅ V1.9 §14 : anciennes créances sans document
+  const anciens = [...(await require('./ancienSoldeService').parTiers('client', clientIds)).values()].flat();
+  return { docs, factures, regs, infos, anciens };
 };
 
-const calculerSoldes = ({ factures, regs, infos }) => {
+const calculerSoldes = ({ factures, regs, infos, anciens = [] }) => {
   const m = new Map();
   const get = (id) => {
     const k = String(id);
@@ -1751,6 +1786,16 @@ const calculerSoldes = ({ factures, regs, infos }) => {
     if (i.reste > 0) {
       x.nbImpayees += 1;
       if (!x.plusAncienne || f.date < x.plusAncienne) x.plusAncienne = f.date;
+    }
+  }
+  for (const a of anciens) {
+    const x = get(a.client);
+    if (a.sens === 'DIMINUE') { x.factureM -= toM(a.montant); continue; }
+    x.factureM += toM(a.montant);
+    x.regleM += toM(a.montantRegle);
+    if (toM(a.montant) > toM(a.montantRegle)) {
+      x.nbImpayees += 1;
+      if (!x.plusAncienne || a.dateOrigine < x.plusAncienne) x.plusAncienne = a.dateOrigine;
     }
   }
   for (const r of regs) {
@@ -1816,6 +1861,11 @@ const releve = async (clientId) => {
     ecritures.push(r.sens === 'REMBOURSEMENT'
       ? { date: r.date, libelle: lib, ref: r._id, debit: r.montant, credit: 0 }
       : { date: r.date, libelle: lib, ref: r._id, debit: 0, credit: r.montant });
+  }
+  // ✅ V1.9 §14 : anciennes créances sans document
+  for (const a of d.anciens || []) {
+    const lib = `${require('./ancienSoldeService').libelle(a)} : ${a.motif}`;
+    ecritures.push(a.sens === 'DIMINUE' ? { date: a.dateOrigine, libelle: lib, ref: a._id, debit: 0, credit: a.montant } : { date: a.dateOrigine, libelle: lib, ref: a._id, debit: a.montant, credit: 0 });
   }
   ecritures.sort((a, b) => new Date(a.date) - new Date(b.date));
   let runM = 0;

@@ -21,6 +21,7 @@ const PAGES = [
   { path: '/stock?nouveau=1', nom: 'Nouveau produit', perms: ['stock'] },
   { path: '/stock?onglet=operations', nom: 'Transferts / inventaire', perms: ['stock'] },
   { path: '/stock?onglet=defectueux', nom: 'Articles défectueux', perms: ['stock', 'stock:read'] },
+  { path: '/stock?onglet=promotions', nom: 'Promotions (prix promo programmés)', perms: ['stock', 'stock:read'] },
   { path: '/depenses', nom: 'Dépenses', perms: ['depenses'] },
   { path: '/fin-de-journee', nom: 'Caisse', perms: ['caisse', 'clotures', 'clotures_rouvrir'] },
   { path: '/fin-de-journee?onglet=clotures', nom: 'Clôtures', perms: ['clotures', 'clotures_rouvrir'] },
@@ -176,6 +177,18 @@ Fenêtre unique « Retour / Échange » : au comptoir (bouton, F7) ou sur un tic
 3. Règlement calculé : « À rendre » (mode, ou crédit si client nommé) ou « Le client paie » (mode, montant reçu). Client comptoir : différence rendue obligatoirement.
 F2 / Ctrl+Entrée valide (documents imprimés) ; F3, F4, F6 vont aux blocs 1, 2, 3 ; touches dans Paramètres → Raccourcis clavier.
 Ex. : câble 20 DT défectueux contre câble 30 DT → le client paie 10.`, videos: ['retour-produit'] },
+  { module: 'commercial', titre: 'Prix de gros (clients revendeurs)', texte: `
+Prix de gros = prix plus bas réservé aux revendeurs (réparateurs, magasins, sociétés qui achètent en quantité).
+1. Fiche produit (Stock → Produits → modifier) : champ « Prix de gros (revendeurs) », facultatif, par boutique (vide = pas de prix de gros).
+2. Fiche client : cocher « Client revendeur (prix de gros) ».
+À la vente (comptoir, factures, devis, BL) : client revendeur + article avec prix de gros → ce prix est proposé (badge GROS, prix normal barré). Promo en même temps → le plus bas des deux. Client changé dans la vente : les prix automatiques suivent ; un prix tapé à la main reste. Avoirs : jamais.
+Ex. : écran vendu 120 DT, prix de gros 95 DT → un particulier paie 120, le revendeur « Phone Sfax » paie 95.` },
+  { module: 'commercial', titre: 'Prix promotionnel programmé (promotion du … au …)', texte: `
+Stock → onglet « Promotions » → « Programmer une promotion » (droit stock) : nom facultatif, du … au … (inclus), articles, « Nouveau prix » ou « Remise % », boutiques (toutes cochées : l'article de même référence dans chaque boutique).
+Le prix de vente normal n'est JAMAIS modifié : pendant la période, la vente comptoir, les factures, devis et BL proposent le prix promo (badge PROMO, prix normal barré) ; le lendemain de la date de fin, le prix normal revient tout seul.
+Règles : une seule promotion à la fois par article ; prix promo plus bas que le prix normal ; sous le coût d'achat → confirmation « vente à perte ». « Arrêter » (■) : prix normal tout de suite ; pas encore commencée → supprimée.
+Une vente faite en promo garde son prix même si le document est modifié plus tard. Prix changé à la main = pas compté en promo. Avoirs : jamais de prix promo. Colonne « Vendu en promo » : quantité et montant TTC (tickets + factures).
+Ex. : chargeur à 35 DT, promo 25 DT du 21/11 au 05/12 → vendu 25 DT jusqu'au 05/12, 35 DT dès le 06/12.` },
   { module: 'commercial', titre: 'Défectueux et garantie fournisseur', texte: `
 Stock → onglet « Défectueux » : articles rendus défectueux ou « Défaut trouvé dans le stock » ; jamais vendables (« + N défectueux » dans la liste des produits).
 Boutons : envoyer au fournisseur · remplacé (retour en stock, sans perte) · remboursé (montant TTC ; espèces = entrée en caisse ; perte = coût non remboursé) · remettre en vente · passer en perte. Traitement partiel possible.
@@ -395,6 +408,10 @@ Achats → Fournisseurs : la colonne « Reste à payer » montre ce que vous dev
 Un paiement fournisseur par traite ou chèque a un état : émis (pas encore remis au fournisseur, case « pas encore remis »), remis (par défaut), débité (l'argent est sorti de la banque), rejeté (la somme redevient due) ou remplacé. Achats → onglet « Traites & chèques émis » pour faire avancer chaque titre ; onglet « Échéances fournisseurs » pour voir ce qui sera débité et quand (filtres, totaux, Excel). Saisissez la banque, le compte bancaire, la date d'émission et l'échéance.` },
   { module: 'achats', titre: "Acompte sur facture d'achat", texte: `
 Dans la facture d'achat, mode de paiement « À crédit » : tout reste dû au fournisseur. Pour payer une partie tout de suite, remplissez le cadre « Acompte / règlement » (montant, mode, référence, banque, échéance) : à la validation, ce règlement est enregistré et affecté à la facture, le reste apparaît dans « Reste à payer ». Mode « Traite » ou « Chèque » avec un fournisseur : la facture est payée par ce titre, qui suit son cycle (remis → débité) dans « Traites & chèques émis ». L'acompte ne peut pas dépasser le total.` },
+  { titre: 'Ancien solde (dette sans facture)', texte: `
+Dans le compte d'un client (fiche client → Compte du client) ou d'un fournisseur (Achats → Fournisseurs, double-clic), le bouton « Ancien solde » reprend un montant dû d'avant SAFITECK ou un crédit sans facture enregistrée : type (Solde d'ouverture, Crédit sans facture, Régularisation réservée à l'administrateur, qui augmente ou diminue), date d'origine, montant, motif obligatoire, observation, boutique, échéance et référence externe facultatives. Il s'ajoute au « Reste à payer », au relevé et aux échéances, sans vente, achat, stock, dépense, chiffre d'affaires ni bénéfice. Pour le payer : onglet « Anciens soldes » → bouton « Régler » (espèces, virement, chèque, traite ; en plusieurs fois ; un chèque rejeté remet le montant à payer). Il se règle depuis la boutique où il a été saisi. « Annuler » (avec motif) est possible seulement sans règlement.` },
+  { titre: 'Liste retrouvée au retour ; bouton Consulter sur téléphone', texte: `
+En revenant sur une liste (articles, clients, fournisseurs, échéances, traites…), on retrouve le tri, la page, le nombre de lignes par page et la position dans la page, avec les filtres, la recherche et les colonnes choisies. Tout s'efface avec « Effacer les filtres », en rechargeant la page (F5) ou à la déconnexion. Sur téléphone / tablette (pas de double-clic) : bouton 👁 « Consulter » au début de la ligne pour ouvrir la fiche article, le compte, le document ou l'historique. Annuler un paiement fournisseur ou un ancien solde demande le droit « Annuler une opération » (operations_annuler), comme un règlement client.` },
   // ---------------- Nouveautés précédentes (retirées du message d'accueil) ----------------
   { module: 'atelier', titre: 'Description sur le suivi QR', texte: `
 Quand une réparation est « en cours » depuis plus de 48 h ou au statut « non réparé », la page de suivi ouverte avec le QR code du ticket affiche au client la « Description du problème » du dossier (Modifier la réparation → Description). Les observations ne sont jamais montrées au client.` },

@@ -117,7 +117,7 @@ const remplacer = async (id, body = {}, userId) => {
   const montant = fromM(toM(r.montant));
   await annulerReglement(r._id, `Remplacé : ${motif}`, userId);
   const nouveau = await creerReglement({
-    client: r.client, mode: body.mode, montant, affectations, auto: false,
+    client: r.client, mode: body.mode, montant, affectations, auto: false, ancienSolde: r.ancienSolde || null,
     reference: body.reference, banque: body.banque, dateEcheance: body.dateEcheance || null, dateEmission: body.dateEmission || null,
     etatCheque: 'en_portefeuille', observation: `Remplace ${r.mode === 'TRAITE' ? 'la traite' : 'le chèque'} ${r.reference || r.numero}${body.observation ? ` · ${body.observation}` : ''}`,
   }, userId);
@@ -130,6 +130,7 @@ const remplacer = async (id, body = {}, userId) => {
 };
 
 /** Portefeuille des titres clients (filtres : statut, client, banque, échéance du/au, mode). */
+const MAX_TITRES = 2000;
 const lister = async (q = {}) => {
   const filtre = { mode: { $in: q.mode ? String(q.mode).split(',').filter((m) => TITRES.includes(m)) : TITRES }, sens: { $ne: 'REMBOURSEMENT' } };
   if (q.client && mongoose.isValidObjectId(q.client)) filtre.client = q.client;
@@ -139,17 +140,21 @@ const lister = async (q = {}) => {
     if (q.echeanceDu) filtre.dateEcheance.$gte = debutJour(q.echeanceDu);
     if (q.echeanceAu) { const f = debutJour(q.echeanceAu); f.setDate(f.getDate() + 1); filtre.dateEcheance.$lt = f; }
   }
-  const list = await Reglement.find(filtre).sort({ dateEcheance: 1, date: -1 }).limit(2000)
-    .populate('client', 'code nom phone').populate('affectations.document', 'numero type')
-    .populate('createdBy', 'username firstName lastName').populate('remplacePar remplaceTitre', 'numero reference mode').lean();
-  const Boutique = require('../models/Boutique');
-  const bouts = new Map((await Boutique.find({ _id: { $in: [...new Set(list.map((r) => String(r.boutique)))] } }).select('nom').lean()).map((b) => [String(b._id), b.nom]));
+  // ✅ V1.9 §19 : totaux sur TOUS les titres filtrés ; seul l'affichage est limité (MAX_TITRES)
   const statuts = String(q.statut || '').split(',').filter(Boolean);
-  const lignes = list.map((r) => ({ ...r, statutTitre: statutTitre(r), libelleStatut: STATUTS[statutTitre(r)], boutiqueNom: bouts.get(String(r.boutique)) || '' }))
+  const tous = (await Reglement.find(filtre).sort({ dateEcheance: 1, date: -1 }).lean())
+    .map((r) => ({ ...r, statutTitre: statutTitre(r), libelleStatut: STATUTS[statutTitre(r)] }))
     .filter((r) => !statuts.length || statuts.includes(r.statutTitre) || (statuts.includes('attente') && r.statut === 'valide' && EN_ATTENTE.includes(r.etatCheque)));
-  const somme = (f) => fromM(lignes.filter(f).reduce((s, r) => s + toM(r.montant), 0));
+  const visibles = await Reglement.populate(tous.slice(0, MAX_TITRES), [
+    { path: 'client', select: 'code nom phone' }, { path: 'affectations.document', select: 'numero type' },
+    { path: 'createdBy', select: 'username firstName lastName' }, { path: 'remplacePar remplaceTitre', select: 'numero reference mode' },
+  ]);
+  const Boutique = require('../models/Boutique');
+  const bouts = new Map((await Boutique.find({ _id: { $in: [...new Set(visibles.map((r) => String(r.boutique)))] } }).select('nom').lean()).map((b) => [String(b._id), b.nom]));
+  const lignes = visibles.map((r) => ({ ...r, boutiqueNom: bouts.get(String(r.boutique)) || '' }));
+  const somme = (f) => fromM(tous.filter(f).reduce((s, r) => s + toM(r.montant), 0));
   return {
-    lignes,
+    lignes, total: tous.length, tronque: tous.length > MAX_TITRES,
     totaux: {
       attente: somme((r) => r.statut === 'valide' && EN_ATTENTE.includes(r.etatCheque)),
       echu: somme((r) => r.statutTitre === 'echu'),

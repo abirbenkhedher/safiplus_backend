@@ -32,6 +32,7 @@ const catalogueRoutes = require('./src/routes/catalogueRoutes');
 const importRoutes = require('./src/routes/importRoutes');
 const analysesRoutes = require('./src/routes/analysesRoutes');
 const stockRoutes = require('./src/routes/stockRoutes');
+const promotionRoutes = require('./src/routes/promotionRoutes'); // ✅ prix promotionnels
 const typeArticleRoutes = require('./src/routes/typeArticlesRoutes');
 const organisationRoutes = require('./src/routes/organisationRoutes');
 const boutiqueRoutes = require('./src/routes/boutiqueRoutes');
@@ -122,6 +123,7 @@ app.use('/api/import', importRoutes); // ✅ §3.2 lecture de tableaux Excel / C
 app.use('/api/catalogue', catalogueRoutes); // ✅ §2.3 catalogue d'articles (arbre facultatif)
 app.use('/api/analyses', analysesRoutes); // ✅ palmarès, santé des articles, comparaison (cahier déc. 2026)
 app.use('/api/stock', stockRoutes);
+app.use('/api/promotions', promotionRoutes);
 app.use('/api/typearticles',typeArticleRoutes);
 app.use('/api/organisations', organisationRoutes);
 app.use('/api/boutiques', boutiqueRoutes);

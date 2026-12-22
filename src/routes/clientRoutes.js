@@ -89,6 +89,23 @@ router.get(
   clientController.getAll
 );
 
+// ✅ Cahier V1.9 §14 : anciennes créances sans document (solde d'ouverture, crédit sans facture, régularisation)
+const { logAction: logAS } = require('../services/historyService');
+router.post('/:id/anciens-soldes', requireAuth, requirePermission('reglements'), async (req, res, next) => {
+  try {
+    const a = await require('../services/ancienSoldeService').creer('client', req.params.id, req.body || {}, req.user);
+    logAS({ entityType: 'Client', entityId: a.client, action: 'UPDATE', userId: req.user._id, req, comment: `Ancien solde ${a.numero} : ${a.montant} DT (${a.type}${a.sens === 'DIMINUE' ? ', diminution' : ''}) · ${a.motif}` }).catch(() => {});
+    res.status(201).json({ success: true, message: `${a.numero} enregistré`, data: a });
+  } catch (e) { next(e); }
+});
+router.post('/:id/anciens-soldes/:sid/annuler', requireAuth, requirePermission('reglements'), requirePermission('operations_annuler'), async (req, res, next) => {
+  try {
+    const a = await require('../services/ancienSoldeService').annuler(req.params.sid, req.body?.motif, req.user);
+    logAS({ entityType: 'Client', entityId: a.client, action: 'UPDATE', userId: req.user._id, req, comment: `Ancien solde ${a.numero} annulé : ${a.motifAnnulation}` }).catch(() => {});
+    res.json({ success: true, message: `${a.numero} annulé`, data: a });
+  } catch (e) { next(e); }
+});
+
 // ✅ Cahier V1.9 §5 : compte détaillé (crédit libre, titres, créance totale, documents)
 router.get('/:id/compte', requireAuth, requirePermission('clients'), async (req, res, next) => {
   try {

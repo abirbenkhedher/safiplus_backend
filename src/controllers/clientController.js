@@ -725,6 +725,7 @@ exports.create = async (req, res) => {
       adresse: adresse?.trim() || undefined,
       zone: zone?.trim() || undefined,
       matriculeFiscal: String(req.body.matriculeFiscal || '').trim(),
+      revendeur: req.body.revendeur === true, // ✅ prix de gros
     };
 
     if (codeFidelite && codeFidelite.trim()) {
@@ -818,6 +819,7 @@ exports.update = async (req, res) => {
     client.adresse = adresse !== undefined ? adresse : client.adresse;
     client.zone = zone !== undefined ? zone : client.zone;
     if (req.body.matriculeFiscal !== undefined) client.matriculeFiscal = String(req.body.matriculeFiscal || '').trim();
+    if (req.body.revendeur !== undefined) client.revendeur = req.body.revendeur === true; // ✅ prix de gros
 
     if (codeFidelite !== undefined) {
       client.codeFidelite = codeFidelite

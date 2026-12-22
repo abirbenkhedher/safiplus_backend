@@ -270,7 +270,7 @@ exports.articlesComptoir = async (req, res) => {
   const boutique = requireBoutiqueId();
   const q = { boutique, isActive: { $ne: false }, ...Stock.filtreUsage('vente') };
   const list = await Stock.find(q)
-    .select('code reference designation quantite prixIndicatif prixVente unite typeArticle marque modele qualite categorie tauxTVA cmp')
+    .select('code reference designation quantite prixIndicatif prixVente prixGros unite typeArticle marque modele qualite categorie tauxTVA cmp')
     .populate('typeArticle marque modele qualite categorie', 'nom')
     .lean();
   const { filtrerArticles } = require('../utils/rechercheArticle');
@@ -278,12 +278,14 @@ exports.articlesComptoir = async (req, res) => {
   // ✅ CMUP (coût moyen HT) affiché au vendeur, jamais imprimé : seulement si autorisé à voir les coûts
   const voitCout = require('../services/analysesVentesService').voitMarges(req.user);
   const tous = list
-    .map((a) => ({ _id: a._id, code: a.code || '', reference: a.reference || '', designation: label(a) || a.code || 'Article', categorie: a.categorie?.nom || '', quantite: a.quantite, prix: Stock.prixVenteDe(a), unite: a.unite || '', tauxTVA: a.tauxTVA ?? null, ...(voitCout ? { cmp: a.cmp ?? null } : {}) }))
+    .map((a) => ({ _id: a._id, code: a.code || '', reference: a.reference || '', designation: label(a) || a.code || 'Article', categorie: a.categorie?.nom || '', quantite: a.quantite, prix: Stock.prixVenteDe(a), prixGros: a.prixGros ?? null, unite: a.unite || '', tauxTVA: a.tauxTVA ?? null, ...(voitCout ? { cmp: a.cmp ?? null } : {}) }))
     .sort((a, b) => a.designation.localeCompare(b.designation, 'fr'));
   // ✅ §2.2 : référence / code exact en tête, puis tous les mots (ordre, accents, espaces ignorés)
   const data = filtrerArticles(tous, req.query.search, (a) => ({ code: a.code, reference: a.reference, texte: `${a.designation} ${a.categorie}` }), (a) => a.designation)
     .slice(0, 50);
-  res.json({ success: true, data });
+  // ✅ Prix promotionnel en cours (prix normal inchangé)
+  const avecPromo = await require('../services/promotionService').enrichir(data, { stockDe: (a) => ({ prixVente: a.prix }) });
+  res.json({ success: true, data: avecPromo });
 };
 
 // GET /api/ventes/comptoir/favoris → grille de la caisse : les 12 articles les plus vendus (60 jours),
@@ -303,7 +305,7 @@ exports.favorisComptoir = async (req, res) => {
     { $limit: 40 },
   ]);
   const base = { boutique, isActive: { $ne: false }, ...Stock.filtreUsage('vente') };
-  const champs = 'code designation quantite prixIndicatif prixVente unite typeArticle marque modele qualite categorie tauxTVA cmp';
+  const champs = 'code designation quantite prixIndicatif prixVente prixGros unite typeArticle marque modele qualite categorie tauxTVA cmp';
   const voitCout = require('../services/analysesVentesService').voitMarges(req.user);
   const ref = 'typeArticle marque modele qualite categorie';
   const rang = new Map(top.map((t, i) => [String(t._id), i]));
@@ -328,10 +330,11 @@ exports.favorisComptoir = async (req, res) => {
   }
   const data = liste.map((a) => ({
     _id: a._id, code: a.code || '', designation: Stock.nomDe(a) || a.code || 'Article', categorie: a.categorie?.nom || '',
-    quantite: a.quantite, prix: Stock.prixVenteDe(a), unite: a.unite || '', tauxTVA: a.tauxTVA ?? null,
+    quantite: a.quantite, prix: Stock.prixVenteDe(a), prixGros: a.prixGros ?? null, unite: a.unite || '', tauxTVA: a.tauxTVA ?? null,
     vendu: rang.has(String(a._id)), ...(voitCout ? { cmp: a.cmp ?? null } : {}),
   }));
-  res.json({ success: true, data, perso });
+  const avecPromo = await require('../services/promotionService').enrichir(data, { stockDe: (a) => ({ prixVente: a.prix }) });
+  res.json({ success: true, data: avecPromo, perso });
 };
 
 // PUT /api/ventes/comptoir/grille  { articles: [stockId…], automatique? }

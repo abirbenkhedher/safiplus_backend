@@ -118,9 +118,11 @@ const fiche = async (stockId, query = {}, { voitCouts = false } = {}) => {
       cumulVendu: depuisToujours.get(String(art._id)) || 0,
       dernierAchat: dernier(['ENTREE_ACHAT', 'ACHAT_OCCASION']),
       derniereVente: dernier(['SORTIE_VENTE', 'VENTE_OCCASION']),
-      prixVente: Stock.prixVenteDe(art), tauxTVA: art.tauxTVA ?? null,
+      prixVente: Stock.prixVenteDe(art), prixGros: art.prixGros ?? null, tauxTVA: art.tauxTVA ?? null,
       ...(voitCouts ? { dernierCoutAchat: art.dernierCoutAchat ?? null, cmp: art.cmp ?? null } : {}),
     };
+    // ✅ Prix promotionnel en cours
+    article.promo = (await require('./promotionService').enrichir([art]))[0].promo;
     return { article, periode: { du: query.du || null, au: query.au || null }, boutiques: lignes, total, sansReference: !art.reference };
   });
 };

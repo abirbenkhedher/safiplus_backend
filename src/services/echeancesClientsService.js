@@ -23,7 +23,7 @@ const { statutTitre, STATUTS } = require('./titresClientService');
 //   titre), échéance du / au.
 // ============================================================
 const MAX_LIGNES = 5000;
-const TYPES = { TRAITE: 'Traite', CHEQUE: 'Chèque', CREDIT: 'Crédit libre', REPARATION: 'Réparation non facturée', OCCASION: 'Tranche occasion' };
+const TYPES = { TRAITE: 'Traite', CHEQUE: 'Chèque', CREDIT: 'Crédit libre', REPARATION: 'Réparation non facturée', OCCASION: 'Tranche occasion', ANCIEN: 'Ancien solde' };
 const STATUTS_ECH = { echu: 'Échu', aujourdhui: "Aujourd'hui", a_venir: 'À venir', sans_echeance: 'Sans échéance' };
 const jour = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };
 const plusJours = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
@@ -96,7 +96,19 @@ const lireLignes = async (q) => {
     });
     if (resteM > 0) ajouter({ ...base, _id: `${o._id}-reste`, date: null, montantM: resteM });
   }
-  return { lignes, clientsIds: [...new Set([...docs, ...regs, ...reps, ...occs].map((x) => String(x.client)))] };
+  // ✅ V1.9 §14 : anciennes créances sans document (reste à payer à leur échéance)
+  const AS = require('./ancienSoldeService');
+  const anciens = [...(await AS.parTiers('client', idClient ? [idClient] : null)).values()].flat();
+  for (const a of anciens) {
+    const resteM = AS.resteM(a);
+    if (resteM <= 0) continue;
+    ajouter({
+      _id: a._id, type: 'ANCIEN', date: a.dateEcheance || null, montantM: resteM, client: String(a.client), numero: a.numero,
+      documents: [a.referenceExterne || a.numero], boutique: String(a.boutique || ''), banque: '', vendeurs: [],
+      caissier: a.createdBy ? String(a.createdBy) : '', dateDocument: a.dateOrigine,
+    });
+  }
+  return { lignes, clientsIds: [...new Set([...docs, ...regs, ...reps, ...occs, ...anciens].map((x) => String(x.client)))] };
 };
 
 const garder = (l, q) => {
