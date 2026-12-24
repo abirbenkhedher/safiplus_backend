@@ -25,6 +25,7 @@ router.get('/:id', c.getOne);
 router.post('/', idempotent, c.create);
 router.put('/:id', c.update);
 router.post('/:id/encaisser', idempotent, c.encaisser);
+router.post('/:id/paiements/:paiementId/annuler', idempotent, c.annulerEncaissement);
 router.post('/:id/annuler', idempotent, c.annuler);
 router.put('/:id/prix-achat', requireAdmin, c.prixAchat);
 router.post('/:id/frais', idempotent, c.ajouterFrais);

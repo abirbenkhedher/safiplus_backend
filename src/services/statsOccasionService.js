@@ -138,7 +138,8 @@ const dateCloture = (v) => {
   if (payeM(v) < prixM) return null; // reste à payer
   let cumul = 0;
   let solde = null;
-  for (const p of [...(v.paiements || [])].sort((a, b) => new Date(a.date) - new Date(b.date))) {
+  // (encaissement annulé + sa ligne d'annulation : comme s'ils n'avaient jamais existé)
+  for (const p of [...(v.paiements || [])].filter((x) => !x.annuleLe && x.type !== 'annulation').sort((a, b) => new Date(a.date) - new Date(b.date))) {
     cumul += toM(p.montant);
     if (cumul >= prixM) { solde = new Date(p.date); break; }
   }

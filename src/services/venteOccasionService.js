@@ -371,6 +371,7 @@ const encaisser = async (id, body, userId) => {
   await assertPeriodeOuverte(vente.boutique);
 
   const maintenant = new Date();
+  const repartition = [];
   vente.paiements.push({ date: maintenant, montant, mode: lireMode(body.mode), type: 'tranche', par: userId, note: String(body.note || '').trim() });
   let aRepartirM = toM(montant);
   // ✅ « Encaisser » à côté d'une tranche (modification) : cette tranche d'abord, le surplus aux plus anciennes
@@ -385,14 +386,78 @@ const encaisser = async (id, body, userId) => {
     e.montantPaye = fromM(toM(e.montantPaye) + prisM);
     e.encaisseLe = maintenant; // ✅ date exacte du paiement, même payé avant l'échéance
     if (prisM === duM) e.payeeLe = maintenant;
+    repartition.push({ echeance: e._id, montant: fromM(prisM) });
     aRepartirM -= prisM;
   }
+  vente.paiements[vente.paiements.length - 1].repartition = repartition;
   if (body.marquerVendu && vente.statut !== 'vendu') {
     vente.statut = 'vendu';
     vente.dateVente = new Date();
   }
   await vente.save();
   return avecDetails(vente._id);
+};
+
+/**
+ * ✅ Annuler un encaissement fait par erreur (tranche ou acompte).
+ *  - Le paiement reste dans l'historique (barré) ; une ligne « annulation » au montant
+ *    négatif, même mode, le compense aujourd'hui → payé, reste et caisse corrigés.
+ *  - Tranche : les échéances qu'il avait réglées redeviennent dues (exactement celles-là ;
+ *    anciens paiements sans détail : les plus récentes d'abord).
+ *  - Acompte : il n'était sur aucune tranche → une tranche du même montant, due aujourd'hui.
+ *  - Droit : administrateur, ou la personne qui a encaissé, le jour même. Motif obligatoire.
+ */
+const annulerEncaissement = async (id, paiementId, body, user) => {
+  const vente = await charger(id);
+  if (vente.statut === 'annule') throw new AppError('Vente annulée', 409);
+  const p = (vente.paiements || []).find((x) => String(x._id) === String(paiementId));
+  if (!p) throw new AppError('Encaissement introuvable', 404);
+  if (!['tranche', 'acompte'].includes(p.type) || !(toM(p.montant) > 0)) throw new AppError('Seul un acompte ou une tranche encaissée peut être annulé');
+  if (p.annuleLe) throw new AppError('Cet encaissement est déjà annulé', 409);
+  const motif = String(body.motif || '').trim();
+  if (!motif) throw new AppError('Le motif est obligatoire (ex. : encaissé par erreur)');
+  const admin = ['ADMIN', 'SUPER_ADMIN'].includes(user.role);
+  const memeJour = new Date(p.date).toDateString() === new Date().toDateString();
+  if (!admin && !(String(p.par?._id || p.par) === String(user._id) && memeJour)) {
+    throw new AppError("Seul un administrateur peut annuler cet encaissement (ou la personne qui l'a fait, le jour même)", 403);
+  }
+  await assertPeriodeOuverte(vente.boutique);
+
+  const maintenant = new Date();
+  const montantM = toM(p.montant);
+  const defaire = (e, m) => {
+    e.montantPaye = fromM(Math.max(0, toM(e.montantPaye) - m));
+    if (toM(e.montantPaye) < toM(e.montant)) e.payeeLe = null;
+    if (toM(e.montantPaye) === 0) e.encaisseLe = null;
+  };
+  if (p.type === 'acompte') {
+    vente.echeances.push({ date: maintenant, montant: fromM(montantM), montantPaye: 0, vuPar: [] });
+  } else {
+    let resteM = montantM;
+    for (const r of p.repartition || []) {
+      const e = vente.echeances.find((x) => String(x._id) === String(r.echeance));
+      if (!e) continue;
+      const m = Math.min(toM(r.montant), toM(e.montantPaye), resteM);
+      defaire(e, m);
+      resteM -= m;
+    }
+    for (const e of [...vente.echeances].sort((a, b) => b.date - a.date)) {
+      if (resteM <= 0) break;
+      const m = Math.min(toM(e.montantPaye), resteM);
+      if (m > 0) { defaire(e, m); resteM -= m; }
+    }
+    if (resteM > 0) vente.echeances.push({ date: maintenant, montant: fromM(resteM), montantPaye: 0, vuPar: [] });
+  }
+  vente.echeances.sort((a, b) => a.date - b.date);
+  p.annuleLe = maintenant;
+  p.annulePar = user._id;
+  p.motifAnnulation = motif;
+  vente.paiements.push({
+    date: maintenant, montant: -fromM(montantM), mode: p.mode, type: 'annulation', par: user._id,
+    note: motif, annule: p._id, horsCaisse: !!p.horsCaisse,
+  });
+  await vente.save();
+  return { vente: await avecDetails(vente._id), montant: fromM(montantM) };
 };
 
 /**
@@ -590,7 +655,7 @@ const paiementsCaisse = async (boutique, from, to) => {
 };
 
 module.exports = {
-  OCCASION_RE, referentiel, ajouterEtat, create, update, encaisser, annuler, supprimer, list, alertes, marquerVu,
+  OCCASION_RE, referentiel, ajouterEtat, create, update, encaisser, annulerEncaissement, annuler, supprimer, list, alertes, marquerVu,
   paiementsCaisse, pourExport, definirPrixAchat, ajouterFrais, retirerFrais,
   getOne: async (id) => { await charger(id); return avecDetails(id); },
 };

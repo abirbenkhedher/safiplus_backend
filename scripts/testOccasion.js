@@ -641,6 +641,35 @@ async function main() {
     const h2 = cat(await bf(), catPs);
     check('Soldé : la vente entre dans le net clôturé (marge 100)', r.status === 200
       && h2.nb_cloturees === h0.nb_cloturees + 1 && mil(h2.marge_cloture) === mil(h0.marge_cloture) + 100000, { h0, h2 });
+
+    // ---------- ✅ Annuler un encaissement fait par erreur ----------
+    r = await api('POST', '/ventes-occasion', o({ body: { client: S.cli._id, categorie: catPs, objet: S.obj._id, marque: S.mar._id, etat: 'Bon état', prix: 300, acompte: 50, modePaiement: 'ESPECES', echeances: [{ date: jour(5), montant: 100 }, { date: jour(35), montant: 150 }] } }));
+    let vx = r.body.data;
+    r = await api('POST', `/ventes-occasion/${vx._id}/encaisser`, o({ body: { montant: 150, mode: 'ESPECES', echeance: vx.echeances[1]._id } }));
+    vx = r.body.data;
+    const tr = vx.paiements.find((x) => x.type === 'tranche');
+    check('Encaissement : répartition mémorisée (tranche 2 visée)', r.status === 200 && tr?.repartition?.length === 1 && String(tr.repartition[0].echeance) === String(vx.echeances[1]._id), tr);
+    r = await api('POST', `/ventes-occasion/${vx._id}/paiements/${tr._id}/annuler`, o({ body: {} }));
+    check('Annulation encaissement sans motif : refusée', r.status === 400, r.body);
+    r = await api('POST', `/ventes-occasion/${vx._id}/paiements/${tr._id}/annuler`, o({ body: { motif: 'mauvais client' } }));
+    vx = r.body.data;
+    const t2 = vx?.echeances?.[1];
+    check('Annulation : reste 250, tranche 2 redevient due, paiement barré + ligne -150',
+      r.status === 200 && mil(vx.reste) === 250000 && mil(t2?.montantPaye) === 0 && !t2?.payeeLe
+      && !!vx.paiements.find((x) => String(x._id) === String(tr._id))?.annuleLe
+      && vx.paiements.some((x) => x.type === 'annulation' && mil(x.montant) === -150000), vx);
+    r = await api('POST', `/ventes-occasion/${vx._id}/paiements/${tr._id}/annuler`, o({ body: { motif: 'bis' } }));
+    check('Annulation en double : refusée (409)', r.status === 409, r.body);
+    const ac = vx.paiements.find((x) => x.type === 'acompte');
+    r = await api('POST', `/ventes-occasion/${vx._id}/paiements/${ac._id}/annuler`, o({ body: { motif: 'acompte jamais reçu' } }));
+    vx = r.body.data;
+    check('Annulation acompte : reste 300, nouvelle tranche de 50 due aujourd\'hui',
+      r.status === 200 && mil(vx.reste) === 300000 && vx.echeances.length === 3 && vx.echeances.some((e) => mil(e.montant) === 50000 && mil(e.montantPaye) === 0), vx);
+    const annul = vx.paiements.find((x) => x.type === 'annulation');
+    r = await api('POST', `/ventes-occasion/${vx._id}/paiements/${annul._id}/annuler`, o({ body: { motif: 'x' } }));
+    check('Une ligne « annulation » ne s\'annule pas', r.status === 400, r.body);
+    r = await api('PUT', `/ventes-occasion/${vx._id}`, o({ body: { echeances: vx.echeances.map((e) => ({ _id: e._id, date: e.date, montant: e.montant })) } }));
+    check('Après annulations : la vente se modifie toujours (échéancier cohérent)', r.status === 200, r.body);
   } finally {
     server.kill();
     await mongoose.disconnect();

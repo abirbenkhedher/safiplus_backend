@@ -28,5 +28,8 @@ router.put('/colonnes', requireAuth, colonnes.enregistrer);
 const nouveautes = require('../controllers/nouveautesController');
 router.get('/nouveautes', requireAuth, nouveautes.lire);
 router.post('/nouveautes/vues', requireAuth, nouveautes.marquerVues);
+// ✅ Langue de l'interface (français / arabe / anglais), gardée sur le compte
+const langue = require('../controllers/langueController');
+router.put('/langue', requireAuth, langue.enregistrer);
 
 module.exports = router;

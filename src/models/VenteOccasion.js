@@ -17,12 +17,20 @@ const MODES = ['ESPECES', 'CARTE', 'CHEQUE', 'VIREMENT', 'TRAITE', 'AUTRE']; // 
 const paiementSchema = new mongoose.Schema({
   montant: { type: Number, required: true }, // négatif = remboursement
   mode: { type: String, enum: MODES, default: 'ESPECES' },
-  type: { type: String, enum: ['acompte', 'tranche', 'remboursement'], default: 'tranche' },
+  type: { type: String, enum: ['acompte', 'tranche', 'remboursement', 'annulation'], default: 'tranche' },
   date: { type: Date, default: Date.now },
   par: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   note: { type: String, trim: true, default: '' },
   // ✅ Déjà compté en caisse ailleurs (acompte d'un ancien dossier reporté par un règlement) : hors caisse
   horsCaisse: { type: Boolean, default: false },
+  // ✅ Encaissement fait par erreur : il reste visible, barré ; une ligne « annulation »
+  //    (montant négatif, même mode) le compense ce jour-là (caisse comprise).
+  annuleLe: { type: Date, default: null },
+  annulePar: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  motifAnnulation: { type: String, trim: true, default: '' },
+  annule: { type: mongoose.Schema.Types.ObjectId, default: null }, // sur la ligne « annulation » : le paiement compensé
+  // Tranches réglées par ce paiement (pour défaire exactement le bon encaissement)
+  repartition: [{ _id: false, echeance: mongoose.Schema.Types.ObjectId, montant: Number }],
 });
 
 const echeanceSchema = new mongoose.Schema({

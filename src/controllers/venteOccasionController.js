@@ -73,6 +73,12 @@ exports.encaisser = async (req, res) => {
   res.json({ success: true, message: 'Paiement enregistré', data: v });
 };
 
+exports.annulerEncaissement = async (req, res) => {
+  const { vente: v, montant } = await sansConflit(() => svc.annulerEncaissement(req.params.id, req.params.paiementId, req.body, req.user));
+  await log(req, v, 'CANCEL', `Vente occasion ${v.numero} : encaissement de ${montant} DT annulé (${String(req.body.motif || '').trim()}) — reste ${v.reste} DT`);
+  res.json({ success: true, message: `Encaissement de ${montant} DT annulé — reste ${v.reste} DT`, data: v });
+};
+
 exports.annuler = async (req, res) => {
   const v = await sansConflit(() => svc.annuler(req.params.id, req.body, req.user._id));
   await log(req, v, 'CANCEL', `Vente occasion ${v.numero} annulée : ${v.annulation?.motif} (remboursé ${v.annulation?.rembourse || 0} DT)`);

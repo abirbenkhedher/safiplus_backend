@@ -194,6 +194,8 @@ const userSchema = new mongoose.Schema({
   colonnesMasquees: { type: Map, of: [String], select: false, default: undefined },
   // ✅ Nouveautés déjà lues (message de l'assistant à la connexion de l'admin)
   nouveautesVues: { type: [String], select: false, default: undefined },
+  // ✅ Langue de l'interface choisie par l'utilisateur (retrouvée sur tous ses appareils) ; vide = français
+  langue: { type: String, enum: ['fr', 'ar', 'en'], default: undefined },
   // Ancien jeton unique (avant les sessions par appareil) : migré au premier renouvellement
   refreshToken: {
     type: String,
