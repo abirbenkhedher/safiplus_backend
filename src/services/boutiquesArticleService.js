@@ -5,6 +5,7 @@ const MouvementStock = require('../models/MouvementStock');
 const LotStock = require('../models/LotStock');
 const { getTenant, runWithTenant } = require('../config/tenantContext');
 const { AppError } = require('../utils/appError');
+const { logAction } = require('./historyService');
 
 // ============================================================
 // ✅ BOUTIQUES OÙ UN ARTICLE EST VENDU (même référence = même article)
@@ -16,6 +17,9 @@ const { AppError } = require('../utils/appError');
 const CHAMPS_COPIES = ['categorie', 'objet', 'typeArticle', 'marque', 'modele', 'qualite', 'designation', 'reference', 'code',
   'unite', 'prixVente', 'prixGros', 'prixIndicatif', 'tauxTVA', 'tvaSource', 'usage', 'seuilAlerte', 'catalogue', 'commissionActive', 'observation',
   'cmp', 'dernierCoutAchat', 'coutManuel']; // ✅ même coût que la fiche d'origine
+// ✅ Modification : TOUT est recopié sur les fiches de même référence des boutiques cochées, SAUF la quantité
+//    (chaque boutique garde son stock, ses lots et son historique)
+const CHAMPS_RECOPIES = CHAMPS_COPIES.filter((k) => k !== 'reference');
 
 const autorisees = () => (getTenant()?.allowed || []).map(String);
 const contexteLarge = () => {
@@ -59,13 +63,13 @@ const etat = async (stockId) => {
 
 /** Applique le choix : boutiques = ids des boutiques où l'article est vendu.
  *  quantites (facultatif) = { boutiqueId: quantité de départ } pour les fiches créées (sinon 0). */
-const appliquer = async (stockId, boutiquesVoulues, userId, quantites = {}) => {
+const appliquer = async (stockId, boutiquesVoulues, userId, quantites = {}, { recopier = false } = {}) => {
   const st = await chargerArticle(stockId);
   if (!st.reference) throw new AppError("L'article n'a pas de référence : enregistrez-le d'abord (la référence relie les boutiques)");
   const ids = autorisees();
   const voulues = new Set((Array.isArray(boutiquesVoulues) ? boutiquesVoulues : []).map(String).filter((b) => ids.includes(b)));
   const noms = await nomsBoutiques(ids);
-  const res = { crees: [], reactives: [], desactives: [], erreurs: [] };
+  const res = { crees: [], reactives: [], desactives: [], recopies: [], erreurs: [] };
   await runWithTenant(contexteLarge(), async () => {
     const fiches = await Stock.find({ reference: st.reference, boutique: { $in: ids } });
     for (const b of ids) {
@@ -85,8 +89,26 @@ const appliquer = async (stockId, boutiquesVoulues, userId, quantites = {}) => {
               motif: 'Création de la ligne de stock (copie depuis une autre boutique)', createdBy: userId,
             });
             res.crees.push(q ? `${nom} (stock ${q})` : nom);
-          } else if (f.isActive === false) {
-            f.isActive = true; await f.save(); res.reactives.push(nom);
+          } else {
+            const reactive = f.isActive === false;
+            if (reactive) f.isActive = true;
+            // ✅ recopie de la fiche modifiée (sauf quantité) — pas sur la fiche d'origine elle-même
+            const changes = {};
+            if (recopier && String(f._id) !== String(st._id)) {
+              for (const k of CHAMPS_RECOPIES) {
+                if (String(f[k] ?? '') === String(st[k] ?? '')) continue;
+                changes[k] = { old: f[k] ?? null, new: st[k] ?? null };
+                f[k] = st[k] ?? null;
+              }
+            }
+            if (reactive || Object.keys(changes).length) {
+              await f.save();
+              if (reactive) res.reactives.push(nom);
+              if (Object.keys(changes).length) {
+                res.recopies.push(nom);
+                await logAction({ entityType: 'Stock', entityId: f._id, action: 'UPDATE', userId, changes, comment: 'Recopié depuis une autre boutique (même référence)' }).catch(() => {});
+              }
+            }
           }
         } else if (f && f.isActive !== false) {
           f.isActive = false; await f.save(); res.desactives.push(nom);
@@ -98,6 +120,7 @@ const appliquer = async (stockId, boutiquesVoulues, userId, quantites = {}) => {
   });
   const parts = [];
   if (res.crees.length) parts.push(`ajouté à ${res.crees.join(', ')}`);
+  if (res.recopies.length) parts.push(`modifications recopiées à ${res.recopies.join(', ')} (quantités inchangées)`);
   if (res.reactives.length) parts.push(`de nouveau vendu à ${res.reactives.join(', ')}`);
   if (res.desactives.length) parts.push(`plus vendu à ${res.desactives.join(', ')} (stock et historique gardés)`);
   if (res.erreurs.length) parts.push(`impossible : ${res.erreurs.join(' ; ')}`);

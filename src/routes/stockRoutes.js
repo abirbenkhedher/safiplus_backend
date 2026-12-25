@@ -87,7 +87,7 @@ router.get('/:id/boutiques', requireAuth, canRead, async (req, res, next) => {
 });
 router.put('/:id/boutiques', requireAuth, canWrite, async (req, res, next) => {
   try {
-    const r = await boutiquesArticle.appliquer(req.params.id, req.body?.boutiques, req.user._id, req.body?.quantites || {});
+    const r = await boutiquesArticle.appliquer(req.params.id, req.body?.boutiques, req.user._id, req.body?.quantites || {}, { recopier: !!req.body?.recopier });
     res.json({ success: true, message: r.message, data: r });
   } catch (e) { next(e); }
 });

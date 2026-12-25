@@ -77,6 +77,26 @@ async function initReplicaSet() {
   const r3 = await runWithTenant(ctxA, () => service.appliquer(origine._id, [String(A), String(B)], user));
   check('Ancien appel sans quantités : décocher Dépôt le désactive', r3.desactives.length === 1, r3);
 
+  // ✅ Modification : tout est recopié dans les boutiques cochées, SAUF la quantité
+  await runWithTenant(large, async () => Stock.updateOne({ _id: origine._id }, { $set: { cmp: 21, dernierCoutAchat: 21, coutManuel: 22, prixVente: 39, prixGros: 33, seuilAlerte: 7, designation: 'Chargeur 45 W rapide', observation: 'Neuf' } }));
+  const avantB = (await runWithTenant(large, async () => Stock.findById(fB._id).lean())).quantite;
+  const r4 = await runWithTenant(ctxA, () => service.appliquer(origine._id, [String(A), String(B), String(C)], user, {}, { recopier: true }));
+  const fB4 = await runWithTenant(large, async () => Stock.findById(fB._id).lean());
+  const fC4 = await runWithTenant(large, async () => Stock.findById(fC._id).lean());
+  const fA4 = await runWithTenant(large, async () => Stock.findById(origine._id).lean());
+  check('Recopie : Lycée a le nouveau prix d\'achat (CMP 21, dernier coût 21, coût 22)', fB4.cmp === 21 && fB4.dernierCoutAchat === 21 && fB4.coutManuel === 22, fB4);
+  check('Recopie : prix de vente, gros, seuil, nom, observation', fB4.prixVente === 39 && fB4.prixGros === 33 && fB4.seuilAlerte === 7 && fB4.designation === 'Chargeur 45 W rapide' && fB4.observation === 'Neuf', fB4);
+  check('Recopie : quantité de Lycée inchangée', fB4.quantite === avantB, { avant: avantB, apres: fB4.quantite });
+  check('Recopie : Dépôt (désactivé, recoché) réactivé et recopié, quantité 0 gardée', fC4.isActive === true && fC4.cmp === 21 && fC4.quantite === 0, fC4);
+  check('Recopie : boutique d\'origine quantité 6 inchangée', fA4.quantite === 6, fA4.quantite);
+  check('Recopie : message clair', /recopiées à .*Lycée/.test(r4.message) && /quantités inchangées/.test(r4.message), r4.message);
+  const h = await mongoose.connection.db.collection('histories').findOne({ entityId: fB._id });
+  check('Recopie : historique sur la fiche de Lycée', !!h && h.changes?.cmp?.new === 21, h);
+  const r5 = await runWithTenant(ctxA, () => service.appliquer(origine._id, [String(A), String(B), String(C)], user, {}, { recopier: true }));
+  check('Recopie : rien à refaire quand tout est déjà identique', !r5.recopies.length, r5);
+  const r6 = await runWithTenant(ctxA, () => service.appliquer(origine._id, [String(A), String(B)], user, {}, { recopier: true }));
+  check('Recopie : une boutique décochée est désactivée, pas recopiée', r6.desactives.length === 1 && !r6.recopies.length, r6);
+
   await mongoose.disconnect();
   const ko = results.filter((x) => !x.ok).length;
   console.log(`\n${results.length - ko}/${results.length} vérifications OK`);
