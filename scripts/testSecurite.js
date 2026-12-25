@@ -175,6 +175,37 @@ async function main() {
     r = await api('POST', '/auth/refresh', { body: { refreshToken: 'nimporte.quoi.ici' } });
     check('Jeton de renouvellement falsifié refusé', r.status === 401, r.status);
 
+    // ---------- Administrateur : déconnecté après 3 jours SANS ouvrir l'application ----------
+    {
+      const JOUR = 24 * 3600 * 1000;
+      const adm = (await login('owner_s', 'secret123', 'PC admin')).body.data;
+      const ren = jwt.decode(adm.refreshToken);
+      check('Admin : renouvellement sans fin fixe (1 an)', ren.exp - ren.iat >= 364 * 24 * 3600, ren);
+      const posActivite = (ms) => runAsSystem(async () => User.updateOne({ _id: S.owner._id }, { $set: { lastActivity: new Date(Date.now() - ms) } }).exec());
+      await posActivite(2.9 * JOUR);
+      r = await api('GET', '/auth/me', { token: adm.accessToken });
+      check('Admin : rouvre après 2,9 jours → toujours connecté', r.status === 200, r);
+      u = await getUser(S.owner._id);
+      check('Admin : l\'ouverture remet le compteur à zéro', Date.now() - new Date(u.lastActivity).getTime() < 60 * 1000, u.lastActivity);
+      await posActivite(2.9 * JOUR);
+      r = await api('POST', '/auth/refresh', { body: { refreshToken: adm.refreshToken } });
+      check('Admin : renouvellement après 2,9 jours accepté', r.status === 200, r);
+      await posActivite(3.1 * JOUR);
+      r = await api('GET', '/auth/me', { token: adm.accessToken });
+      u = await getUser(S.owner._id);
+      check('Admin : 3,1 jours sans ouvrir → déconnecté (INACTIVITY_TIMEOUT), sessions fermées', r.status === 401 && r.body?.code === 'INACTIVITY_TIMEOUT' && (u.sessions || []).length === 0, r);
+      r = await api('POST', '/auth/refresh', { body: { refreshToken: adm.refreshToken } });
+      check('Admin : après déconnexion, renouvellement refusé', r.status === 401, r.status);
+      await posActivite(3.1 * JOUR);
+      const adm2 = (await login('owner_s', 'secret123', 'PC admin')).body.data;
+      r = await api('GET', '/auth/me', { token: adm2?.accessToken });
+      check('Admin : reconnexion possible ensuite', r.status === 200, r.status);
+      const tSuper = (await login('super_s')).body.data;
+      await runAsSystem(async () => User.updateOne({ username: 'super_s' }, { $set: { lastActivity: new Date(Date.now() - 10 * JOUR) } }).exec());
+      r = await api('GET', '/auth/me', { token: tSuper?.accessToken });
+      check('Super administrateur : non concerné', r.status === 200, r.status);
+    }
+
     // ---------- S4 : recherches ----------
     const T = (await login('owner_s')).body.data.accessToken;
     const o = { token: T, boutique: A };

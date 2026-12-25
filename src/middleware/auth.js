@@ -121,12 +121,18 @@ const buildTenantContext = async (user, req) => {
 // ✅ CONFIGURATION INACTIVITÉ
 // ============================================================
 const INACTIVITY_LIMIT_MS = 10 * 60 * 1000; // 10 minutes
-const AUTO_LOGOUT_ROLES = ['COMMERCIAL'];
+// ✅ Durée sans ouvrir l'application avant déconnexion, par rôle.
+//    Administrateur : 3 jours SANS ouvrir l'application ; chaque ouverture remet le compteur à 3 jours.
+const LIMITES_INACTIVITE_MS = {
+  COMMERCIAL: INACTIVITY_LIMIT_MS,
+  ADMIN: 3 * 24 * 60 * 60 * 1000,
+};
+const AUTO_LOGOUT_ROLES = Object.keys(LIMITES_INACTIVITE_MS);
 
 /** Vrai si l'utilisateur (rôle à déconnexion automatique) est inactif depuis trop longtemps. */
 const estInactif = (user, now = Date.now()) =>
   AUTO_LOGOUT_ROLES.includes(user.role) && !!user.lastActivity &&
-  now - new Date(user.lastActivity).getTime() > INACTIVITY_LIMIT_MS;
+  now - new Date(user.lastActivity).getTime() > LIMITES_INACTIVITE_MS[user.role];
 
 // ============================================================
 // Middleware d'authentification
@@ -163,7 +169,7 @@ const requireAuth = async (req, res, next) => {
     }
 
     // ============================================================
-    // ✅ CONTRÔLE D'INACTIVITÉ (COMMERCIAL uniquement)
+    // ✅ CONTRÔLE D'INACTIVITÉ (vendeur : 10 min ; administrateur : 3 jours sans ouvrir l'application)
     // ============================================================
     if (AUTO_LOGOUT_ROLES.includes(user.role)) {
       const now = Date.now();

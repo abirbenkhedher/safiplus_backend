@@ -32,7 +32,8 @@ const generateTokens = (user) => {
     // jti : rend chaque jeton unique (deux connexions dans la même seconde)
     { id: user._id, jti: crypto.randomBytes(12).toString('hex') },
     process.env.JWT_REFRESH_SECRET,
-    { expiresIn: process.env.JWT_REFRESH_EXPIRES_IN || '30d' }
+    // ✅ Administrateur : pas de fin fixe (1 an) — il n'est déconnecté qu'après 3 jours sans ouvrir l'application
+    { expiresIn: user.role === 'ADMIN' ? '365d' : (process.env.JWT_REFRESH_EXPIRES_IN || '30d') }
   );
 
   return { accessToken, refreshToken };
