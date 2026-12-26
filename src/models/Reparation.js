@@ -124,6 +124,13 @@ const reparationSchema = new mongoose.Schema({
     ref: 'User',
     default: null,
   },
+  // ✅ Technicien à qui le téléphone est confié (facultatif). Repris comme réparateur
+  //    au passage en « Réparé » / « Non réparé » si aucun réparateur n'est choisi.
+  prisEnChargePar: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User',
+    default: null,
+  },
   dateReception: {
     type: Date,
     default: Date.now
@@ -387,6 +394,8 @@ const reparationSchema = new mongoose.Schema({
     source: { type: String, default: null },
     // ✅ Acompte : mode de paiement de ce versement (null = ancien dossier → espèces)
     modePaiement: { type: String, default: null },
+    // ✅ Précision (ex. « Repris du technicien Pris en charge par », clôture automatique) — avant : perdue
+    comment: { type: String, default: null },
   }],
   // ✅ Ancienne vente occasion transférée vers le module Vente occasion (dossier masqué, lecture seule)
   transfereeVers: { type: mongoose.Schema.Types.ObjectId, ref: 'VenteOccasion', default: null },

@@ -70,6 +70,7 @@ async function seed() {
         return Reparation.create({
           organisation: org._id, boutique: b._id, client: cli._id, categorie: cat._id, objet: obj._id, marque: mar._id,
           panneType: ['Ecran'], status: enCours._id, createdBy: owner._id, prix: 100,
+          prisEnChargePar: owner._id, // ✅ repris comme réparateur au passage en « Réparé »
         });
       };
       return { org, b1, b2, owner, repare, rep };

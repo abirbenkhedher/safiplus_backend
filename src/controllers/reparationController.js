@@ -20,7 +20,7 @@ const venteService = require('../services/venteService');
 const { isStatutNonRepare, doitEtreCloturee } = require('../utils/statutReparation');
 
 const OBJECTID_FIELDS_TO_CLEAN = [
-  'marque', 'modele', 'reparateur', 'reparateurSAV',
+  'marque', 'modele', 'reparateur', 'reparateurSAV', 'prisEnChargePar',
   'representant', 'categorie', 'objet', 'client', 'status',
 ];
 
@@ -45,7 +45,7 @@ const MODES_ACOMPTE = ['ESPECES', 'CHEQUE', 'TRAITE', 'VIREMENT', 'CARTE', 'AUTR
 const modeAcompteValide = (m) => (MODES_ACOMPTE.includes(m) ? m : 'ESPECES');
 
 // ✅ Prix « à définir » (après diagnostic) : la sortie (réparé ou non) attend le prix
-const { etapeReparation } = require('../utils/etapeReparation');
+const { etapeReparation, normLabel } = require('../utils/etapeReparation');
 const MSG_PRIX_A_DEFINIR = 'Prix à définir : saisissez le prix de la réparation avant la sortie (0 si rien n\'est facturé).';
 const sortieInterdite = (rep, statusLabel) => Boolean(rep?.prixADefinir) && etapeReparation(statusLabel) === 'livree';
 // ✅ Limite de crédit client par employé : sortir un appareil avec un reste à payer = accorder un crédit
@@ -64,6 +64,41 @@ const refusCreditSortie = async (req, res, rep, ancienLabel, nouveauLabel) => {
     return true;
   }
 };
+// ============================================================
+// ✅ Réparateur obligatoire et livraison (« Pris en charge par ») :
+//    - « Réparé » / « Non réparé » (et SAV) : réparateur obligatoire, repris du technicien
+//      « Pris en charge par » s'il n'est pas choisi (noté dans l'historique) ;
+//    - pas de sortie (livraison) directement depuis « En cours » : passer d'abord par Réparé / Non réparé ;
+//    - SAV : même règle avec le réparateur SAV.
+//    Seulement quand le statut CHANGE (les anciennes fiches ne sont pas bloquées pour autre chose).
+// ============================================================
+const champReparateurDe = (label) => (/SAV/.test(normLabel(label)) ? 'reparateurSAV' : 'reparateur');
+const MSG_ENCORE_EN_COURS = "Ce téléphone est encore « En cours » : indiquez d'abord s'il est réparé ou non réparé, et par qui, avant de le rendre au client.";
+/** Refus { status, body } ou null. dejaSuivi(champ) : le champ est déjà noté par l'historique de la modification. */
+const regleReparateur = (rep, ancienLabel, nouveauLabel, userId, dejaSuivi = () => false) => {
+  if (ancienLabel && normLabel(ancienLabel) === normLabel(nouveauLabel)) return null;
+  const apres = etapeReparation(nouveauLabel);
+  if (apres === 'en_cours') return null;
+  if (apres === 'livree' && ancienLabel && etapeReparation(ancienLabel) === 'en_cours') {
+    return { status: 409, body: { success: false, code: 'ENCORE_EN_COURS', message: MSG_ENCORE_EN_COURS } };
+  }
+  const champ = champReparateurDe(nouveauLabel);
+  if (!rep[champ] && rep.prisEnChargePar) {
+    rep[champ] = rep.prisEnChargePar;
+    if (!dejaSuivi(champ)) {
+      rep.modifications = [...(rep.modifications || []), {
+        field: champ, oldValue: null, newValue: rep.prisEnChargePar, modifiedBy: userId, modifiedAt: new Date(),
+        comment: 'Repris du technicien « Pris en charge par »',
+      }];
+    }
+  }
+  if (!rep[champ]) {
+    const qui = champ === 'reparateurSAV' ? 'Le réparateur SAV' : 'Le réparateur';
+    return { status: 400, body: { success: false, code: 'REPARATEUR_OBLIGATOIRE', champ, message: `${qui} est obligatoire pour le statut « ${nouveauLabel} » : choisissez qui a réparé (ou examiné) le téléphone.` } };
+  }
+  return null;
+};
+
 /** Après l'enregistrement : note le crédit à la sortie, le retire si la sortie est annulée (hors SAV). */
 const suivreCreditSortie = (req, rep, ancienLabel, nouveauLabel) => {
   const avant = ancienLabel ? etapeReparation(ancienLabel) === 'livree' : false;
@@ -243,6 +278,7 @@ function getFullPopulate(query) {
     .populate('representant', 'username firstName lastName')
     .populate('reparateur', 'username firstName lastName')
     .populate('reparateurSAV', 'username firstName lastName')
+    .populate('prisEnChargePar', 'username firstName lastName')
     .populate('modifications.modifiedBy', 'username firstName lastName')
     .populate('diagnosticImprevus.imprevus.decisionPar', 'username firstName lastName')
     .populate('diagnosticImprevus.decisionClient.enregistrePar', 'username firstName lastName')
@@ -375,7 +411,7 @@ exports.getAll = async (req, res) => {
     await cleanEmptyObjectIds();
 
     const {
-      search, status, categorie, client, reparateur, createdBy, commercial,
+      search, status, categorie, client, reparateur, createdBy, commercial, prisEnChargePar,
       famille, dateDebut, dateFin, zone,
       dateModifDebut, dateModifFin,
       dateClotureDebut, dateClotureFin, // ✅ NOUVEAU
@@ -397,6 +433,9 @@ exports.getAll = async (req, res) => {
 
     const reparateurClause = buildInClause(reparateur);
     if (reparateurClause) query.reparateur = reparateurClause;
+
+    const prisEnChargeClause = buildInClause(prisEnChargePar); // ✅ « Pris en charge par »
+    if (prisEnChargeClause) query.prisEnChargePar = prisEnChargeClause;
 
     const createdByClause = buildInClause(createdBy) || buildInClause(commercial);
     if (createdByClause) query.createdBy = createdByClause;
@@ -759,7 +798,7 @@ exports.create = async (req, res) => {
       problemeDeclare, panneType, note, observation ,observations,
             diagnostic, diagnosticImprevus: diagnosticImprevusData,
       travauxEffectues, piecesUtilisees, prix, acompte, paymentType, status,
-      representant, reparateur, reparateurSAV,
+      representant, reparateur, reparateurSAV, prisEnChargePar,
       datePrevisionnelle, isReparable, isNotified,
     } = req.body;
 
@@ -852,6 +891,7 @@ exports.create = async (req, res) => {
       representant: representant || req.user.id,
       reparateur: reparateur || null,
       reparateurSAV: reparateurSAV || null,
+      prisEnChargePar: prisEnChargePar || null,
       datePrevisionnelle: datePrevisionnelle || null,
       isReparable: isReparable !== undefined ? isReparable : true,
       isNotified: isNotified !== undefined ? isNotified : false,
@@ -863,6 +903,10 @@ exports.create = async (req, res) => {
         modifiedAt: new Date(),
       }],
     });
+
+    // ✅ Réparé / Non réparé / Sortie dès la création : réparateur obligatoire (repris du « Pris en charge par »)
+    const refusRep = regleReparateur(reparation, null, statusExists.label, req.user.id);
+    if (refusRep) return res.status(refusRep.status).json(refusRep.body);
 
     // ✅ Créée directement « Sortie » avec un reste : crédit accordé (limite de l'employé)
     if (await refusCreditSortie(req, res, reparation, null, statusExists.label)) return;
@@ -923,7 +967,7 @@ exports.update = async (req, res) => {
       problemeDeclare, panneType, note, observation, observations,
       diagnostic, diagnosticImprevus: diagnosticImprevusData,
       travauxEffectues, piecesUtilisees, prix, acompte, paymentType, status,
-      representant, reparateur, reparateurSAV,
+      representant, reparateur, reparateurSAV, prisEnChargePar,
       datePrevisionnelle, isReparable, isNotified,
       envoyerSMS = false,
       dateModification,
@@ -1021,6 +1065,7 @@ exports.update = async (req, res) => {
       status: reparation.status,
       reparateur: reparation.reparateur,
       reparateurSAV: reparation.reparateurSAV,
+      prisEnChargePar: reparation.prisEnChargePar,
       datePrevisionnelle: reparation.datePrevisionnelle,
       isReparable: reparation.isReparable,
       isNotified: reparation.isNotified,
@@ -1066,6 +1111,7 @@ exports.update = async (req, res) => {
     reparation.representant = representant || reparation.representant;
     reparation.reparateur = reparateur !== undefined ? reparateur : reparation.reparateur;
     reparation.reparateurSAV = reparateurSAV !== undefined ? reparateurSAV : reparation.reparateurSAV;
+    if (prisEnChargePar !== undefined) reparation.prisEnChargePar = prisEnChargePar || null;
     reparation.datePrevisionnelle = datePrevisionnelle !== undefined ? datePrevisionnelle : reparation.datePrevisionnelle;
     reparation.isReparable = isReparable !== undefined ? isReparable : reparation.isReparable;
     reparation.isNotified = isNotified !== undefined ? isNotified : reparation.isNotified;
@@ -1165,6 +1211,11 @@ exports.update = async (req, res) => {
       return res.status(400).json({ success: false, code: 'PRIX_A_DEFINIR', message: MSG_PRIX_A_DEFINIR });
     }
     const ancienStatutCredit = oldValues.status ? (await Status.findById(oldValues.status).select('label').lean())?.label || '' : '';
+    // ✅ Statut changé : réparateur obligatoire / pas de sortie depuis « En cours »
+    if (status && String(status) !== String(oldStatusId || '')) {
+      const refusRep = regleReparateur(reparation, ancienStatutCredit, finalStatusDoc?.label || '', req.user.id, (champ) => req.body[champ] !== undefined);
+      if (refusRep) return res.status(refusRep.status).json(refusRep.body);
+    }
     if (await refusCreditSortie(req, res, reparation, ancienStatutCredit, finalStatusDoc?.label)) return;
     const conditionCloture = isReparationCloturee(reparation, finalStatusDoc?.label);
     if (dateClotureOverride !== undefined && ['ADMIN', 'SUPER_ADMIN'].includes(roleUp)) {
@@ -1229,7 +1280,7 @@ exports.update = async (req, res) => {
 
     const trackedFields = [
       'client',
-      'prix', 'acompte', 'status', 'reparateur', 'reparateurSAV',
+      'prix', 'acompte', 'status', 'reparateur', 'reparateurSAV', 'prisEnChargePar',
       'problemeDeclare',
       'panneType', 'marque', 'modele', 'note', 'observations',
       'datePrevisionnelle',
@@ -1520,6 +1571,9 @@ exports.changeStatus = async (req, res) => {
     if (sortieInterdite(reparation, statusExists.label)) {
       return res.status(400).json({ success: false, code: 'PRIX_A_DEFINIR', message: MSG_PRIX_A_DEFINIR });
     }
+    // ✅ Réparateur obligatoire (repris du « Pris en charge par ») / pas de sortie depuis « En cours »
+    const refusRep = regleReparateur(reparation, oldStatusDoc?.label || '', statusExists.label, req.user.id);
+    if (refusRep) return res.status(refusRep.status).json(refusRep.body);
     if (await refusCreditSortie(req, res, reparation, oldStatusDoc?.label || '', statusExists.label)) return;
 
     reparation.status = status;

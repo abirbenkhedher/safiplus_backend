@@ -1220,6 +1220,63 @@ async function main() {
       await api('POST', `/depenses/${faC._id}/annuler`, o({ body: { motif: 'fin du test' } }));
     }
 
+    // ---------- « Pris en charge par » : réparateur obligatoire à Réparé / Non réparé, pas de sortie depuis En cours, SAV ----------
+    {
+      const tousSt = (await api('GET', '/statuses', o())).body.data || [];
+      const statut = async (label) => tousSt.find((x) => x.label === label)
+        || (await api('POST', '/statuses', o({ body: { label, color: '#888888', order: 20 } }))).body.data;
+      const stEC = await statut('EN COURS'); const stRP = await statut('REPARE'); const stNR = await statut('NON REPARE');
+      const stSR = await statut('SORTIE REPARE'); const stSAV = await statut('SAV');
+      const stSAVR = await statut('SAV REPARE'); const stSAVS = await statut('SAV SORTIE REPARE');
+      const tech = String(S.rep1._id); const tech2 = String(S.rep2._id);
+      const base = { client: S.r1.client, categorie: S.cat._id, objet: S.obj._id, marque: S.mar._id, panneType: ['Ecran'], prix: 50, acompte: 0 };
+      r = await api('POST', '/reparations', o({ body: { ...base, status: stEC._id, prisEnChargePar: tech } }));
+      const pec = r.body.data;
+      check('PEC : création « En cours » avec « Pris en charge par » sans réparateur (201)', r.status === 201 && String(pec?.prisEnChargePar?._id || pec?.prisEnChargePar) === tech && !pec?.reparateur, r.body);
+      r = await api('PATCH', `/reparations/${pec._id}/status`, o({ body: { status: stSR._id } }));
+      check('PEC : sortie directement depuis « En cours » refusée (409 ENCORE_EN_COURS)', r.status === 409 && r.body.code === 'ENCORE_EN_COURS', r.body);
+      r = await api('PUT', `/reparations/${pec._id}`, o({ body: { status: stSR._id, reparateur: tech } }));
+      check('PEC : même refus par la modification de la fiche', r.status === 409 && r.body.code === 'ENCORE_EN_COURS', r.body);
+      r = await api('PATCH', `/reparations/${pec._id}/status`, o({ body: { status: stRP._id } }));
+      check('PEC : « Réparé » sans réparateur → technicien « Pris en charge par » repris', r.status === 200 && String(r.body.data?.reparateur?._id || r.body.data?.reparateur) === tech, r.body.data?.reparateur);
+      const fiche = (await api('GET', `/reparations/${pec._id}`, o())).body.data;
+      const modRep = (fiche?.modifications || []).find((m) => m.field === 'reparateur');
+      const modSt = (fiche?.modifications || []).filter((m) => m.field === 'status').pop();
+      check('PEC : historique — réparateur repris noté (qui + quand)', !!modRep?.modifiedBy && !!modRep?.modifiedAt && /Pris en charge/.test(modRep?.comment || ''), modRep);
+      check('PEC : historique — changement de statut avec l\'utilisateur qui l\'a fait (pas le réparateur)', String(modSt?.modifiedBy?._id || modSt?.modifiedBy) === String(S.owner._id) && !!modSt?.modifiedAt, modSt);
+      r = await api('PATCH', `/reparations/${pec._id}/status`, o({ body: { status: stSR._id } }));
+      check('PEC : sortie après « Réparé » acceptée', r.status === 200, r.body);
+
+      r = await api('POST', '/reparations', o({ body: { ...base, status: stEC._id } }));
+      const sansTech = r.body.data;
+      r = await api('PATCH', `/reparations/${sansTech._id}/status`, o({ body: { status: stNR._id } }));
+      check('PEC : « Non réparé » sans réparateur ni technicien → refusé (400 REPARATEUR_OBLIGATOIRE)', r.status === 400 && r.body.code === 'REPARATEUR_OBLIGATOIRE', r.body);
+      r = await api('PUT', `/reparations/${sansTech._id}`, o({ body: { status: stNR._id, reparateur: null } }));
+      check('PEC : même refus par la fiche (réparateur vide)', r.status === 400 && r.body.code === 'REPARATEUR_OBLIGATOIRE', r.body);
+      r = await api('PUT', `/reparations/${sansTech._id}`, o({ body: { status: stNR._id, reparateur: tech2 } }));
+      check('PEC : « Non réparé » avec réparateur choisi → accepté', r.status === 200 && String(r.body.data?.reparateur?._id || r.body.data?.reparateur) === tech2, r.body);
+      r = await api('PUT', `/reparations/${sansTech._id}`, o({ body: { observation: 'note sans changer le statut' } }));
+      check('PEC : modifier autre chose sans changer le statut → pas bloqué', r.status === 200, r.body);
+
+      r = await api('POST', '/reparations', o({ body: { ...base, status: stRP._id, prisEnChargePar: tech2, reparateur: tech } }));
+      check('PEC : technicien repris seulement si le réparateur est vide (choix gardé)', r.status === 201 && String(r.body.data?.reparateur?._id || r.body.data?.reparateur) === tech, r.body.data?.reparateur);
+      r = await api('POST', '/reparations', o({ body: { ...base, status: stRP._id } }));
+      check('PEC : création directe « Réparé » sans réparateur → refusée', r.status === 400 && r.body.code === 'REPARATEUR_OBLIGATOIRE', r.body);
+
+      // SAV : même principe avec le réparateur SAV
+      r = await api('PATCH', `/reparations/${pec._id}/status`, o({ body: { status: stSAV._id } }));
+      check('PEC SAV : retour en SAV accepté', r.status === 200, r.body);
+      r = await api('PATCH', `/reparations/${pec._id}/status`, o({ body: { status: stSAVS._id } }));
+      check('PEC SAV : « SAV sortie » directement depuis SAV en cours → refusé', r.status === 409 && r.body.code === 'ENCORE_EN_COURS', r.body);
+      r = await api('PUT', `/reparations/${pec._id}`, o({ body: { prisEnChargePar: tech2 } }));
+      r = await api('PATCH', `/reparations/${pec._id}/status`, o({ body: { status: stSAVR._id } }));
+      check('PEC SAV : « SAV réparé » → réparateur SAV repris du technicien', r.status === 200 && String(r.body.data?.reparateurSAV?._id || r.body.data?.reparateurSAV) === tech2, r.body.data);
+      r = await api('PATCH', `/reparations/${pec._id}/status`, o({ body: { status: stSAVS._id } }));
+      check('PEC SAV : sortie après « SAV réparé » acceptée', r.status === 200, r.body);
+      r = await api('GET', '/reparations?' + new URLSearchParams({ prisEnChargePar: tech2 }), o());
+      check('PEC : filtre de la liste par « Pris en charge par »', r.status === 200 && (r.body.data || []).length >= 1 && (r.body.data || []).every((x) => String(x.prisEnChargePar?._id || x.prisEnChargePar) === tech2), (r.body.data || []).length);
+    }
+
     // ---------- Rapports ----------
     r = await api('GET', '/rapports/consommations?' + new URLSearchParams({ ...range, groupBy: 'reparateur' }), o());
     check('Rapport consommations par réparateur', r.status === 200 && r.body.data.lignes.length > 0, r.body);

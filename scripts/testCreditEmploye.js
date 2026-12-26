@@ -66,7 +66,9 @@ async function seed() {
     const cli = await Client.create({ organisation: org._id, boutique: A._id, nom: 'Client Crédit', phone: '20000019' });
     const stCours = await Status.create({ organisation: org._id, label: 'EN COURS' });
     const stSortie = await Status.create({ organisation: org._id, label: 'SORTIE REPARE' });
-    return { A, emp, cat, obj, mar, cli, stCours, stSortie };
+    // ✅ La sortie se fait depuis « Réparé » (avec réparateur), jamais directement depuis « En cours »
+    const stRepare = await Status.create({ organisation: org._id, label: 'REPARE' });
+    return { A, emp, cat, obj, mar, cli, stCours, stSortie, stRepare };
   });
 }
 
@@ -124,7 +126,7 @@ async function main() {
     check('Passer la réservation en « Vendu » avec 100 de reste : bloqué', r.status === 409 && r.body.code === 'PLAFOND_CREDIT', r.body);
 
     // ---------- Réparation ----------
-    const rep = { client: S.cli._id, categorie: S.cat._id, objet: S.obj._id, marque: S.mar._id, panneType: ['Ecran'], status: S.stCours._id };
+    const rep = { client: S.cli._id, categorie: S.cat._id, objet: S.obj._id, marque: S.mar._id, panneType: ['Ecran'], status: S.stRepare._id, reparateur: S.emp._id };
     r = await api('POST', '/reparations', e({ body: { ...rep, prix: 80, acompte: 30 } }));
     const rep1 = r.body.data;
     check('Réparation créée (reste 50)', r.status === 201, r.body);
