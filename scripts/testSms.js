@@ -272,7 +272,7 @@ async function main() {
     // ---------- Modèles par statut ----------
     r = await api('GET', '/sms/modeles', { token: TA, boutique: S.A.b1._id });
     const mRep = r.body.data?.statuts?.find((s) => s.label === 'Réparé');
-    check('Modèles : « Réparé » actif avec le texte par défaut ; variables listées', mRep?.actif && mRep.parDefaut && /\{client\}/.test(mRep.texte) && r.body.data.variables.length === 8, r.body.data);
+    check('Modèles : « Réparé » actif avec le texte par défaut ; variables listées', mRep?.actif && mRep.parDefaut && /\{client\}/.test(mRep.texte) && r.body.data.variables.length === 9 && r.body.data.variables.some((v) => v.cle === 'description'), r.body.data);
     r = await api('PUT', `/sms/modeles/${S.A.repare._id}`, { token: TA, boutique: S.A.b1._id, body: { texte: 'Salut {inconnue}' } });
     check('Modèle : variable inconnue refusée', r.status === 400 && /inconnue/.test(r.body.message), r.body);
     r = await api('PUT', `/sms/modeles/${stEnCours._id}`, { token: TA, boutique: S.A.b1._id, body: { actif: true } });

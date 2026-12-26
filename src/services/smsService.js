@@ -159,6 +159,10 @@ const mettreEnFile = async ({ organisation, boutique, telephone, message, client
 // ✅ Variables d'une réparation pour les modèles ({client}, {numero}, {appareil}…)
 // ============================================================
 const montant = (v) => `${(Math.round((Number(v) || 0) * 1000) / 1000).toFixed(3).replace('.', ',')} DT`;
+const courte = (t, max) => {
+  const s = String(t || '').replace(/\s+/g, ' ').trim();
+  return s.length > max ? `${s.slice(0, max - 3).trim()}...` : s;
+};
 const idDe = (v) => (v && v._id ? v._id : v) || null;
 
 const variablesReparation = async (reparation) => {
@@ -179,6 +183,8 @@ const variablesReparation = async (reparation) => {
     client: reparation.client?.nom || 'Client',
     numero: reparation.numero || '',
     appareil: [marque, modele].filter(Boolean).join(' '),
+    // ✅ Description du problème dans le SMS (40 caractères au plus : le message reste en 1 SMS)
+    description: courte(reparation.problemeDeclare, 40),
     boutique: identite.nom || 'Votre réparateur', // jamais un nom commun à la plateforme
     telephone_boutique: String(identite.telephone || '').split('\n')[0],
     prix: montant(prix),

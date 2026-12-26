@@ -18,13 +18,14 @@ const normalizeStatus = (label) => {
 };
 
 /** Textes par défaut (libellé normalisé → texte). Même contenu que les anciens SMS. */
+// ✅ Description du problème dans le SMS : « ({description}) » disparaît si la description est vide
 const DEFAUTS = {
-  REPARE: 'Bonjour {client}, votre réparation {numero} est terminée. Vous pouvez venir la récupérer. - {boutique}',
-  NONREPARE: "Bonjour {client}, votre appareil {numero} n'a pas pu être réparé. Contactez-nous pour plus d'informations. - {boutique}",
-  SORTIENONREPARE: 'Bonjour {client}, votre appareil {numero} est disponible au retrait (non réparé). Merci de venir le récupérer. - {boutique}',
-  SAV: 'Bonjour {client}, votre appareil {numero} a été transmis au service après-vente. - {boutique}',
-  SAVREPARE: 'Bonjour {client}, votre appareil {numero} est de retour du SAV et est prêt. - {boutique}',
-  SAVNONREPARE: "Bonjour {client}, votre appareil {numero} n'a pas pu être réparé par le SAV. Vous pouvez venir le récupérer. - {boutique}",
+  REPARE: 'Bonjour {client}, votre réparation {numero} ({description}) est terminée. Vous pouvez venir la récupérer. - {boutique}',
+  NONREPARE: "Bonjour {client}, votre appareil {numero} ({description}) n'a pas pu être réparé. Contactez-nous pour plus d'informations. - {boutique}",
+  SORTIENONREPARE: 'Bonjour {client}, votre appareil {numero} ({description}) est disponible au retrait (non réparé). Merci de venir le récupérer. - {boutique}',
+  SAV: 'Bonjour {client}, votre appareil {numero} ({description}) a été transmis au service après-vente. - {boutique}',
+  SAVREPARE: 'Bonjour {client}, votre appareil {numero} ({description}) est de retour du SAV et est prêt. - {boutique}',
+  SAVNONREPARE: "Bonjour {client}, votre appareil {numero} ({description}) n'a pas pu être réparé par le SAV. Vous pouvez venir le récupérer. - {boutique}",
 };
 
 /** Variables disponibles : [clé, libellé, exemple]. */
@@ -32,6 +33,7 @@ const VARIABLES = [
   ['client', 'Nom du client', 'Ahmed Ben Ali'],
   ['numero', 'N° de réparation', 'TUN1-R20260142'],
   ['appareil', 'Appareil', 'Apple iPhone 13'],
+  ['description', 'Description du problème', 'Écran cassé'],
   ['boutique', 'Nom de la boutique', 'Safi Phone'],
   ['telephone_boutique', 'Téléphone de la boutique', '73 000 000'],
   ['prix', 'Prix total', '120,000 DT'],
@@ -43,6 +45,7 @@ const EXEMPLE = Object.fromEntries(VARIABLES.map(([k, , ex]) => [k, ex]));
 /** Remplace les variables connues ; une variable inconnue reste telle quelle (visible à l'aperçu). */
 const rendre = (texte, vars = {}) => String(texte || '')
   .replace(/\{([a-z_]+)\}/g, (m, k) => (Object.prototype.hasOwnProperty.call(vars, k) ? String(vars[k] ?? '') : m))
+  .replace(/[ \t]*\([ \t]*\)/g, '') // variable vide entre parenthèses (ex. description) : on retire « () »
   .replace(/[ \t]{2,}/g, ' ')
   .trim();
 
