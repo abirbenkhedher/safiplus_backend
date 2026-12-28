@@ -169,7 +169,7 @@ exports.create = async (req, res) => {
       nom, telephone, email, adresse, maxBoutiques,
       maxUtilisateurs: req.body?.maxUtilisateurs || 0,
       // ✅ Formule : modules Atelier / Ventes / Achats (défaut : tous)
-      modules: modulesDepuis(req.body?.modules),
+      modules: { ...modulesDepuis(req.body?.modules), copiesInternes: req.body?.modules?.copiesInternes === true },
     });
     // ✅ Option SMS : inactive sauf si le super admin la coche à la création
     const errSms = appliquerSms(org, req.body || {});
@@ -246,7 +246,9 @@ exports.update = async (req, res) => {
     if (req.body.modules && typeof req.body.modules === 'object') {
       const m = { ...require('../middleware/modules').modulesOf(org), ...modulesDepuis(req.body.modules, org.modules) };
       if (!m.atelier && !m.commercial) return res.status(400).json({ success: false, message: 'Activez au moins le module Atelier ou le module Ventes' });
+      delete m.copiesInternes; // calculé par modulesOf : la case est enregistrée telle quelle ci-dessous
       Object.entries(m).forEach(([k, v]) => org.set(`modules.${k}`, v));
+      if (typeof req.body.modules.copiesInternes === 'boolean') org.set('modules.copiesInternes', req.body.modules.copiesInternes);
     }
     await org.save();
 

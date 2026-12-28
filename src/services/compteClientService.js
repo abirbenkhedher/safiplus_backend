@@ -172,15 +172,19 @@ const COMPTE_VIDE = formater(vide('x'));
  * soldé : ni crédit ni titre), traite, cheque, retard, avance ; ?montantMin / ?montantMax sur le
  * crédit libre ; ?vendeur / ?caissier : une vente encore due faite / encaissée par cette personne.
  */
+// ✅ 2026-12-28 : compte=credit,retard → l'un OU l'autre (plusieurs choix dans le filtre)
+const ETAT_COMPTE = {
+  credit: (c) => c.creditLibre > 0,
+  nul: (c) => c.creditLibre === 0,
+  solde: (c) => c.creditLibre === 0 && c.traites === 0 && c.cheques === 0,
+  traite: (c) => c.traites > 0,
+  cheque: (c) => c.cheques > 0,
+  retard: (c) => c.echu > 0,
+  avance: (c) => c.avance > 0,
+};
 const garder = (c, brut, q) => {
-  const f = String(q.compte || '');
-  if (f === 'credit' && !(c.creditLibre > 0)) return false;
-  if (f === 'nul' && c.creditLibre !== 0) return false;
-  if (f === 'solde' && (c.creditLibre !== 0 || c.traites !== 0 || c.cheques !== 0)) return false;
-  if (f === 'traite' && !(c.traites > 0)) return false;
-  if (f === 'cheque' && !(c.cheques > 0)) return false;
-  if (f === 'retard' && !(c.echu > 0)) return false;
-  if (f === 'avance' && !(c.avance > 0)) return false;
+  const choix = String(q.compte || '').split(',').map((x) => x.trim()).filter((x) => ETAT_COMPTE[x]);
+  if (choix.length && !choix.some((x) => ETAT_COMPTE[x](c))) return false;
   if (q.montantMin !== undefined && q.montantMin !== '' && c.creditLibre < Number(q.montantMin)) return false;
   if (q.montantMax !== undefined && q.montantMax !== '' && c.creditLibre > Number(q.montantMax)) return false;
   if (q.vendeur && !brut?.vendeurs.has(String(q.vendeur))) return false;

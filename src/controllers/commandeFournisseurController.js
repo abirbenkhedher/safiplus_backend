@@ -50,7 +50,18 @@ const parseLignes = async (lignes, boutique) => {
     const t = Number(tauxTVA ?? 0);
     if (!(pu >= 0)) throw new AppError('Prix unitaire invalide sur une ligne');
     if (!(t >= 0 && t <= 100)) throw new AppError('Taux de TVA invalide sur une ligne');
-    out.push({ stock, designation, quantite, prixUnitaire: pu, tauxTVA: t });
+    // ✅ 2026-12-28 : pièce commandée pour une réparation (n° du dossier, dans cette boutique)
+    let reparation = null;
+    let reparationNumero = String(l.reparationNumero || '').trim();
+    if (reparationNumero) {
+      const Reparation = require('../models/Reparation');
+      const rx = new RegExp(`^${reparationNumero.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+      const rep = await Reparation.findOne({ numero: rx, boutique, isDeleted: { $ne: true } }).select('_id numero').lean();
+      if (!rep) throw new AppError(`Réparation « ${reparationNumero} » introuvable dans cette boutique (ligne « ${designation} »)`);
+      reparation = rep._id;
+      reparationNumero = rep.numero;
+    }
+    out.push({ stock, designation, quantite, prixUnitaire: pu, tauxTVA: t, reparation, reparationNumero });
   }
   return out;
 };
@@ -61,6 +72,7 @@ const appliquer = async (doc, body) => {
   if (body.date !== undefined) doc.date = body.date ? new Date(body.date) : new Date();
   if (body.dateLivraisonPrevue !== undefined) doc.dateLivraisonPrevue = body.dateLivraisonPrevue ? new Date(body.dateLivraisonPrevue) : null;
   if (body.observation !== undefined) doc.observation = String(body.observation || '');
+  if (body.destination !== undefined) doc.destination = require('../utils/destinationAchat').lireDestination(body.destination);
   if (body.lignes !== undefined) doc.lignes = await parseLignes(body.lignes, doc.boutique);
 };
 
@@ -204,7 +216,7 @@ exports.facturer = async (req, res) => {
     if (!d) throw new AppError('Bon de commande déjà traité', 409);
     const dep = new Depense({
       type: 'ACHAT', montant: 0, boutique: d.boutique, prixSaisis: 'HT',
-      fournisseurRef: d.fournisseurRef, fournisseur: d.fournisseur,
+      fournisseurRef: d.fournisseurRef, fournisseur: d.fournisseur, destination: d.destination || '',
       dateDepense: new Date(), observation: `Depuis le bon de commande ${d.numero}`,
       lignes: d.lignes.map((l) => ({
         stock: l.stock, designation: l.designation, quantite: l.quantite, prixUnitaire: l.prixUnitaire,

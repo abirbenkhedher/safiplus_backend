@@ -99,6 +99,7 @@ const receptionner = async (commandeId, body, userId) => {
     const rec = new ReceptionFournisseur({
       numero: await numero('BRF', 'receptionFournisseur', cmd.boutique, session),
       boutique: cmd.boutique, commande: cmd._id, fournisseurRef: cmd.fournisseurRef, fournisseur: cmd.fournisseur,
+      destination: cmd.destination || '', // ✅ 2026-12-28 : destination reprise du bon de commande
       lignes, observation: String(body.observation || ''), createdBy: userId, modeStockApplique: params.modeStock,
     });
     for (const l of rec.lignes) {
@@ -171,6 +172,7 @@ const receptionDirecte = async (body, userId) => {
       boutique, commande: null, fournisseurRef: four._id, fournisseur: four.nom,
       date: body.date ? new Date(body.date) : new Date(),
       referenceFournisseur: String(body.referenceFournisseur || '').trim(),
+      destination: require('../utils/destinationAchat').lireDestination(body.destination), // ✅ 2026-12-28
       lignes, observation: String(body.observation || '').trim(), createdBy: userId, modeStockApplique: params.modeStock,
     });
     await entrerLignesReception(rec, rec.lignes, params, session, userId);
@@ -324,6 +326,7 @@ const factureDepuisReceptions = async (recs, { boutique, fournisseurRef, fournis
     type: 'ACHAT', montant: 0, boutique, prixSaisis: 'HT',
     fournisseurRef, fournisseur, dateDepense: new Date(),
     observation,
+    destination: require('../utils/destinationAchat').destinationCommune(recs), // ✅ 2026-12-28
     receptions: recs.map((r) => r._id),
     lignes: recs.flatMap((r) => r.lignes.map((l) => ({
       stock: l.stock, designation: l.designation, quantite: l.quantite, prixUnitaire: l.prixUnitaire, tauxTVA: l.tauxTVA,

@@ -23,7 +23,7 @@ const smsMessageSchema = new mongoose.Schema({
   message: { type: String, required: true, maxlength: 1000 },
   clientNom: { type: String, trim: true, default: '' },
   origine: {
-    type: { type: String, enum: ['reparation', 'manuel', 'test'], default: 'manuel' },
+    type: { type: String, enum: ['reparation', 'manuel', 'test', 'relance'], default: 'manuel' }, // relance = relance d'un client perdu
     reparation: { type: mongoose.Schema.Types.ObjectId, ref: 'Reparation', default: null },
     numero: { type: String, default: '' },
     statut: { type: String, default: '' }, // libellé du statut de réparation

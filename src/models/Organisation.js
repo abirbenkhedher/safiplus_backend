@@ -23,6 +23,8 @@ const organisationSchema = new mongoose.Schema({
     atelier: { type: Boolean, default: true },
     commercial: { type: Boolean, default: true },
     achats: { type: Boolean, default: true },
+    // ✅ Option du module Ventes : copies internes de factures (inactive par défaut, cochée au backoffice)
+    copiesInternes: { type: Boolean, default: false },
   },
   // ✅ Catalogue d'articles (§2.3, à la manière de Sage) : arbre libre sur 4 niveaux au plus,
   //    FACULTATIF, pour les statistiques détaillées. Noms des niveaux au choix de la société.

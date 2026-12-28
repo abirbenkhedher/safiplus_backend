@@ -68,6 +68,8 @@ router.get('/:id/autres-boutiques', requireAuth, voirBoutiques, async (req, res,
 });
 router.get('/', requireAuth, canRead, stockController.getAll);
 router.get('/stats', requireAuth, canRead, stockController.getStats);
+// ✅ 2026-12-28 : changer l'usage de plusieurs articles (sélection de la liste)
+router.post('/usage-masse', requireAuth, canWrite, async (req, res, next) => { try { await stockController.changerUsageMasse(req, res); } catch (e) { next(e); } });
 router.get('/alertes', requireAuth, canRead, stockController.getAlertes); // ✅ bouton « Alertes de stock » (léger)
 router.get('/referentiels', requireAuth, canRead, stockController.getReferentiels); // ✅ NOUVEAU
 router.get('/reference/apercu', requireAuth, canRead, stockController.apercuReference); // ✅ §2.2 prochaine référence

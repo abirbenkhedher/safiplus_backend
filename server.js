@@ -41,6 +41,10 @@ const atelierRoutes = require('./src/routes/atelierRoutes');
 const remunerationRoutes = require('./src/routes/remunerationRoutes');
 const rapportsRoutes = require('./src/routes/rapportsRoutes');
 const venteRoutes = require('./src/routes/venteRoutes'); // ✅ gestion commerciale
+const copieInterneRoutes = require('./src/routes/copieInterneRoutes'); // ✅ copies internes de factures (écran seulement)
+const gardienRoutes = require('./src/routes/gardienRoutes'); // ✅ gardien anti-fraude (administrateurs)
+const briefingRoutes = require('./src/routes/briefingRoutes'); // ✅ briefing du matin (administrateurs)
+const relanceRoutes = require('./src/routes/relanceRoutes'); // ✅ relance des clients perdus (administrateurs)
 const caisseRoutes = require('./src/routes/caisseRoutes'); // ✅ caisse + rapport commercial
 const pushRoutes = require('./src/routes/pushRoutes'); // ✅ notifications push (rappel des retards)
 const assistantRoutes = require('./src/routes/assistantRoutes'); // ✅ assistant IA (aide)
@@ -132,6 +136,10 @@ app.use('/api/remuneration', remunerationRoutes);
 app.use('/api/rapports', rapportsRoutes);
 app.use('/api/ventes', venteRoutes.ventes);
 app.use('/api/reglements', venteRoutes.reglements);
+app.use('/api/registre-factures', copieInterneRoutes);
+app.use('/api/gardien', gardienRoutes);
+app.use('/api/briefing', briefingRoutes);
+app.use('/api/relances', relanceRoutes);
 app.use('/api/caisse', caisseRoutes.caisse);
 app.use('/api/rapport-commercial', caisseRoutes.rapport);
 app.use('/api/push', pushRoutes);

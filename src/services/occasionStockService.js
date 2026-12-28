@@ -89,9 +89,15 @@ const vue = (st) => {
 };
 
 /** Appareils achetés : en stock (par défaut) ou tous (vendus, annulés). */
-const liste = async ({ tous } = {}) => {
+const liste = async ({ tous, du, au } = {}) => {
   const f = { usage: 'occasion', 'occasion.prixAchat': { $exists: true } };
   if (!tous) Object.assign(f, { quantite: { $gt: 0 }, 'occasion.vente': null, 'occasion.annuleLe': null });
+  // ✅ 2026-12-28 : période d'achat (onglet Achats → Appareils d'occasion)
+  const d = du ? new Date(`${String(du).slice(0, 10)}T00:00:00`) : null;
+  const a = au ? new Date(`${String(au).slice(0, 10)}T23:59:59.999`) : null;
+  if ((d && !Number.isNaN(d.getTime())) || (a && !Number.isNaN(a.getTime()))) {
+    f['occasion.dateAchat'] = { ...(d && !Number.isNaN(d.getTime()) ? { $gte: d } : {}), ...(a && !Number.isNaN(a.getTime()) ? { $lte: a } : {}) };
+  }
   const l = await Stock.find(f).populate(POPULATE).sort({ createdAt: -1 }).limit(500);
   return l.map(vue);
 };

@@ -10,10 +10,15 @@
 // Backoffice super admin (contexte système) : non concerné.
 // ============================================================
 const MODULES = ['atelier', 'commercial', 'achats'];
-const LIBELLES_MODULES = { atelier: 'Atelier', commercial: 'Ventes', achats: 'Achats' };
+const LIBELLES_MODULES = { atelier: 'Atelier', commercial: 'Ventes', achats: 'Achats', copiesInternes: 'Copies internes' };
 
 /** Modules d'une organisation (absent = actif). */
-const modulesOf = (org) => Object.fromEntries(MODULES.map((m) => [m, org?.modules?.[m] !== false]));
+const modulesOf = (org) => {
+  const m = Object.fromEntries(MODULES.map((k) => [k, org?.modules?.[k] !== false]));
+  // ✅ Copies internes : option du module Ventes, INACTIVE sauf si le super admin la coche
+  m.copiesInternes = m.commercial && org?.modules?.copiesInternes === true;
+  return m;
+};
 
 /**
  * Module requis par une requête, d'après son chemin (null = socle).
@@ -24,6 +29,7 @@ const moduleDeRequete = (req) => {
   if (/^\/api\/reparations\/public\//.test(url)) return null; // suivi client public
   if (/^\/api\/remuneration\/clotures(\/|$)/.test(url)) return null; // fin de journée : commune aux deux espaces
   if (/^\/api\/(reparations|ventes-occasion|pannes|statuses|remuneration|mon-dashboard)(\/|$)/.test(url)) return 'atelier';
+  if (/^\/api\/registre-factures(\/|$)/.test(url)) return 'copiesInternes'; // option cochée au backoffice (avec Ventes)
   if (/^\/api\/(ventes|reglements|caisse|rapport-commercial)(\/|$)/.test(url)) return 'commercial';
   if (/^\/api\/(commandes-fournisseurs|achats|atelier\/fournisseurs)(\/|$)/.test(url)) return 'achats';
   // Factures d'achat = dépenses de type ACHAT (création, modification, validation)

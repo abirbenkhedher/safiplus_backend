@@ -133,7 +133,7 @@ const logApp = (req, a, action, comment) =>
   logAction({ entityType: 'Stock', entityId: a._id, action, userId: req.user._id, req, comment });
 
 exports.appareils = async (req, res) => {
-  res.json({ success: true, data: await occ.liste({ tous: req.query.tous === '1' }) });
+  res.json({ success: true, data: await occ.liste({ tous: req.query.tous === '1', du: req.query.du, au: req.query.au }) });
 };
 
 exports.appareil = async (req, res) => {

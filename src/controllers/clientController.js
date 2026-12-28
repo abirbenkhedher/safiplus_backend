@@ -348,12 +348,15 @@ exports.getAll = async (req, res) => {
     const {
       search,
       isActive,
-      paymentStatus = 'all',
+      paymentStatus: paiementDemande = 'all',
       hasReparations = 'all',
       topClients = 'all',
       limit = 20,
       page = 1,
     } = req.query;
+    // ✅ 2026-12-28 : paymentStatus=partial,unpaid → l'un OU l'autre (plusieurs choix dans le filtre)
+    const paiements = String(paiementDemande || 'all').split(',').map((x) => x.trim()).filter((x) => ['paid', 'unpaid', 'partial'].includes(x));
+    const paymentStatus = paiements.length ? paiements.join(',') : 'all';
 
     // limit=all → toutes les lignes (option « Tous » de la pagination)
     const showAll = String(limit) === 'all';
@@ -383,6 +386,20 @@ exports.getAll = async (req, res) => {
         { codeFidelite: rx },
       ];
     }
+
+    // ✅ 2026-12-23 : rien trouvé → noms qui tolèrent les fautes (« mouhamed » = Mohamed)
+    const recherche = {};
+    if (search && !(await Client.exists(query))) {
+      const base = { ...query };
+      delete base.$or;
+      const tous = await Client.find(base).select('_id nom code').limit(20000).lean();
+      const r = require('../utils/rechercheTolerante').rechercheTolerante(tous, search, (c) => ({ code: c.code || '', texte: c.nom || '' }), (c) => c.nom || '');
+      if (r.resultats.length) {
+        query.$or = [{ _id: { $in: r.resultats.slice(0, 200).map((c) => c._id) } }];
+        Object.assign(recherche, { correction: r.correction, ignores: r.ignores });
+      }
+    }
+    const avecCorrection = recherche.correction ? { correction: recherche.correction, ignores: recherche.ignores } : {};
 
     const needsAggregation =
       paymentStatus !== 'all' ||
@@ -429,10 +446,9 @@ exports.getAll = async (req, res) => {
         filtered = filtered.filter((s) => {
           const restant = s.totalRestant || 0;
           const paye = s.totalPaye || 0;
-          if (paymentStatus === 'paid') return restant === 0 && paye > 0;
-          if (paymentStatus === 'unpaid') return restant > 0 && paye === 0;
-          if (paymentStatus === 'partial') return restant > 0 && paye > 0;
-          return true;
+          return paiements.some((x) => (x === 'paid' ? restant === 0 && paye > 0
+            : x === 'unpaid' ? restant > 0 && paye === 0
+            : restant > 0 && paye > 0));
         });
       }
 
@@ -506,6 +522,7 @@ exports.getAll = async (req, res) => {
         data: avec.map((c) => ({ ...c, compte: compteDe.get(String(c._id)) })),
         totaux,
         pagination: { total: lignes.length, page: safePage, limit: safeLimit, pages: showAll ? (lignes.length ? 1 : 0) : Math.ceil(lignes.length / safeLimit) },
+        ...avecCorrection,
       });
     }
 
@@ -531,6 +548,7 @@ exports.getAll = async (req, res) => {
         limit: safeLimit,
         pages: showAll ? (total ? 1 : 0) : Math.ceil(total / safeLimit),
       },
+      ...avecCorrection,
     });
   } catch (error) {
     logger.error('Erreur getAll clients:', error);

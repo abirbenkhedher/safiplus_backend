@@ -44,12 +44,38 @@ router.get(
   reparationController.getEnRetard
 );
 
+// ✅ Diagnostic et prix proposés à la réception (historique des cas semblables, sans IA externe)
+//    ?objet=&marque=&modele=&pannes=Écran cassé|Batterie&exclure=<id du dossier modifié>
+router.get(
+  '/diagnostic-propose',
+  requireAuth,
+  requirePermission('reparations'),
+  async (req, res) => {
+    try {
+      const { proposer } = require('../services/diagnosticProposeService');
+      const { objet, marque, modele, pannes, exclure } = req.query;
+      const data = await proposer({ objet, marque, modele, pannes, exclure });
+      res.json({ success: true, data });
+    } catch (error) {
+      require('../config/logger').error('Erreur diagnostic proposé:', error);
+      res.status(500).json({ success: false, message: 'Erreur lors du calcul du diagnostic proposé' });
+    }
+  }
+);
+
 router.get(
   '/:id',
   requireAuth,
   requirePermission('reparations'),
   reparationController.getOne
 );
+
+// ✅ 2026-12-28 : pièces commandées au fournisseur pour ce dossier (commandée / arrivée)
+router.get('/:id/pieces-commandees', requireAuth, requirePermission('reparations'), async (req, res, next) => {
+  try {
+    res.json({ success: true, data: await require('../services/piecesCommandeesService').pourReparation(req.params.id) });
+  } catch (e) { next(e); }
+});
 
 router.post(
   '/',

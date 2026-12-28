@@ -19,6 +19,9 @@ const ligneSchema = new mongoose.Schema({
   montantHT: { type: Number, default: 0 },
   montantTVA: { type: Number, default: 0 },
   montantTTC: { type: Number, default: 0 },
+  // ✅ 2026-12-28 : pièce commandée pour une réparation (le dossier affiche « commandée » puis « arrivée »)
+  reparation: { type: mongoose.Schema.Types.ObjectId, ref: 'Reparation', default: null, index: true },
+  reparationNumero: { type: String, trim: true, default: '' },
 }, { _id: true });
 
 const commandeSchema = new mongoose.Schema({
@@ -29,6 +32,8 @@ const commandeSchema = new mongoose.Schema({
   fournisseurRef: { type: mongoose.Schema.Types.ObjectId, ref: 'Fournisseur', default: null },
   fournisseur: { type: String, trim: true, default: '' }, // nom libre (si pas de fiche)
   lignes: { type: [ligneSchema], default: [] },
+  // ✅ 2026-12-28 : destination de l'achat ('' = non précisée) : produits de vente, pièces atelier, les deux
+  destination: { type: String, enum: ['', 'vente', 'reparation', 'mixte'], default: '' },
   totalHT: { type: Number, default: 0 },
   totalTVA: { type: Number, default: 0 },
   totalTTC: { type: Number, default: 0 },

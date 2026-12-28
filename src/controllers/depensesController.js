@@ -68,6 +68,8 @@ const champsFactureAchat = (body) => {
   }
   if (body.dateEcheance !== undefined) out.dateEcheance = body.dateEcheance ? new Date(body.dateEcheance) : null;
   if (body.conditionsPaiement !== undefined) out.conditionsPaiement = String(body.conditionsPaiement || '').trim();
+  // ✅ 2026-12-28 : destination de l'achat (produits de vente / pièces atelier / les deux)
+  if (body.destination !== undefined) out.destination = require('../utils/destinationAchat').lireDestination(body.destination);
   // ✅ Acompte / traite / chèque saisi avec la facture (créé à la validation)
   if (body.reglementSaisi !== undefined) {
     const r = body.reglementSaisi;

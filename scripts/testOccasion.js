@@ -332,6 +332,16 @@ async function main() {
     if (resteAttendu > 0) {
       r = await api('GET', '/clients?paymentStatus=partial', o());
       check('Liste clients : filtre « partiellement payé » trouve le client occasion', (r.body.data || []).some((c) => String(c._id) === cliId), r.body.data?.length);
+      // ✅ 2026-12-28 : plusieurs choix = l'un OU l'autre
+      const nbPartiel = r.body.pagination?.total;
+      r = await api('GET', '/clients?paymentStatus=unpaid', o());
+      const nbAucun = r.body.pagination?.total || 0;
+      r = await api('GET', '/clients?paymentStatus=partial,unpaid', o());
+      check('Liste clients : « partiel » + « aucun paiement » ensemble = les deux listes réunies', (r.body.data || []).some((c) => String(c._id) === cliId) && r.body.pagination?.total === nbPartiel + nbAucun, { total: r.body.pagination?.total, nbPartiel, nbAucun });
+      r = await api('GET', '/clients?paymentStatus=paid', o());
+      check('Liste clients : « entièrement payés » seul n\'inclut pas ce client', !(r.body.data || []).some((c) => String(c._id) === cliId), null);
+      r = await api('GET', '/clients?avecCompte=1&compte=avance,credit', o());
+      check('Liste clients : compte « avance » + « crédit libre » accepté', r.status === 200, r.body);
     }
 
     // ---------- Appareils d'occasion en stock : achat → frais → vente au coût exact ----------

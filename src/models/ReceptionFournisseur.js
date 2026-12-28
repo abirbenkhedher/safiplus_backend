@@ -33,6 +33,8 @@ const receptionSchema = new mongoose.Schema({
   fournisseurRef: { type: mongoose.Schema.Types.ObjectId, ref: 'Fournisseur', default: null },
   fournisseur: { type: String, trim: true, default: '' },
   lignes: { type: [ligneSchema], default: [] },
+  // ✅ 2026-12-28 : destination de l'achat ('' = non précisée) : produits de vente, pièces atelier, les deux
+  destination: { type: String, enum: ['', 'vente', 'reparation', 'mixte'], default: '' },
   totalHT: { type: Number, default: 0 },
   facture: { type: mongoose.Schema.Types.ObjectId, ref: 'Depense', default: null, index: true },
   modeStockApplique: { type: String, default: null },

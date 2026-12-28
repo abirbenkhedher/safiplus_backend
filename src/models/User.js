@@ -56,6 +56,7 @@ const AVAILABLE_MODULES = [
   'etat_tva',                // ✅ §2.7 état TVA séparé (collectée, déductible, nette, par taux) + export
   'voir_marges',             // voir coûts d'achat, marges et valeur du stock dans les analyses
   'voir_stock_boutiques',    // consulter le stock (quantités, prix de vente) des autres boutiques
+  'copies_internes',         // ✅ consulter les copies internes de factures (vues comme « Factures » par l'employé, écran seulement)
 ];
 
 // ============================================================

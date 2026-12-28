@@ -27,14 +27,22 @@ const scoreArticle = ({ code = '', reference = '', texte = '' }, terme) => {
   return 0;
 };
 
-/** Filtre + tri : les meilleurs d'abord, puis l'ordre donné par `nom`. */
-const filtrerArticles = (list, terme, champs, nom = () => '') => {
+/**
+ * Filtre + tri : les meilleurs d'abord, puis l'ordre donné par `nom`.
+ * ✅ 2026-12-23 : rien trouvé → recherche qui tolère les fautes (rechercheTolerante.js) ;
+ *    `info` (facultatif) reçoit alors { correction, ignores } pour afficher « Résultats pour … ».
+ */
+const filtrerArticles = (list, terme, champs, nom = () => '', info = null) => {
   if (!String(terme || '').trim()) return list;
-  return list
+  const trouves = list
     .map((a) => ({ a, s: scoreArticle(champs(a), terme) }))
     .filter((x) => x.s > 0)
     .sort((x, y) => y.s - x.s || String(nom(x.a)).localeCompare(String(nom(y.a)), 'fr'))
     .map((x) => x.a);
+  if (trouves.length) return trouves;
+  const r = require('./rechercheTolerante').rechercheTolerante(list, terme, champs, nom);
+  if (info && r.resultats.length) Object.assign(info, { correction: r.correction, ignores: r.ignores });
+  return r.resultats;
 };
 
 module.exports = { plier, compact, mots, scoreArticle, filtrerArticles };

@@ -48,6 +48,8 @@ const depenseSchema = new mongoose.Schema({
     stockEntre: { type: Boolean, default: false },
     coutEntre: { type: Number, default: null },
   }],
+  // ✅ 2026-12-28 : destination de l'achat ('' = non précisée) : produits de vente, pièces atelier, les deux
+  destination: { type: String, enum: ['', 'vente', 'reparation', 'mixte'], default: '' },
   // ✅ Bons de réception repris par cette facture d'achat
   receptions: [{ type: mongoose.Schema.Types.ObjectId, ref: 'ReceptionFournisseur' }],
   // ✅ Dette fournisseur : false = payée à la validation (mode de paiement, comportement

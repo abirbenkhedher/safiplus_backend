@@ -45,7 +45,8 @@ const rechercher = async (search) => {
     const list = await Stock.find({ isActive: { $ne: false } }).select(CHAMPS).populate(REF, 'nom').lean();
     const { filtrerArticles } = require('../utils/rechercheArticle');
     const tous = list.map((a) => ({ a, designation: Stock.nomDe(a) || a.code || 'Article' }));
-    const trouves = filtrerArticles(tous, terme, (x) => ({ code: x.a.code, reference: x.a.reference, texte: `${x.designation} ${x.a.categorie?.nom || ''}` }), (x) => x.designation);
+    const recherche = {}; // ✅ 2026-12-23 : correction de la recherche qui tolère les fautes
+    const trouves = filtrerArticles(tous, terme, (x) => ({ code: x.a.code, reference: x.a.reference, texte: `${x.designation} ${x.a.categorie?.nom || ''}` }), (x) => x.designation, recherche);
     // Regroupement par référence (même article dans plusieurs boutiques) ; sans référence : la fiche seule
     const groupes = new Map();
     for (const { a, designation } of trouves) {
@@ -64,7 +65,7 @@ const rechercher = async (search) => {
         if (g && !g.parBoutique[String(a.boutique)]) g.parBoutique[String(a.boutique)] = ligne(a);
       });
     }
-    return { boutiques: bouts, articles: [...groupes.values()].slice(0, 50) };
+    return { boutiques: bouts, articles: [...groupes.values()].slice(0, 50), ...(recherche.correction ? { correction: recherche.correction, ignores: recherche.ignores } : {}) };
   });
 };
 
