@@ -294,10 +294,8 @@ exports.getAll = async (req, res) => {
     // ✅ Cahier V1.9 §1 : quantités vendues sur la période (?vendusDu&vendusAu), portée ?vendusBoutique
     const vendus = (req.query.vendusDu || req.query.vendusAu || req.query.vendusBoutique)
       ? await require('../services/stockVendusService').quantitesVendues(filtered, req.query) : null;
-    // ✅ 2026-12-28 : quantité commandée au fournisseur, pas encore reçue (ne pas commander deux fois)
-    const enCommande = await require('../services/enCommandeService').parStock(filtered.map((s) => s._id));
     const data = filtered.map((s) => {
-      const obj = { ...s, tvaVerrouillee: figes.has(String(s._id)), ...(enCommande.has(String(s._id)) ? { enCommande: enCommande.get(String(s._id)) } : {}), ...(vendus ? { vendus: vendus.get(String(s._id)) || { vendu: 0 } } : {}) };
+      const obj = { ...s, tvaVerrouillee: figes.has(String(s._id)), ...(vendus ? { vendus: vendus.get(String(s._id)) || { vendu: 0 } } : {}) };
       let etatCalc = 'ok';
       if (s.quantite === 0) etatCalc = 'rupture';
       else if (s.quantite <= s.seuilAlerte) etatCalc = 'faible';
@@ -354,15 +352,7 @@ exports.getReferentiels = async (req, res) => {
 // ============================================================
 exports.getStats = async (req, res) => {
   try {
-    // ✅ 2026-12-28 : cartes de l'onglet affiché (?usage=reparation|vente|occasion) + valeur au coût (CMUP)
-    const u = ['reparation', 'vente', 'occasion'].includes(req.query.usage) ? req.query.usage : null;
-    const all = await Stock.find(u ? Stock.filtreUsage(u) : {}).select('quantite seuilAlerte cmp usage occasion.prixAchat').lean();
-    const valeurStock = Math.round(all.reduce((s, x) => {
-      const q = Number(x.quantite) || 0;
-      if (q <= 0) return s;
-      const cout = x.usage === 'occasion' ? Number(x.occasion?.prixAchat) || 0 : Number(x.cmp) || 0;
-      return s + q * cout;
-    }, 0) * 1000) / 1000;
+    const all = await Stock.find({});
 
     let enAlerte = 0;
     let rupture = 0;
@@ -378,7 +368,6 @@ exports.getStats = async (req, res) => {
         total: all.length,
         enAlerte,
         rupture,
-        valeurStock, // retiré des réponses pour les personnes sans le droit de voir les coûts
       },
     });
   } catch (error) {
@@ -1326,32 +1315,4 @@ exports.tvaCategorie = async (req, res) => {
   const ok = (v) => (v && mongoose.isValidObjectId(v) ? v : null);
   const r = tva.tauxCategorie({ catalogue: ok(req.query.catalogue), typeArticle: ok(req.query.typeArticle) }, ctx);
   res.json({ success: true, data: r });
-};
-
-// ============================================================
-// ✅ 2026-12-28 : changer l'usage de plusieurs articles d'un coup (pièce atelier, produit de
-//   vente, les deux). Les appareils d'occasion ne changent jamais d'usage. Historique par article.
-// ============================================================
-exports.changerUsageMasse = async (req, res) => {
-  const usage = String(req.body?.usage || '');
-  if (!['reparation', 'vente', 'mixte'].includes(usage)) throw new AppError('Usage invalide : pièce atelier, produit de vente ou les deux');
-  const ids = (Array.isArray(req.body?.ids) ? req.body.ids : []).filter((id) => mongoose.isValidObjectId(id));
-  if (!ids.length) throw new AppError('Aucun article choisi');
-  if (ids.length > 2000) throw new AppError('2000 articles au plus à la fois');
-  const articles = await Stock.find({ _id: { $in: ids } }).select('usage designation').lean();
-  let modifies = 0; let occasion = 0; let deja = 0;
-  for (const a of articles) {
-    if (a.usage === 'occasion') { occasion += 1; continue; }
-    const avant = a.usage || 'reparation';
-    if (avant === usage) { deja += 1; continue; }
-    await Stock.updateOne({ _id: a._id }, { $set: { usage } });
-    modifies += 1;
-    await logAction({ entityType: 'Stock', entityId: a._id, action: 'UPDATE', userId: req.user._id, req, changes: { usage: { old: avant, new: usage } }, comment: 'Usage changé (plusieurs articles à la fois)' }).catch(() => {});
-  }
-  const libelle = { reparation: 'pièce atelier', vente: 'produit de vente', mixte: 'les deux' }[usage];
-  res.json({
-    success: true,
-    message: `${modifies} article(s) passé(s) en « ${libelle} »${deja ? ` · ${deja} l'étai(en)t déjà` : ''}${occasion ? ` · ${occasion} appareil(s) d'occasion laissé(s) tels quels` : ''}`,
-    data: { modifies, deja, occasion, introuvables: ids.length - articles.length },
-  });
 };
