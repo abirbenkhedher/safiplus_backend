@@ -48,6 +48,9 @@ const copieInterneSchema = new mongoose.Schema({
     date: Date,
     netAPayer: Number,
   }],
+  // ✅ Copie saisie à la main, sans vente derrière (admin). sources reste vide ; sourceIds contient
+  //    l'identifiant de la copie elle-même (l'index unique refuserait deux listes vides).
+  manuelle: { type: Boolean, default: false },
   // Documents liés aux sources (BL d'une facture, tickets d'une facture de tickets…)
   liesIds: { type: [mongoose.Schema.Types.ObjectId], default: [], index: true },
 

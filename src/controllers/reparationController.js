@@ -15,6 +15,7 @@ const pdfService = require('../services/pdfService');
 const smsService = require('../services/smsService');
 const { identiteBoutique } = require('../services/identiteBoutique');
 const venteService = require('../services/venteService');
+const accordClient = require('../services/accordClientService');
 
 // ✅ Statuts : libellés normalisés (accents, tirets, réparé/réparée...)
 const { isStatutNonRepare, doitEtreCloturee } = require('../utils/statutReparation');
@@ -656,7 +657,10 @@ exports.getAll = async (req, res) => {
 // ============================================================
 exports.getOne = async (req, res) => {
   try {
-    const reparation = await getFullPopulate(Reparation.findById(req.params.id));
+    const requete = Reparation.findById(req.params.id);
+    // ✅ Adresse internet des réponses du client : administrateurs seulement
+    if (['ADMIN', 'SUPER_ADMIN'].includes(String(req.user?.role || '').toUpperCase())) requete.select('+reponsesClient.ip');
+    const reparation = await getFullPopulate(requete);
 
     if (!reparation || reparation.isDeleted) {
       return res.status(404).json({ success: false, message: 'Réparation non trouvée' });
@@ -754,8 +758,25 @@ const donneesPubliques = (reparation, complet) => {
     reste: Math.max(0, prixTotal - (reparation.acompte || 0)),
     imprevusAcceptes: imprevusAcceptes.map((i) => ({ description: i.description, prix: i.prixSupplementaire })),
     imprevusEnAttente: imprevus.filter((i) => i.accepte === null || i.accepte === undefined).length,
+    ...accordClient.donneesAccord(reparation), // demandes en attente + réponses déjà données
     createdAt: reparation.createdAt,
   };
+};
+
+// ✅ Réponse du client à un imprévu (J'accepte / Je refuse)
+exports.repondreImprevu = async (req, res) => {
+  try {
+    const { token, imprevuId } = req.params;
+    await accordClient.repondre({
+      token, imprevuId, accepte: req.body?.accepte, prix: req.body?.prix, ip: req.ip, appareil: req.get('user-agent'),
+    });
+    res.json({ success: true, data: donneesPubliques(await chargerPublic({ suiviToken: token }), true) });
+  } catch (error) {
+    const code = error.statusCode || error.status;
+    if (code && code < 500) return res.status(code).json({ success: false, message: error.message });
+    logger.error('Erreur repondreImprevu:', error);
+    res.status(500).json({ success: false, message: "Votre réponse n'a pas pu être enregistrée. Réessayez." });
+  }
 };
 
 // ✅ Lien secret de suivi (/s/<code>) : suivi complet
@@ -869,9 +890,7 @@ exports.create = async (req, res) => {
       diagnostic,
       diagnosticImprevus: {
         constat: diagnosticImprevusData?.constat || '',
-        imprevus: (diagnosticImprevusData?.imprevus || []).filter(
-          (i) => i.description?.trim()
-        ),
+        imprevus: accordClient.imprevusCreation(diagnosticImprevusData?.imprevus),
         decisionClient: {
           statut: diagnosticImprevusData?.decisionClient?.statut || 'en_attente',
           date: diagnosticImprevusData?.decisionClient?.date || null,
@@ -1127,11 +1146,12 @@ exports.update = async (req, res) => {
       );
 
       const enrichedImprevus = newImprevus.map((newImp, idx) => {
-        const oldImp = oldDiag.imprevus?.[idx];
+        const oldImp = accordClient.ancienImprevu(oldDiag.imprevus, newImp, idx);
         const decisionChanged = oldImp && oldImp.accepte !== newImp.accepte;
         const isNewDecision = newImp.accepte !== null && newImp.accepte !== undefined;
 
         return {
+          ...(oldImp?._id ? { _id: oldImp._id } : {}), // même identifiant : la page ouverte chez le client reste valable
           description: newImp.description,
           prixSupplementaire: newImp.prixSupplementaire || 0,
           accepte: newImp.accepte !== undefined ? newImp.accepte : null,
@@ -1142,6 +1162,7 @@ exports.update = async (req, res) => {
             ? req.user.id
             : (newImp.decisionPar || oldImp?.decisionPar || null),
           noteDecision: newImp.noteDecision || '',
+          ...(accordClient.garderReponseClient(oldImp, newImp) || {}), // ✅ réponse du client : jamais écrasée
         };
       });
 
@@ -1527,6 +1548,10 @@ exports.update = async (req, res) => {
       data: enrichReparation(populated.toObject()),
     });
   } catch (error) {
+    // ✅ Le client a répondu (ou un collègue a enregistré) au même moment : rien n'est écrasé
+    if (error?.name === 'VersionError') {
+      return res.status(409).json({ success: false, code: 'DOSSIER_CHANGE', message: 'Ce dossier vient de changer : rouvrez-le puis enregistrez de nouveau.' });
+    }
     logger.error('Erreur update reparation:', error);
     res.status(500).json({
       success: false,

@@ -43,7 +43,8 @@
     "test:briefing": "node scripts/testTout.js briefing",
     "test:relances": "node scripts/testTout.js relances",
     "test:recherche": "node scripts/testTout.js recherche",
-    "test:achatsdestination": "node scripts/testTout.js achatsdestination"
+    "test:achatsdestination": "node scripts/testTout.js achatsdestination",
+    "test:accord": "node scripts/testTout.js accord"
   },
   "keywords": [],
   "author": "",

@@ -38,9 +38,18 @@ router.post('/', requireAdmin, idempotent, rep(async (req) => {
   const crees = await svc.creer(req.body || {}, req.user._id);
   return { message: `${crees.length} copie(s) créée(s) : ${crees.map((c) => c.numero).join(', ')}`, data: crees };
 }, 201));
+// Copie saisie à la main, sans vente derrière
+router.post('/manuelle', requireAdmin, idempotent, rep(async (req) => {
+  const c = await svc.creerManuelle(req.body || {}, req.user._id);
+  return { message: `Copie ${c.numero} créée`, data: c };
+}, 201));
+router.patch('/:id', requireAdmin, rep(async (req) => {
+  const c = await svc.modifier(req.params.id, req.body || {});
+  return { message: `Copie ${c.numero} modifiée`, data: c };
+}));
 router.delete('/:id', requireAdmin, rep(async (req) => {
   const c = await svc.supprimer(req.params.id);
-  return { message: `Copie ${c.numero} supprimée : la vente peut de nouveau être copiée` };
+  return { message: c.manuelle ? `Copie ${c.numero} supprimée` : `Copie ${c.numero} supprimée : la vente peut de nouveau être copiée` };
 }));
 
 module.exports = router;

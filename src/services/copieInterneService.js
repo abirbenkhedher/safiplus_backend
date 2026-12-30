@@ -8,7 +8,7 @@ const { getParametres, requireBoutiqueId } = require('./atelierService');
 const { snapshotClient, snapshotVendeur } = require('./venteService');
 const { withTransaction, so } = require('./transaction');
 const { toM, fromM } = require('../utils/money');
-const { AppError } = require('../utils/appError');
+const { AppError, jourBounds, isJour } = require('../utils/appError');
 
 // ============================================================
 // ✅ COPIES INTERNES (registre de factures à l'écran seulement)
@@ -245,9 +245,67 @@ const creer = async ({ documents, mode = 'individuel', client = null } = {}, use
   });
 };
 
+const MODES_PAIEMENT = ['ESPECES', 'CHEQUE', 'TRAITE', 'VIREMENT', 'CARTE', 'AUTRE'];
+
+/**
+ * POST manuelle (admin) : copie saisie à la main, SANS vente derrière.
+ * body { client, date, lignes: [{ reference, designation, quantite, prixUnitaire, remiseType, remisePct, remiseMontant, tauxTVA }],
+ *        prixSaisis, appliquerTimbre, modePaiement, observation }.
+ *  - Même série de numéros que les autres copies ; aucun DocumentVente enregistré, aucun effet sur les chiffres.
+ *  - Totaux : mêmes calculs qu'une facture (DocumentVente.calculer sur un document jamais enregistré).
+ */
+const creerManuelle = async (body = {}, userId) => {
+  const boutique = requireBoutiqueId();
+  if (!body.client) throw new AppError('Choisissez le client de la copie');
+  if (!isJour(body.date)) throw new AppError('Date invalide');
+  const date = jourBounds(body.date)[0];
+  if (isNaN(date)) throw new AppError('Date invalide');
+  if (!Array.isArray(body.lignes) || !body.lignes.length) throw new AppError('Ajoutez au moins une ligne');
+  if (body.modePaiement && !MODES_PAIEMENT.includes(body.modePaiement)) throw new AppError('Mode de paiement invalide');
+  const client = await Client.findById(oid(body.client)).lean();
+  if (!client) throw new AppError('Client introuvable', 404);
+  const params = await getParametres(boutique);
+  const nombre = (v, def) => (v === undefined || v === null || v === '' ? def : Number(v));
+  const lignes = body.lignes.map((l, i) => {
+    const designation = String(l?.designation || '').trim();
+    const x = {
+      type: 'libre', code: String(l?.reference || '').trim(), designation,
+      quantite: nombre(l?.quantite, NaN), prixUnitaire: nombre(l?.prixUnitaire, NaN),
+      remiseType: l?.remiseType === 'montant' ? 'montant' : 'pct',
+      remisePct: nombre(l?.remisePct, 0), remiseMontant: nombre(l?.remiseMontant, 0),
+      tauxTVA: nombre(l?.tauxTVA, Number(params.tauxTVA) || 0),
+    };
+    if (!designation) throw new AppError(`Ligne ${i + 1} : désignation obligatoire`);
+    if (!(x.quantite > 0 && Number.isFinite(x.quantite))) throw new AppError(`Ligne ${i + 1} : quantité invalide`);
+    if (!(x.prixUnitaire >= 0 && Number.isFinite(x.prixUnitaire))) throw new AppError(`Ligne ${i + 1} : prix invalide`);
+    if (!(x.remisePct >= 0 && x.remisePct <= 100 && x.remiseMontant >= 0)) throw new AppError(`Ligne ${i + 1} : remise invalide`);
+    if (!(x.tauxTVA >= 0 && x.tauxTVA <= 100)) throw new AppError(`Ligne ${i + 1} : TVA invalide`);
+    return x;
+  });
+  const b = await require('../models/Boutique').findById(boutique).select('nom adresse telephone email').lean();
+  const appliquerTimbre = body.appliquerTimbre !== false;
+  const doc = new DocumentVente({
+    type: 'FACTURE', date, client: client._id, prixSaisis: body.prixSaisis === 'HT' ? 'HT' : 'TTC', lignes,
+    appliquerTimbre, timbreFiscal: appliquerTimbre ? Number(params.commerce?.timbreFiscal ?? 1) : 0,
+    modePaiement: body.modePaiement || null, observation: String(body.observation || '').trim(), createdBy: userId,
+  });
+  doc.calculer(); // jamais enregistré
+  const c = contenu([doc.toObject()], new Map(), snapshotVendeur(params, b), client);
+  const annee = date.getFullYear();
+  return withTransaction(async (session) => {
+    const cpt = await Counter.findOneAndUpdate({ _id: `copieInterne:${boutique}:${annee}` }, { $inc: { seq: 1 } }, so(session, { new: true, upsert: true }));
+    const _id = new mongoose.Types.ObjectId();
+    const [copie] = await CopieInterne.create([{
+      ...c, _id, numero: `FA-${annee}-${String(cpt.seq).padStart(4, '0')}`, annee,
+      manuelle: true, sourceIds: [_id], sources: [], liesIds: [], createdBy: userId,
+    }], so(session));
+    return copie;
+  });
+};
+
 /** Retire le lien avec les vraies ventes pour un employé. */
 const pourEmploye = (c) => {
-  const { sources, sourceIds, liesIds, ...reste } = c; // eslint-disable-line no-unused-vars
+  const { sources, sourceIds, liesIds, manuelle, ...reste } = c; // eslint-disable-line no-unused-vars
   return reste;
 };
 
@@ -261,7 +319,7 @@ const lister = async ({ from, to, client, q } = {}, { admin = false } = {}) => {
     filtre.$or = [{ numero: re }, { 'clientSnapshot.nom': re }, ...(admin ? [{ 'sources.numero': re }] : [])];
   }
   const copies = await CopieInterne.find(filtre)
-    .select(`numero date client clientSnapshot totalHT totalTVA totalTTC timbreFiscal netAPayer modePaiement createdAt${admin ? ' sources' : ''}`)
+    .select(`numero date client clientSnapshot totalHT totalTVA totalTTC timbreFiscal netAPayer modePaiement createdAt${admin ? ' sources manuelle' : ''}`)
     .sort({ date: -1, numero: -1 }).limit(5000).lean();
   return admin ? copies : copies.map(pourEmploye);
 };
@@ -273,6 +331,96 @@ const lire = async (id, { admin = false } = {}) => {
   return admin ? c : pourEmploye(c);
 };
 
+/**
+ * PATCH (admin) : modifier une copie existante sans changer son numéro.
+ * body { ajouter: [ids], retirer: [ids], client? } — mêmes règles qu'à la création :
+ *  - une vente ajoutée doit être « à copier » (ni copiée ailleurs, ni liée à une autre copie) ;
+ *  - jamais la vente d'un client nommé au nom d'un autre client ;
+ *  - une copie garde au moins une vente (sinon : supprimer la copie).
+ * Le contenu (lignes, totaux, TVA) est recalculé à partir des vraies ventes.
+ */
+const modifier = async (id, { ajouter = [], retirer = [], client } = {}) => {
+  const aj = [...new Set((Array.isArray(ajouter) ? ajouter : []).map(String))];
+  const ret = new Set((Array.isArray(retirer) ? retirer : []).map(String));
+  if (!aj.length && !ret.size && client === undefined) throw new AppError('Rien à modifier');
+  const boutique = requireBoutiqueId();
+  const params = await getParametres(boutique);
+  const b = await require('../models/Boutique').findById(boutique).select('nom adresse telephone email').lean();
+  const vendeurParDefaut = snapshotVendeur(params, b);
+
+  return withTransaction(async (session) => {
+    const copie = await ws(CopieInterne.findById(oid(id)).lean(), session);
+    if (!copie) throw new AppError('Copie introuvable', 404);
+    if (copie.manuelle) throw new AppError('Copie saisie à la main : supprimez-la et refaites-la pour la changer', 400, 'COPIE_MANUELLE');
+    const actuels = ids(copie.sourceIds);
+    const absents = [...ret].filter((x) => !actuels.includes(x));
+    if (absents.length) throw new AppError('Vente absente de cette copie', 400);
+    const garder = actuels.filter((x) => !ret.has(x));
+    const nouveaux = aj.filter((x) => !actuels.includes(x));
+    const tous = [...new Set([...garder, ...nouveaux])];
+    if (!tous.length) throw new AppError('Une copie garde au moins une vente : supprimez la copie à la place', 400, 'COPIE_VIDE');
+
+    const docs = await ws(DocumentVente.find({ _id: { $in: tous.map(oid) }, isDeleted: false })
+      .populate('client', 'code nom phone email adresse matriculeFiscal comptoir passager').lean(), session);
+    if (docs.length !== tous.length) throw new AppError('Vente introuvable ou supprimée : retirez-la de la copie', 404);
+    const ajoutes = docs.filter((d) => nouveaux.includes(String(d._id)));
+    for (const d of ajoutes) {
+      if (!TYPES.includes(d.type)) throw new AppError(`${d.numero || 'Document'} : seuls les factures, factures de tickets, tickets et BL se copient`);
+      if (!STATUTS_SOURCE[d.type].includes(d.statut)) throw new AppError(`${d.numero || 'Document'} : document non finalisé ou annulé`, 409);
+    }
+    const lies = await liesDe(docs, session);
+    if (ajoutes.length) {
+      const ex = await copiesExistantes(nouveaux, ajoutes.flatMap((d) => lies.get(String(d._id)) || []), session);
+      for (const m of [ex.parSource, ex.parLie]) for (const [k, c] of m) if (String(c._id) === String(copie._id)) m.delete(k);
+      const refus = ajoutes.map((d) => ({ d, ...etatDe(String(d._id), (lies.get(String(d._id)) || []).filter((x) => !tous.includes(x)), ex) })).filter((x) => x.etat !== 'a_copier');
+      if (refus.length) {
+        throw new AppError(`Déjà copié : ${refus.map((x) => `${x.d.numero} (${x.etat === 'copie' ? 'copie' : 'lié à la copie'} ${x.copie.numero})`).join(', ')}`, 409, 'DEJA_COPIE');
+      }
+    }
+    const choisis = new Set(tous);
+    const doublons = docs.filter((d) => (lies.get(String(d._id)) || []).some((x) => choisis.has(x)));
+    if (doublons.length) {
+      throw new AppError(`Même vente deux fois dans la copie : ${doublons.map((d) => d.numero).join(', ')} (gardez la facture OU ses tickets / son BL)`, 409, 'DEJA_COPIE');
+    }
+    if (new Set(docs.map((d) => d.prixSaisis || 'TTC')).size > 1) throw new AppError('Documents saisis en HT et en TTC mélangés : ils ne vont pas dans la même copie');
+
+    // Client de la copie : choisi (client), sinon celui de la copie ; jamais à la place d'un autre client nommé
+    const cleClient = (d) => String(d.client?._id || d.client);
+    const nommes = [...new Set(docs.filter((d) => !anonyme(d.client)).map(cleClient))];
+    let clientCopie = null;
+    if (client) {
+      clientCopie = await ws(Client.findById(oid(client)).lean(), session);
+      if (!clientCopie) throw new AppError('Client introuvable', 404);
+    } else if (client === undefined && copie.client) {
+      const c = await ws(Client.findById(copie.client).lean(), session);
+      if (c && !anonyme(c)) clientCopie = c;
+    }
+    if (clientCopie) {
+      const autres = docs.filter((d) => !anonyme(d.client) && cleClient(d) !== String(clientCopie._id));
+      if (autres.length) throw new AppError(`${autres.map((d) => `${d.numero} (${d.client?.nom || d.clientSnapshot?.nom || 'client'})`).join(', ')} : vente d'un autre client, elle ne peut pas être mise au nom de ${clientCopie.nom}`, 400, 'AUTRE_CLIENT');
+    } else if (nommes.length > 1) {
+      throw new AppError('Ventes de clients différents dans la même copie : gardez un seul client (les ventes « Client comptoir » peuvent s\'y ajouter)', 400, 'AUTRE_CLIENT');
+    }
+    if (!clientCopie && nommes.length === 1) clientCopie = docs.find((d) => !anonyme(d.client)).client;
+
+    const parDate = [...docs].sort((a, c) => new Date(a.date) - new Date(c.date) || String(a.numero).localeCompare(String(c.numero)));
+    const stocks = parDate.flatMap((d) => (d.lignes || []).map((l) => l.stock)).filter(Boolean);
+    const refs = stocks.length ? await ws(Stock.find({ _id: { $in: stocks } }).select('reference code').lean(), session) : [];
+    const refDe = new Map(refs.map((x) => [String(x._id), x.reference || x.code || '']));
+    const c = contenu(parDate, refDe, vendeurParDefaut, clientCopie);
+    const gIds = parDate.map((d) => String(d._id));
+    const maj = await CopieInterne.findOneAndUpdate({ _id: copie._id }, {
+      $set: {
+        ...c,
+        sourceIds: gIds,
+        sources: parDate.map((d) => ({ document: d._id, type: d.type, numero: d.numero, date: d.date, netAPayer: d.netAPayer })),
+        liesIds: [...new Set(parDate.flatMap((d) => lies.get(String(d._id)) || []))].filter((x) => !gIds.includes(x)),
+      },
+    }, so(session, { new: true })).lean();
+    return maj;
+  });
+};
+
 /** DELETE (admin) : la vente redevient « à copier » ; le numéro n'est pas réutilisé. */
 const supprimer = async (id) => {
   const c = await CopieInterne.findOneAndDelete({ _id: oid(id) }).lean();
@@ -280,4 +428,4 @@ const supprimer = async (id) => {
   return c;
 };
 
-module.exports = { aCopier, creer, lister, lire, supprimer, liesDe, STATUTS_SOURCE };
+module.exports = { aCopier, creer, creerManuelle, modifier, lister, lire, supprimer, liesDe, STATUTS_SOURCE };

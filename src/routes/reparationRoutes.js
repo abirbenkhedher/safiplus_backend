@@ -126,6 +126,8 @@ const limitePublic = require('express-rate-limit').rateLimit({
   message: { success: false, message: 'Trop de requêtes, réessayez dans une minute.' },
 });
 router.get('/public/suivi/:token', limitePublic, systemContext, reparationController.getPublicBySuivi);
+// ✅ Le client accepte / refuse un imprévu depuis son lien secret (jamais depuis l'ancien QR par numéro)
+router.post('/public/suivi/:token/imprevus/:imprevuId', limitePublic, systemContext, reparationController.repondreImprevu);
 router.get('/public/:numero', limitePublic, systemContext, reparationController.getPublicByNumero);
 
 // ============================================================

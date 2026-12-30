@@ -227,6 +227,74 @@ const erreur = async (fn) => { try { await fn(); return null; } catch (e) { retu
   const parAli = await enA(() => svc.lister({ client: String(ali) }, { admin: false }));
   check('La copie au nom d\'Ali apparaît dans le filtre client Ali', parAli.some((c) => c.numero === ga.numero), parAli.map((c) => c.numero));
 
+  // --- Modifier une copie existante (ajouter / retirer des ventes, client), numéro inchangé
+  const ventesAvantModif = JSON.stringify(await db.collection('documentventes').find({}).sort({ _id: 1 }).toArray());
+  const cptAvantModif = JSON.stringify(await db.collection('counters').find({ _id: /^vente:/ }).toArray());
+  const m1 = await enA(() => svc.modifier(gc._id, { ajouter: [String(T7._id)] }));
+  check('Ajouter le ticket d\'Ali à la copie comptoir : 3 ventes, au nom d\'Ali, même numéro, totaux recalculés',
+    m1.numero === gc.numero && m1.sourceIds.length === 3 && m1.clientSnapshot.nom === 'Ali Ben Salah' && m1.totalTTC === 38 && m1.lignes.length === 3, m1);
+  ({ de } = await etats());
+  check('T7 marqué « copié » dans la copie modifiée', de(T7).etat === 'copie' && de(T7).copie.numero === gc.numero, de(T7));
+  const eM1 = await erreur(() => enA(() => svc.modifier(ga._id, { ajouter: [String(T7._id)] })));
+  check('Ajouter une vente déjà dans une autre copie : refusé', eM1?.code === 'DEJA_COPIE', eM1?.message);
+  const eM2 = await erreur(() => enA(() => svc.modifier(gc._id, { ajouter: [String(FT1._id)] })));
+  check('Ajouter une facture de tickets liée à une autre copie : refusé', eM2?.code === 'DEJA_COPIE', eM2?.message);
+  const T11 = doc(A, 'TICKET', 'TK-2026-0011', '2026-12-13T10:00:00Z', sami, [ligne('Câble', 10, 1, 19)]);
+  await db.collection('documentventes').insertOne(T11);
+  const eM3 = await erreur(() => enA(() => svc.modifier(ga._id, { ajouter: [String(T11._id)] })));
+  check('Ajouter la vente de Sami à une copie au nom d\'Ali : refusé', eM3?.code === 'AUTRE_CLIENT', eM3?.message);
+  const m2 = await enA(() => svc.modifier(gc._id, { retirer: [String(T7._id)] }));
+  check('Retirer T7 : 2 ventes, total 28', m2.sourceIds.length === 2 && m2.totalTTC === 28 && m2.numero === gc.numero, m2);
+  ({ de } = await etats());
+  check('T7 de nouveau « à copier »', de(T7).etat === 'a_copier', de(T7));
+  const m3 = await enA(() => svc.modifier(gc._id, { client: null }));
+  check('Client remis automatiquement : Client comptoir', m3.clientSnapshot.nom === 'Client comptoir', m3.clientSnapshot);
+  const m4 = await enA(() => svc.modifier(gc._id, { client: String(sami) }));
+  check('Changer le client de la copie comptoir : Sami', m4.clientSnapshot.nom === 'Sami' && String(m4.client) === String(sami), m4.clientSnapshot);
+  const eM4 = await erreur(() => enA(() => svc.modifier(c1._id, { client: String(sami) })));
+  check('Mettre la facture d\'Ali au nom de Sami : refusé', eM4?.code === 'AUTRE_CLIENT', eM4?.message);
+  const eM5 = await erreur(() => enA(() => svc.modifier(c1._id, { retirer: [String(FA2._id)] })));
+  check('Retirer la dernière vente : refusé (supprimer la copie)', eM5?.code === 'COPIE_VIDE', eM5?.message);
+  const eM6 = await erreur(() => enA(() => svc.modifier(c1._id, {})));
+  check('Rien à modifier : refusé', eM6 && /Rien/.test(eM6.message), eM6?.message);
+  const eM7 = await erreur(() => enB(() => svc.modifier(c1._id, { client: null })));
+  check('Modifier une copie d\'une autre boutique : introuvable', eM7?.statusCode === 404, eM7?.message);
+
+  const T11id = String(T11._id);
+  const ventesApres = (await db.collection('documentventes').find({}).sort({ _id: 1 }).toArray()).filter((d) => String(d._id) !== T11id);
+  check('Modifier les copies (ajouter, retirer, client) : aucune vraie vente modifiée', JSON.stringify(ventesApres) === ventesAvantModif);
+  check('Modifier les copies : compteur des vraies factures intact', JSON.stringify(await db.collection('counters').find({ _id: /^vente:/ }).toArray()) === cptAvantModif);
+
+  // --- Copie saisie à la main (sans vente)
+  const docsAvantMan = JSON.stringify(await db.collection('documentventes').find({}).sort({ _id: 1 }).toArray());
+  const cptAvantMan = JSON.stringify(await db.collection('counters').find({ _id: /^vente:/ }).toArray());
+  const seqAvant = (await db.collection('counters').findOne({ _id: `copieInterne:${A}:2026` })).seq;
+  const saisie = { client: String(ali), date: '2026-12-20', modePaiement: 'ESPECES', lignes: [
+    { reference: 'R1', designation: 'Écran', quantite: 2, prixUnitaire: 119, tauxTVA: 19 },
+    { designation: 'Pose', quantite: 1, prixUnitaire: 107, tauxTVA: 7, remisePct: 50 },
+  ] };
+  const man = await enA(() => svc.creerManuelle(saisie, admin));
+  check('Copie manuelle : numéro suivant de la série des copies', man.numero === `FA-2026-${String(seqAvant + 1).padStart(4, '0')}`, man.numero);
+  check('Copie manuelle : totaux (HT 250, TVA 41,5, timbre 1, net 292,5)', man.totalHT === 250 && man.totalTVA === 41.5 && man.timbreFiscal === 1 && man.netAPayer === 292.5 && man.tvaParTaux.length === 2, man);
+  check('Copie manuelle : client, référence, paiement', man.clientSnapshot.nom === 'Ali Ben Salah' && man.lignes[0].reference === 'R1' && man.modePaiement === 'ESPECES', man);
+  const man2 = await enA(() => svc.creerManuelle({ ...saisie, date: '2027-01-02', appliquerTimbre: false, prixSaisis: 'HT' }, admin));
+  check('Deuxième copie manuelle acceptée, compteur 2027, HT, sans timbre', man2.numero === 'FA-2027-0001' && man2.timbreFiscal === 0 && man2.totalHT === 291.5, man2);
+  const vueAdmin = await enA(() => svc.lire(man._id, { admin: true }));
+  const listeAdmin = await enA(() => svc.lister({}, { admin: true }));
+  check('Admin : marquée « saisie à la main », sans vraie vente', vueAdmin.manuelle === true && vueAdmin.sources.length === 0 && listeAdmin.find((x) => x.numero === man.numero)?.manuelle === true, vueAdmin);
+  for (const [nom, x] of [['sans client', { client: null }], ['sans ligne', { lignes: [] }], ['date invalide', { date: 'x' }],
+    ['quantité 0', { lignes: [{ designation: 'A', quantite: 0, prixUnitaire: 1 }] }], ['prix vide', { lignes: [{ designation: 'A', quantite: 1, prixUnitaire: '' }] }],
+    ['sans désignation', { lignes: [{ quantite: 1, prixUnitaire: 1 }] }]]) {
+    const e = await erreur(() => enA(() => svc.creerManuelle({ ...saisie, ...x }, admin)));
+    check(`Copie manuelle ${nom} : refusée`, e?.name !== 'TypeError' && !!e?.statusCode, e?.message);
+  }
+  const eMan = await erreur(() => enA(() => svc.modifier(man._id, { ajouter: [String(T7._id)] })));
+  check('Ajouter une vente à une copie manuelle : refusé', eMan?.code === 'COPIE_MANUELLE', eMan?.message);
+  check('Copie manuelle : aucune vente créée ni modifiée', JSON.stringify(await db.collection('documentventes').find({}).sort({ _id: 1 }).toArray()) === docsAvantMan);
+  check('Copie manuelle : compteurs des vraies ventes intacts', JSON.stringify(await db.collection('counters').find({ _id: /^vente:/ }).toArray()) === cptAvantMan);
+  await enA(() => svc.supprimer(man2._id));
+  check('Copie manuelle supprimée', !(await enA(() => svc.lister({}, { admin: true }))).some((x) => x.numero === man2.numero));
+
   const ok = results.filter((x) => x.ok).length;
   console.log(`\n${ok}/${results.length} vérifications réussies`);
   await mongoose.disconnect();

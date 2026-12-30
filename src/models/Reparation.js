@@ -207,7 +207,9 @@ const reparationSchema = new mongoose.Schema({
         type: String,
         trim: true,
         default: ''
-      }
+      },
+      // ✅ Décision prise par le client lui-même (lien de suivi) : posée par le serveur seulement
+      parClient: { type: Boolean, default: false }
     }],
     decisionClient: {
       statut: {
@@ -231,6 +233,18 @@ const reparationSchema = new mongoose.Schema({
       }
     }
   },
+
+  // ✅ Réponses du client depuis son lien de suivi (preuve : on ajoute, on ne modifie jamais)
+  //    cf. services/accordClientService.js
+  reponsesClient: [{
+    imprevu: { type: mongoose.Schema.Types.ObjectId, default: null },
+    description: { type: String, required: true },
+    prixSupplementaire: { type: Number, required: true },
+    accepte: { type: Boolean, required: true },
+    date: { type: Date, required: true },
+    appareil: { type: String, default: '' }, // navigateur du téléphone
+    ip: { type: String, default: '', select: false }, // montrée aux administrateurs seulement
+  }],
 
   // ============================================================
   // ✅ HISTORIQUE DES SMS ENVOYÉS
@@ -388,7 +402,8 @@ const reparationSchema = new mongoose.Schema({
     field: { type: String, required: true },
     oldValue: { type: mongoose.Schema.Types.Mixed },
     newValue: { type: mongoose.Schema.Types.Mixed },
-    modifiedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    // source 'client' = réponse du client depuis son lien de suivi (aucun employé)
+    modifiedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: function () { return this.source !== 'client'; } },
     modifiedAt: { type: Date, default: Date.now },
     // ✅ 'reglement' = acompte reporté par un règlement (déjà compté en caisse)
     source: { type: String, default: null },
